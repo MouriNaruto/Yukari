@@ -72,10 +72,6 @@ namespace Yukari
     constexpr uint32_t LocalMemory = 0;
     constexpr uint32_t VisibleMemory = 1;
     constexpr uint32_t MemoryTypeCount = 2;
-    constexpr uint32_t MaxGroupCountX = 1u << 20;
-    constexpr uint32_t MaxGroupCountY = 65535;
-    constexpr uint32_t MaxGroupCountZ = 65535;
-    constexpr uint32_t DispatchWidth = 65535;
 
     constexpr uint32_t BindingCount = 12;
     constexpr uint32_t ArrayTextures = 32;
@@ -176,6 +172,14 @@ namespace Yukari
     constexpr uint32_t MaxInvocations = 768;
     constexpr uint32_t SubgroupWidth = 32;
     constexpr uint32_t SharedBytes = 32 * 1024;
+    // A single subgroup per workgroup can cover a full storage buffer
+    // of 32-bit elements in X. Native draws and dispatches remain tiled.
+    constexpr uint32_t MaxGroupCountX =
+        MaxStorageBytes / sizeof(uint32_t) / SubgroupWidth;
+    constexpr uint32_t MaxGroupCountY = 65535;
+    constexpr uint32_t MaxGroupCountZ = 65535;
+    static_assert(MaxGroupCountX <= UINT32_MAX / MaxInvocations);
+    constexpr uint32_t DispatchWidth = 65535;
     // Target batch size, not a Vulkan limit. Keep whole workgroups on
     // D3D10 and whole logical XY planes on D3D11.
     constexpr uint32_t BatchInvocations = 1u << 20;
