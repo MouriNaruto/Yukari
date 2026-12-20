@@ -70,8 +70,8 @@
     <RemoveDuplicates Inputs="@(_TestMode)">
       <Output TaskParameter="Filtered" ItemName="_DistinctModes" />
     </RemoveDuplicates>
-    <Error Condition="'@(_TestMode->Count())' != '4' or
-                      '@(_DistinctModes->Count())' != '4'"
+    <Error Condition="'@(_TestMode->Count())' != '7' or
+                      '@(_DistinctModes->Count())' != '7'"
            Text="Incomplete or duplicate test modes." />
     <Message Text="Full Vulkan CTS modes: @(_TestMode, ', ')" Importance="high" />
   </Target>

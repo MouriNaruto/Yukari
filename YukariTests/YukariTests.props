@@ -21,10 +21,14 @@
   <!-- Test and the single Actions matrix read this same list. -->
   <ItemGroup>
     <_TestMode Include="Yukari10-SM4.0" Driver="Yukari10" Level="10_0" />
+    <_TestMode Include="Yukari10-SM4.1" Driver="Yukari10" Level="10_1" />
     <_TestMode Include="Yukari11-SM4.0" Driver="Yukari11" Level="10_0" />
+    <_TestMode Include="Yukari11-SM4.1" Driver="Yukari11" Level="10_1" />
     <_TestMode Include="Yukari11-SM5.0" Driver="Yukari11" Level="11_0" />
     <_TestMode Include="Yukari11-SM4.0-NoDirectCompute"
                Driver="Yukari11" Level="10_0" DisableDirectCompute="true" />
+    <_TestMode Include="Yukari11-SM4.1-NoDirectCompute"
+               Driver="Yukari11" Level="10_1" DisableDirectCompute="true" />
   </ItemGroup>
 
   <!-- These optional features are outside the core plan. All other cases,
