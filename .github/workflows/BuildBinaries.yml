@@ -71,9 +71,24 @@ jobs:
           name: Yukari_Mainline_Binaries
           path: Output/Binaries
       - name: Prepare Vulkan CTS
-        run: >-
-          MSBuild BuildAllTargets.proj -t:PrepareTests -nr:false
-          -p:TestDownload=true
+        id: prepare
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force Output\Tests | Out-Null
+          MSBuild BuildAllTargets.proj -t:PrepareTests -nr:false `
+              -p:TestDownload=true `
+              '-flp:LogFile=Output\Tests\PrepareTests.log;Encoding=UTF-8'
+      - name: Upload Vulkan CTS Preparation Logs
+        if: ${{ failure() && steps.prepare.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Yukari_Mainline_PrepareTestsLog
+          retention-days: 3
+          path: |
+            Output/Tests/PrepareTests.log
+            Output/Tests/Toolchain/Python-*/*.txt
+            Output/Tests/Loader-*/BuildLoader.*.txt
+            Output/Tests/Cts-*/Logs/*.txt
       - name: Test Release x64 with Vulkan CTS on WARP
         shell: powershell
         run: |

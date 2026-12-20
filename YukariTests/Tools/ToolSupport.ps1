@@ -103,12 +103,15 @@ function Get-ToolArchive
         }
         New-Item -ItemType Directory -Force (
             Split-Path $Path -Parent) | Out-Null
+        $Server = [Uri]::new($Uri).Host
+        Write-Host "Downloading $(Split-Path $Path -Leaf) from $Server."
         Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $Path `
             -TimeoutSec 120
     }
-    if ((Get-FileHash $Path -Algorithm SHA256).Hash -ne $Sha256)
+    $Actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if ($Actual -ne $Sha256)
     {
-        throw "Archive SHA-256 mismatch: $Path"
+        throw "Archive SHA-256 mismatch: $Path (expected $Sha256, got $Actual)"
     }
 }
 
@@ -279,7 +282,23 @@ function Invoke-ToolProcess
             -LiteralPath ($LogPrefix + '.json')
         if ($AbortReason -or $Process.ExitCode -ne $ExpectedExitCode)
         {
-            throw "Process failed: $LogPrefix; $AbortReason"
+            # Build tools redirect diagnostics to either stream. Do not
+            # print raw loader traces for individual CTS cases.
+            if ($Environment['YUKARI_DEBUG'] -ne '1')
+            {
+                foreach ($Stream in 'stdout','stderr')
+                {
+                    $Path = "$LogPrefix.$Stream.txt"
+                    Get-Content -LiteralPath $Path -Encoding UTF8 -Tail 32 |
+                        ForEach-Object {
+                            $Length = [Math]::Min(512, $_.Length)
+                            Write-Host "${Stream}: $($_.Substring(0, $Length))"
+                        }
+                }
+            }
+            $Tool = Split-Path $Executable -Leaf
+            $Phase = Split-Path $LogPrefix -Leaf
+            throw "$Phase failed: $Tool exit=$($Process.ExitCode) $AbortReason"
         }
         Write-Host "$(Split-Path $LogPrefix -Leaf) exit=$($Process.ExitCode)"
         return [pscustomobject]$Result

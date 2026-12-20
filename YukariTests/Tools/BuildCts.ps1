@@ -57,6 +57,7 @@ function Confirm-Checkout
         {
             throw "Missing $Project checkout; explicit -Download required."
         }
+        Write-Host "Checking out $Project at $Commit."
         $Options = 'clone -c core.longpaths=true -c core.autocrlf=false ' +
             "--depth 1 --no-tags --revision=$Commit $Origin $Directory"
         Invoke-ToolProcess -Executable $Git -Arguments $Options `
@@ -236,6 +237,7 @@ try
 {
     foreach ($Name in $Commands.Keys)
     {
+        Write-Host "${Name}: deqp-vk ($Jobs jobs)."
         $Report | ConvertTo-Json -Depth 6 | Set-Content $ReportPath -Encoding UTF8
         $Batch = Join-Path $Logs ($Name + '.cmd')
         @('@echo off', ('call "{0}" -no_logo -arch=x64 -host_arch=x64' -f $Developer),

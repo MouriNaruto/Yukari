@@ -2,6 +2,7 @@
 param([switch]$Download)
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $Tools = Join-Path $PSScriptRoot 'Tools'
 . (Join-Path $Tools 'ToolSupport.ps1')
 
@@ -19,7 +20,10 @@ Assert-ToolSpace -Paths $YukariPaths.Temp -MinimumFreeBytes 3GB
 if (!(Test-Path -LiteralPath $YukariPaths.Python) -and
     ($Download -or !(Test-Path -LiteralPath $YukariPaths.Cts)))
 {
+    Write-Host 'Preparing the isolated Python interpreter.'
     & (Join-Path $Tools 'PreparePython.ps1') -Download:$Download
 }
+Write-Host 'Preparing the Vulkan loader.'
 & (Join-Path $Tools 'PrepareLoader.ps1') -Download:$Download
+Write-Host "Preparing Khronos $($YukariPaths.CtsTag)."
 & (Join-Path $Tools 'BuildCts.ps1') -Download:$Download
