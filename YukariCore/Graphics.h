@@ -349,7 +349,7 @@ struct VkBufferView_T
     Yukari::ComPtr<IUnknown> View;
 };
 
-struct alignas(8) VkDescriptorSet_T
+struct VkDescriptorSet_T
 {
     YukariDescriptorLayout<true> Layout;
     VkDescriptorBufferInfo* Buffers = nullptr;

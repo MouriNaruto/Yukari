@@ -254,23 +254,38 @@ namespace Yukari
 #endif
     }
 
-    template<typename T>
+    // On Win32 an array following a pointer-sized header may need stricter
+    // alignment than the header. Align both the allocation and the offset.
+    template<typename T, typename Tail>
+    constexpr size_t TailOffset =
+        (sizeof(T) + alignof(Tail) - 1) & ~(alignof(Tail) - 1);
+
+    template<typename Tail, typename T>
+    Tail* GetTail(T* Object)
+    {
+        auto Bytes = reinterpret_cast<uint8_t*>(Object);
+        return reinterpret_cast<Tail*>(Bytes + TailOffset<T, Tail>);
+    }
+
+    template<typename T, typename Tail = uint8_t>
     T* Allocate(
         VkAllocationCallbacks const* Allocator,
         VkSystemAllocationScope Scope = VK_SYSTEM_ALLOCATION_SCOPE_OBJECT,
         size_t ExtraBytes = 0)
     {
-        if (ExtraBytes > SIZE_MAX - sizeof(T))
+        constexpr size_t Alignment = alignof(T) > alignof(Tail) ?
+            alignof(T) : alignof(Tail);
+        if (ExtraBytes > SIZE_MAX - TailOffset<T, Tail>)
         {
             return nullptr;
         }
-        size_t Bytes = sizeof(T) + ExtraBytes;
+        size_t Bytes = TailOffset<T, Tail> + ExtraBytes;
         void* Storage = Allocator ? Allocator->pfnAllocation(
             Allocator->pUserData,
             Bytes,
-            alignof(T),
+            Alignment,
             Scope) :
-            ::_aligned_malloc(Bytes, alignof(T));
+            ::_aligned_malloc(Bytes, Alignment);
         return Storage ? ::new (Storage) T() : nullptr;
     }
 

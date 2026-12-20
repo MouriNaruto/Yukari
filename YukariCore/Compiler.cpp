@@ -8,7 +8,6 @@
 
 #include "Graphics.h"
 #include "CompilerLoader.h"
-#include <d3d11TokenizedProgramFormat.hpp>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -132,6 +131,22 @@ static bool RequestLoopHint(std::string& Source, char const* Diagnostic)
 // Optimized-away arrays are not evidence of materialized shared storage.
 static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
 {
+    // The optional SDK token-format headers are not installed with every
+    // Windows SDK. Only decode the SM4 instructions used by this trace.
+    constexpr uint32_t CustomData = 53;
+    constexpr uint32_t Move = 54;
+    constexpr uint32_t DeclareIndexableTemp = 105;
+    constexpr uint32_t Extended = 1u << 31;
+    // Non-extended register with an immediate 32-bit first index.
+    auto Register = [](uint32_t Token, uint32_t Type, uint32_t Dimensions)
+    {
+        return !(Token & Extended) && ((Token >> 12) & 255) == Type &&
+            ((Token >> 20) & 3) == Dimensions && ((Token >> 22) & 7) == 0;
+    };
+    auto Temporary = [Register](uint32_t Token)
+    {
+        return Register(Token, 0, 1);
+    };
     auto Data = static_cast<uint32_t const*>(Code->GetBufferPointer());
     auto Size = Code->GetBufferSize() / sizeof(uint32_t);
     if (Size < 8 || ::memcmp(Data, "DXBC", 4) ||
@@ -157,22 +172,11 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
         uint32_t Banks = 0;
         uint32_t Reads = 0;
         uint32_t Writes = 0;
-        auto Temporary = [](uint32_t Operand)
-        {
-            return !DECODE_IS_D3D10_SB_OPERAND_EXTENDED(Operand) &&
-                DECODE_D3D10_SB_OPERAND_TYPE(Operand) ==
-                    D3D10_SB_OPERAND_TYPE_TEMP &&
-                DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(Operand) ==
-                    D3D10_SB_OPERAND_INDEX_1D &&
-                DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, Operand) ==
-                    D3D10_SB_OPERAND_INDEX_IMMEDIATE32;
-        };
         for (uint32_t I = 2; I < Count;)
         {
-            auto Op = DECODE_D3D10_SB_OPCODE_TYPE(Words[I]);
-            auto Length = DECODE_D3D10_SB_TOKENIZED_INSTRUCTION_LENGTH(
-                Words[I]);
-            if (Op == D3D10_SB_OPCODE_CUSTOMDATA && I + 1 < Count)
+            auto Op = Words[I] & 0x7ff;
+            auto Length = (Words[I] >> 24) & 0x7f;
+            if (Op == CustomData && I + 1 < Count)
             {
                 Length = Words[I + 1];
             }
@@ -180,7 +184,7 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
             {
                 return;
             }
-            if (Op == D3D10_SB_OPCODE_DCL_INDEXABLE_TEMP && Length == 4)
+            if (Op == DeclareIndexableTemp && Length == 4)
             {
                 Yukari::Trace("DXBC %s indexable=x%u rows=%u components=%u",
                     Target, Words[I + 1], Words[I + 2], Words[I + 3]);
@@ -193,23 +197,16 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
             // Count only unambiguous MOVs between a temporary and a
             // relatively indexed bank. Constant array initialization is
             // not evidence of dynamic addressing or data consumption.
-            if (Banks == 1 && Op == D3D10_SB_OPCODE_MOV &&
-                (Length == 7 || Length == 8) &&
-                !DECODE_IS_D3D10_SB_OPCODE_EXTENDED(Words[I]))
+            if (Banks == 1 && Op == Move && (Length == 7 || Length == 8) &&
+                !(Words[I] & Extended))
             {
                 bool Load = Temporary(Words[I + 1]);
                 auto P = Words + I + (Load ? 3 : 1);
-                auto Index = DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(1,
-                    P[0]);
-                if (!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(P[0]) &&
-                    DECODE_D3D10_SB_OPERAND_TYPE(P[0]) ==
-                        D3D10_SB_OPERAND_TYPE_INDEXABLE_TEMP &&
-                    DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(P[0]) ==
-                        D3D10_SB_OPERAND_INDEX_2D &&
-                    DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, P[0]) ==
-                        D3D10_SB_OPERAND_INDEX_IMMEDIATE32 && P[1] == Bank &&
-                    Index == (Length == 7 ? D3D10_SB_OPERAND_INDEX_RELATIVE :
-                        D3D10_SB_OPERAND_INDEX_IMMEDIATE32_PLUS_RELATIVE) &&
+                // x#[] has type 3 and a relative (2) or immediate +
+                // relative (3) second index, depending on the MOV length.
+                auto Index = (P[0] >> 25) & 7;
+                if (Register(P[0], 3, 2) && P[1] == Bank &&
+                    Index == (Length == 7 ? 2u : 3u) &&
                     Temporary(P[Length - 5]) &&
                     (Load || Temporary(Words[I + Length - 2])))
                 {

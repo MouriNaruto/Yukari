@@ -25,7 +25,7 @@ struct VkQueryPool_T
 
     Slot* Slots()
     {
-        return reinterpret_cast<Slot*>(this + 1);
+        return Yukari::GetTail<Slot>(this);
     }
 
     bool Contains(uint32_t First, uint32_t Length) const
@@ -149,13 +149,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateQueryPool(
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     using Slot = VkQueryPool_T::Slot;
-    static_assert(alignof(VkQueryPool_T) >= alignof(Slot));
     auto Count = pCreateInfo->queryCount;
-    if (!Count || Count > (SIZE_MAX - sizeof(VkQueryPool_T)) / sizeof(Slot))
+    if (!Count || Count > SIZE_MAX / sizeof(Slot))
     {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
-    auto Pool = Yukari::Allocate<VkQueryPool_T>(pAllocator,
+    auto Pool = Yukari::Allocate<VkQueryPool_T, Slot>(pAllocator,
         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Count * sizeof(Slot));
     if (!Pool)
     {

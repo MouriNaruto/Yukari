@@ -319,13 +319,17 @@ namespace
             sizeof(VkDescriptorImageInfo) + sizeof(VkBufferView) +
             sizeof(VkSampler)) + Count * (sizeof(VkDescriptorSetLayoutBinding) +
                 2 * sizeof(uint32_t));
-        auto Set = Yukari::Allocate<VkDescriptorSet_T>(Pool->Allocator(),
-            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Bytes);
+        using First = VkDescriptorBufferInfo;
+        static_assert(alignof(First) >= alignof(VkDescriptorImageInfo));
+        static_assert(alignof(First) >= alignof(VkBufferView));
+        static_assert(alignof(First) >= alignof(VkSampler));
+        auto Set = Yukari::Allocate<VkDescriptorSet_T, First>(
+            Pool->Allocator(), VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Bytes);
         if (!Set)
         {
             return nullptr;
         }
-        auto At = reinterpret_cast<uint8_t*>(Set + 1);
+        auto At = reinterpret_cast<uint8_t*>(Yukari::GetTail<First>(Set));
         Set->Buffers = Reserve<VkDescriptorBufferInfo>(At, Slots);
         Set->Images = Reserve<VkDescriptorImageInfo>(At, Slots);
         Set->Texels = Reserve<VkBufferView>(At, Slots);

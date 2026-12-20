@@ -184,11 +184,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory2(
 
 struct VkDescriptorUpdateTemplate_T
 {
-    alignas(VkDescriptorUpdateTemplateEntry) uint32_t Count = 0;
+    uint32_t Count = 0;
 
     VkDescriptorUpdateTemplateEntry* Entries()
     {
-        return reinterpret_cast<VkDescriptorUpdateTemplateEntry*>(this + 1);
+        return Yukari::GetTail<VkDescriptorUpdateTemplateEntry>(this);
     }
 };
 
@@ -229,8 +229,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorUpdateTemplate(
         }
     }
     size_t Bytes = Count * sizeof(VkDescriptorUpdateTemplateEntry);
-    auto Template = Yukari::Allocate<VkDescriptorUpdateTemplate_T>(
-        pAllocator, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Bytes);
+    auto Template = Yukari::Allocate<VkDescriptorUpdateTemplate_T,
+        VkDescriptorUpdateTemplateEntry>(pAllocator,
+            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Bytes);
     if (!Template)
     {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
