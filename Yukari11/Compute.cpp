@@ -32,28 +32,32 @@ namespace
 
     static_assert(sizeof(GridConstants) == sizeof(Yukari::DispatchInfo) + 16);
 
-    bool AddGroupBase(VkPipeline_T const& Pipeline, std::string& Source)
+    bool AddGroupBase(VkPipeline_T const& Pipeline, std::string& Source,
+        bool NativeZ)
     {
         auto Entry = Source.find("[numthreads(");
+        auto Signature = Pipeline.NativeGroups ?
+            "void comp_main(bool YukariFirst)" : "void comp_main()";
         if (Entry == std::string::npos ||
-            Source.find("void comp_main()") == std::string::npos)
+            Source.find(Signature) == std::string::npos)
         {
             return false;
         }
         Source.erase(Entry);
         bool Serial = Pipeline.GroupPhases && !Pipeline.CheckpointWords;
         UINT Width = Serial ? 1 : Pipeline.LocalSizeX;
+        UINT Depth = NativeZ && !Serial ? Pipeline.LocalSizeZ : 1;
         UINT Height = Serial ? 1 :
-            Pipeline.LocalSizeY * Pipeline.LocalSizeZ;
-        auto Count = Width * Height;
+            Pipeline.LocalSizeY * Pipeline.LocalSizeZ / Depth;
+        auto Count = Width * Height * Depth;
         if (Pipeline.Workers)
         {
             Width = Pipeline.Workers;
-            Height = 1;
+            Height = Depth = 1;
         }
         Source += "[numthreads(" + std::to_string(Width) + ", " +
-            std::to_string(Height) +
-            ", 1)]\nvoid main(uint Worker : SV_GroupIndex, "
+            std::to_string(Height) + ", " + std::to_string(Depth) +
+            ")]\nvoid main(uint Worker : SV_GroupIndex, "
             "uint3 Group : SV_GroupID)\n{\n"
             "    uint Vertex = Worker;\n";
         // No shared variables, barriers or private globals. Split X only
@@ -71,12 +75,15 @@ namespace
                     "u) return;\n";
             }
         }
-        Source += "    Group.x += YukariBase.x;\n"
+        Source += NativeZ ? "    Group += YukariBase.xwz;\n" :
+            "    Group.x += YukariBase.x;\n"
             "    Group.z = YukariBase.z + Group.y / YukariBase.y;\n"
-            "    Group.y = YukariBase.w + Group.y % YukariBase.y;\n" +
-            Yukari::InvocationIds(Pipeline) +
+            "    Group.y = YukariBase.w + Group.y % YukariBase.y;\n";
+        Source += Yukari::InvocationIds(Pipeline);
+        Source += Pipeline.NativeGroups ? "    comp_main(Worker == 0u);\n}\n" :
             "    comp_main();\n}\n";
-        if (Pipeline.Storage && !Yukari::LowerWrites(Pipeline, Source))
+        if (Pipeline.Storage && !Pipeline.NativeGroups &&
+            !Yukari::LowerWrites(Pipeline, Source))
         {
             return false;
         }
@@ -331,8 +338,10 @@ VkResult Yukari::CreateComputeShader(
     // never another worker's writes in this dispatch. Physical stripes
     // can therefore split a large logical group without splitting a fence.
     Pipeline.CanStripe |= Pipeline.CheckpointWords != 0;
+    auto const& Options = Compiler.Device->Native.Options;
+    bool NativeZ = Options.ShaderModel() == 50;
     std::string Hlsl(Source, Length);
-    if (!::AddGroupBase(Pipeline, Hlsl))
+    if (!::AddGroupBase(Pipeline, Hlsl, NativeZ))
     {
         Trace("Unsupported DirectCompute entry signature");
         return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -345,7 +354,7 @@ VkResult Yukari::CreateComputeShader(
     {
         Pipeline.Workers = 64;
         Hlsl.assign(Source, Length);
-        if (!::AddGroupBase(Pipeline, Hlsl))
+        if (!::AddGroupBase(Pipeline, Hlsl, NativeZ))
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
@@ -390,8 +399,8 @@ VkResult Yukari::CreateComputeShader(
         }
     }
     Pipeline.Shader = Shader;
-    Trace("Compute profile=cs_%u_0 verified local=%u,%u,%u storage=%u "
-        "phases=%u", Compiler.Device->Native.Options.ShaderModel() / 10,
+    Trace("Compute profile=%s verified local=%u,%u,%u storage=%u "
+        "phases=%u", Options.Profile(VK_SHADER_STAGE_COMPUTE_BIT),
         Pipeline.LocalSizeX, Pipeline.LocalSizeY, Pipeline.LocalSizeZ,
         Pipeline.Storage ? 1u : 0u, Pipeline.GroupPhases ? 1u : 0u);
     return VK_SUCCESS;
@@ -451,15 +460,22 @@ VkResult Yukari::Dispatch(
     {
         return Prepare;
     }
-    Storage Target;
+    constexpr UINT Slots = D3D11_PS_CS_UAV_REGISTER_COUNT;
+    UINT Views = Pipeline.NativeGroups ? Pipeline.AliasCount + 1 : 1;
+    Storage Targets[Slots];
+    auto& Target = Targets[0];
     Storage Snapshot;
     Storage Expanded;
     if (Pipeline.Storage)
     {
-        VkResult Status = Target.Create(Device.Get(), Output);
-        if (Status != VK_SUCCESS)
+        for (UINT N = 0; N < Views; ++N)
         {
-            return Status;
+            auto& View = N ? Bindings.Additional[N - 1] : Output;
+            auto Status = Targets[N].Create(Device.Get(), View);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
         }
     }
     D3D11_BUFFER_DESC Info = {};
@@ -543,14 +559,27 @@ VkResult Yukari::Dispatch(
     }
     if (Pipeline.Storage)
     {
-        auto& Destination = Pipeline.Lanes > 1 ? Expanded : Target;
-        Context->CSSetUnorderedAccessViews(0, 1,
-            Destination.View.GetAddressOf(), nullptr);
+        ID3D11UnorderedAccessView* Uavs[Slots] = {};
+        for (UINT N = 0; N < Views; ++N)
+        {
+            auto& View = N ? Bindings.Additional[N - 1] : Output;
+            // A range shorter than a word has no accessible raw elements.
+            if (!Pipeline.NativeGroups || !View.Discard)
+            {
+                Uavs[N] = Pipeline.Lanes > 1 ? Expanded.View.Get() :
+                    Targets[N].View.Get();
+            }
+        }
+        Context->CSSetUnorderedAccessViews(0, Views, Uavs, nullptr);
+        if (Pipeline.NativeGroups)
+        {
+            Trace("D3D11 native UAVs=%u", Views);
+        }
     }
     Context->CSSetShader(static_cast<ID3D11ComputeShader*>(
         Pipeline.Shader.Get()), nullptr, 0);
-    // cs_4_0 only dispatches one physical Z plane. Stack complete logical
-    // planes along Y without exceeding either the row or batch budget.
+    // Only CS4 needs to stack complete logical Z planes along Y.
+    bool NativeZ = Native.Options.ShaderModel() == 50;
     UINT Threads = Pipeline.LocalSizeX * Pipeline.LocalSizeY *
         Pipeline.LocalSizeZ;
     UINT Stripes = ::GroupStripes(Pipeline);
@@ -561,7 +590,7 @@ VkResult Yukari::Dispatch(
     {
         Batch = 1;
     }
-    if (Batch > MaxGroupCountY / Y)
+    if (!NativeZ && Batch > MaxGroupCountY / Y)
     {
         Batch = MaxGroupCountY / Y;
     }
@@ -582,9 +611,11 @@ VkResult Yukari::Dispatch(
             Parameters.Base[3] = Bindings.Base.Y;
             Context->UpdateSubresource(Grid.Get(), 0, nullptr, &Parameters,
                 0, 0);
-            Context->Dispatch(Count * Stripes, Y * Planes, 1);
-            Trace("Dispatch groups=%u,%u,1 first=%u logical=%u plane=%u/%u "
-                "planes=%u stripes=%u", Count * Stripes, Y * Planes, First,
+            UINT Rows = NativeZ ? Y : Y * Planes;
+            UINT Depth = NativeZ ? Planes : 1;
+            Context->Dispatch(Count * Stripes, Rows, Depth);
+            Trace("Dispatch groups=%u,%u,%u first=%u logical=%u plane=%u/%u "
+                "planes=%u stripes=%u", Count * Stripes, Rows, Depth, First,
                 X, Plane, Z, Planes, Stripes);
             First += Count;
         }
@@ -639,20 +670,36 @@ VkResult Yukari::Dispatch(
             Expanded, Target, Output.Bytes / 4);
         Trace("D3D11 packed GPU conversion lanes=%u", Pipeline.Lanes);
     }
-    Context->CopyResource(Target.Staging.Get(), Target.Resource.Get());
+    for (UINT N = 0; N < Views; ++N)
+    {
+        Context->CopyResource(Targets[N].Staging.Get(),
+            Targets[N].Resource.Get());
+    }
     if (Complete(Native) != VK_SUCCESS)
     {
         return VK_ERROR_DEVICE_LOST;
     }
-    D3D11_MAPPED_SUBRESOURCE Map = {};
-    if (FAILED(Context->Map(Target.Staging.Get(), 0, D3D11_MAP_READ,
-        D3D11_MAP_FLAG_DO_NOT_WAIT, &Map)))
+    for (UINT N = 0; N < Views; ++N)
     {
-        return VK_ERROR_DEVICE_LOST;
+        auto Staging = Targets[N].Staging.Get();
+        D3D11_MAPPED_SUBRESOURCE Map = {};
+        if (FAILED(Context->Map(Staging, 0, D3D11_MAP_READ,
+            D3D11_MAP_FLAG_DO_NOT_WAIT, &Map)))
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
+        auto const& View = N ? Bindings.Additional[N - 1] : Bindings.Output;
+        ::memcpy(View.Data, Map.pData, View.Bytes);
+        Context->Unmap(Staging, 0);
+        if (N)
+        {
+            Trace("D3D11 additional UAV u%u readback bytes=%u", N, View.Bytes);
+        }
+        else
+        {
+            Trace("D3D11 raw readback bytes=%u", View.Bytes);
+        }
     }
-    ::memcpy(Bindings.Output.Data, Map.pData, Bindings.Output.Bytes);
-    Context->Unmap(Target.Staging.Get(), 0);
-    Trace("D3D11 raw readback bytes=%u", Bindings.Output.Bytes);
     return VK_SUCCESS;
 }
 

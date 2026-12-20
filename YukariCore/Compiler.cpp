@@ -241,10 +241,18 @@ static bool RequestLoopHint(std::string& Source, char const* Diagnostic)
 static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
 {
     // The optional SDK token-format headers are not installed with every
-    // Windows SDK. Only decode the SM4 instructions used by this trace.
+    // Windows SDK. Only decode the instructions used by this trace.
+    constexpr uint32_t LoadMultisample = 46;
     constexpr uint32_t CustomData = 53;
     constexpr uint32_t Move = 54;
+    constexpr uint32_t DeclareInput = 95;
+    constexpr uint32_t DeclarePixelInput = 98;
+    constexpr uint32_t InputCoverageMask = 35;
+    constexpr uint32_t FineX = 123;
+    constexpr uint32_t FineY = 125;
     constexpr uint32_t DeclareIndexableTemp = 105;
+    constexpr uint32_t DeclareSharedRaw = 159;
+    constexpr uint32_t DeclareSharedStructured = 160;
     constexpr uint32_t Extended = 1u << 31;
     // Non-extended register with an immediate 32-bit first index.
     auto Register = [](uint32_t Token, uint32_t Type, uint32_t Dimensions)
@@ -279,6 +287,7 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
         }
         uint32_t Bank = UINT32_MAX;
         uint32_t Banks = 0;
+        uint32_t SampleLoads = 0;
         uint32_t Reads = 0;
         uint32_t Writes = 0;
         for (uint32_t I = 2; I < Count;)
@@ -292,6 +301,31 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
             if (!Length || Length > Count - I)
             {
                 return;
+            }
+            // Coverage input has its own operand, not an ordinary v#
+            // signature parameter. Inspect the actual compiled instruction.
+            if ((Op == DeclareInput || Op == DeclarePixelInput) &&
+                Length == 2 &&
+                ((Words[I + 1] >> 12) & 255) == InputCoverageMask)
+            {
+                Yukari::Trace("DXBC %s input=SV_Coverage", Target);
+            }
+            SampleLoads += Op == LoadMultisample;
+            if (Op == FineX || Op == FineY)
+            {
+                Yukari::Trace("DXBC %s derivative=%s", Target,
+                    Op == FineX ? "ddx_fine" : "ddy_fine");
+            }
+            if ((Op == DeclareSharedRaw && Length == 4) ||
+                (Op == DeclareSharedStructured && Length == 5))
+            {
+                auto Bytes = Words[I + 3];
+                if (Op == DeclareSharedStructured)
+                {
+                    Bytes *= Words[I + 4];
+                }
+                Yukari::Trace("DXBC %s shared=g%u bytes=%u", Target,
+                    Words[I + 2], Bytes);
             }
             if (Op == DeclareIndexableTemp && Length == 4)
             {
@@ -325,6 +359,10 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
             }
             I += Length;
         }
+        if (SampleLoads)
+        {
+            Yukari::Trace("DXBC %s ld_ms=%u", Target, SampleLoads);
+        }
         if (Banks == 1 && Reads && Writes)
         {
             Yukari::Trace("DXBC %s bank=x%u relativeMoves read=%u write=%u",
@@ -347,11 +385,9 @@ static VkResult Compile(
     bool Vertex = Independent || Stage == VK_SHADER_STAGE_VERTEX_BIT;
     bool Pixel = Stage == VK_SHADER_STAGE_FRAGMENT_BIT;
     bool Geometry = Stage == VK_SHADER_STAGE_GEOMETRY_BIT;
-    UINT Major = Native.Options.ShaderModel() / 10;
-    char const* Target = Vertex ? (Major == 5 ? "vs_5_0" : "vs_4_0") :
-        Pixel ? (Major == 5 ? "ps_5_0" : "ps_4_0") :
-        Geometry ? (Major == 5 ? "gs_5_0" : "gs_4_0") :
-        (Major == 5 ? "cs_5_0" : "cs_4_0");
+    auto Model = Native.Options.ShaderModel();
+    auto Target = Native.Options.Profile(Vertex ? VK_SHADER_STAGE_VERTEX_BIT :
+        Stage);
     auto const& Compiler = ::GetD3DCompilerModule();
     if (!Compiler.ModuleHandle)
     {
@@ -423,23 +459,52 @@ static VkResult Compile(
     if (FAILED(Result) || !Reflection ||
         FAILED(Reflection->GetDesc(&Description)) ||
         D3D11_SHVER_GET_TYPE(Description.Version) != Type ||
-        D3D11_SHVER_GET_MAJOR(Description.Version) != Major ||
-        D3D11_SHVER_GET_MINOR(Description.Version) != 0)
+        D3D11_SHVER_GET_MAJOR(Description.Version) != Model / 10 ||
+        D3D11_SHVER_GET_MINOR(Description.Version) != Model % 10)
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    if ((Geometry || (!Vertex && Pipeline)) && Description.TempArrayCount)
+    if ((Pixel && Model >= 41) || (Pipeline && Pipeline->NativeGroups) ||
+        ((Geometry || (!Vertex && Pipeline)) && Description.TempArrayCount))
     {
         auto Rows = Pipeline ? Pipeline->SharedRows : 0;
         ::TraceRegisters(Code.Get(), Target, Rows ? Rows : 1024);
     }
     if (!Pipeline)
     {
+        if (Pixel && Model >= 41)
+        {
+            if (Description.TextureCompInstructions)
+            {
+                Yukari::Trace("DXBC %s comparison samples=%u", Target,
+                    Description.TextureCompInstructions);
+            }
+            for (UINT I = 0; I < Description.InputParameters +
+                Description.OutputParameters; ++I)
+            {
+                D3D11_SIGNATURE_PARAMETER_DESC Parameter = {};
+                bool Input = I < Description.InputParameters;
+                auto Status = Input ? Reflection->GetInputParameterDesc(I,
+                    &Parameter) : Reflection->GetOutputParameterDesc(
+                        I - Description.InputParameters, &Parameter);
+                if (FAILED(Status))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                if (Parameter.SystemValueType == D3D_NAME_COVERAGE ||
+                    Parameter.SystemValueType == D3D_NAME_SAMPLE_INDEX)
+                {
+                    Yukari::Trace("DXBC %s %s=%s", Target,
+                        Input ? "input" : "output", Parameter.SemanticName);
+                }
+            }
+        }
         Yukari::Trace("Graphics profile=%s verified bindings=%u",
             Target, Description.BoundResources);
         return VK_SUCCESS;
     }
     bool Output = false;
+    uint32_t Uavs = 0;
     for (UINT N = 0; N < Description.BoundResources; ++N)
     {
         D3D11_SHADER_INPUT_BIND_DESC Binding = {};
@@ -521,7 +586,10 @@ static VkResult Compile(
                 D3D_SRV_DIMENSION_TEXTURE3D : View == VK_IMAGE_VIEW_TYPE_1D ?
                 D3D_SRV_DIMENSION_TEXTURE1D : View == VK_IMAGE_VIEW_TYPE_CUBE ?
                 D3D_SRV_DIMENSION_TEXTURECUBE : View ==
-                VK_IMAGE_VIEW_TYPE_1D_ARRAY ? D3D_SRV_DIMENSION_TEXTURE1DARRAY :
+                VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ?
+                D3D_SRV_DIMENSION_TEXTURECUBEARRAY :
+                View == VK_IMAGE_VIEW_TYPE_1D_ARRAY ?
+                D3D_SRV_DIMENSION_TEXTURE1DARRAY :
                 View == VK_IMAGE_VIEW_TYPE_2D_ARRAY ?
                 D3D_SRV_DIMENSION_TEXTURE2DARRAY : D3D_SRV_DIMENSION_BUFFER;
             if (Pipeline->Multisampled &
@@ -531,7 +599,8 @@ static VkResult Compile(
                     D3D_SRV_DIMENSION_TEXTURE2DMS :
                     D3D_SRV_DIMENSION_TEXTURE2DMSARRAY;
             }
-            if (View == VK_IMAGE_VIEW_TYPE_CUBE &&
+            if ((View == VK_IMAGE_VIEW_TYPE_CUBE ||
+                View == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) &&
                 (Binding.ReturnType == D3D_RETURN_TYPE_SINT ||
                     Binding.ReturnType == D3D_RETURN_TYPE_UINT))
             {
@@ -549,6 +618,20 @@ static VkResult Compile(
             Binding.BindPoint < Pipeline->SamplerCount)
         {
             Yukari::Trace("DXBC %s sampler=s%u", Target, Binding.BindPoint);
+            continue;
+        }
+        if (Pipeline->NativeGroups && !Vertex && Model == 50 &&
+            Binding.Type == D3D_SIT_UAV_RWBYTEADDRESS &&
+            Binding.BindPoint <= Pipeline->AliasCount && Binding.BindPoint < 8)
+        {
+            auto Name = "YukariUav" + std::to_string(Binding.BindPoint);
+            uint32_t Bit = 1u << Binding.BindPoint;
+            if ((Uavs & Bit) || Name != Binding.Name)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            Uavs |= Bit;
+            Output = true;
             continue;
         }
         if (!Vertex && Pipeline->Storage && !Output && !Binding.BindPoint &&
@@ -579,12 +662,25 @@ static VkResult Compile(
         bool Serial = Pipeline->GroupPhases && !Pipeline->CheckpointWords;
         auto Width = Pipeline->Workers ? Pipeline->Workers :
             Serial ? 1u : Pipeline->LocalSizeX;
+        auto Depth = Model == 50 && !Pipeline->Workers && !Serial ?
+            Pipeline->LocalSizeZ : 1u;
         auto Height = Pipeline->Workers || Serial ? 1u :
-            Pipeline->LocalSizeY * Pipeline->LocalSizeZ;
-        if (!Threads || Threads > Yukari::MaxInvocations || Z != 1 ||
+            Pipeline->LocalSizeY * Pipeline->LocalSizeZ / Depth;
+        if (!Threads || Threads > Native.Options.GroupSize() || Z != Depth ||
             X != Width || Y != Height)
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        if (Pipeline->NativeGroups)
+        {
+            if (Uavs != (2u << Pipeline->AliasCount) - 1)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            Yukari::Trace("DXBC %s threads=%u,%u,%u uavMask=%u "
+                "barriers=%u interlocked=%u", Target, X, Y, Z, Uavs,
+                Description.cBarrierInstructions,
+                Description.cInterlockedInstructions);
         }
     }
     return VK_SUCCESS;

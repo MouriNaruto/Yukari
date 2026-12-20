@@ -1,7 +1,7 @@
 ﻿/*
  * PROJECT:    Yukari
  * FILE:       StorageAccess.h
- * PURPOSE:    Lower independent SSBO accesses for SM4
+ * PURPOSE:    Lower storage accesses for shader models 4 and 5
  *
  * LICENSE:    The MIT License
  */
@@ -599,7 +599,8 @@ float YukariSelectLane(float4 Value, uint Index)
         bool Row = View == VK_IMAGE_VIEW_TYPE_1D;
         bool Volume = View == VK_IMAGE_VIEW_TYPE_3D;
         bool Rows = View == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
-        bool Layers = View == VK_IMAGE_VIEW_TYPE_2D_ARRAY ||
+        bool CubeArray = View == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+        bool Layers = View == VK_IMAGE_VIEW_TYPE_2D_ARRAY || CubeArray ||
             View == VK_IMAGE_VIEW_TYPE_CUBE;
         auto Object = (Texel ? "RWBuffer<" : Row ? "RWTexture1D<" : Volume ?
             "RWTexture3D<" : Rows ? "RWTexture1DArray<" : Layers ?
@@ -619,12 +620,12 @@ float YukariSelectLane(float4 Value, uint Index)
         if (Query)
         {
             auto Components = Row || Texel ? "x" : Rows ? "xz" : Volume ||
-                View == VK_IMAGE_VIEW_TYPE_2D_ARRAY ? "xyz" : "xy";
+                View == VK_IMAGE_VIEW_TYPE_2D_ARRAY || CubeArray ? "xyz" : "xy";
             std::string TypeName = Row || Texel ? "uint" :
                 ::strlen(Components) == 2 ? "uint2" : "uint3";
             Source.insert(0, TypeName + " " + Dimension + "(out uint Param)\n"
                 "{\n    Param = 0u;\n    return " + Size + "." + Components +
-                ";\n}\n");
+                (CubeArray ? " / uint3(1u, 1u, 6u)" : "") + ";\n}\n");
             // Cross emits a shared overload for each RW object type.
             // Remove the definition once, not calls on other resources.
             auto Decl = Source.find(" spvImageSize(" + Object + " Tex,");
@@ -808,6 +809,76 @@ float YukariSelectLane(float4 Value, uint Index)
         return Writers > 1;
     }
 
+    // FXC diagnoses concurrent scalar initialization even when all lanes
+    // store the same literal immediately before a workgroup rendezvous.
+    // Elect one writer only for an unconditional store in the entry block.
+    inline bool NativeBarriers(std::string& Source, bool StorageFence)
+    {
+        // A separate DeviceMemoryBarrier followed by a shared-only sync
+        // need not make other lanes' UAV stores visible on WARP. Include
+        // the UAV fence in the rendezvous, also inside nested blocks.
+        if (StorageFence)
+        {
+            ReplaceAccess(Source, "GroupMemoryBarrierWithGroupSync();",
+                "AllMemoryBarrierWithGroupSync();");
+        }
+        auto Start = Source.find("void comp_main()\n{\n");
+        if (Start == std::string::npos)
+        {
+            return false;
+        }
+        auto Body = Start + sizeof("void comp_main()\n{\n") - 1;
+        std::string Initialize;
+        size_t Pos = 0;
+        while ((Pos = Source.find("groupshared ", Pos)) < Start)
+        {
+            Pos += sizeof("groupshared ") - 1;
+            auto End = Source.find(';', Pos);
+            auto Type = Source.substr(Pos, Source.find(' ', Pos) - Pos);
+            if ((Type != "uint" && Type != "int") || End >= Start)
+            {
+                continue;
+            }
+            Pos += Type.size() + 1;
+            auto Name = Source.substr(Pos, End - Pos);
+            if (Name.find_first_of("[ =") != std::string::npos)
+            {
+                continue;
+            }
+            auto Assignment = "\n    " + Name + " = ";
+            auto Store = Source.find(Assignment, Body - 1);
+            if (Store < Source.find_first_of("{}", Body))
+            {
+                auto Value = Store + Assignment.size();
+                auto Stop = Source.find_first_not_of("0123456789", Value);
+                std::string Sync = StorageFence ?
+                    ";\n    AllMemoryBarrierWithGroupSync();" :
+                    ";\n    GroupMemoryBarrierWithGroupSync();";
+                if (Stop > Value && Stop < Source.size() &&
+                    !Source.compare(Stop + (Source[Stop] == 'u'),
+                        Sync.size(), Sync))
+                {
+                    Source.insert(Store + 5, "if (YukariFirst) ");
+                }
+            }
+            else if (Source.find("InterlockedExchange(" + Name + ", ", Body)
+                != std::string::npos)
+            {
+                // InterlockedExchange also reads the old value. Give the
+                // otherwise undefined initial value a single writer (X4000).
+                Initialize += "        " + Name + " = 0;\n";
+            }
+        }
+        if (!Initialize.empty())
+        {
+            Source.insert(Body, "    if (YukariFirst)\n    {\n" + Initialize +
+                "    }\n    GroupMemoryBarrierWithGroupSync();\n");
+        }
+        Source.insert(Start + sizeof("void comp_main(") - 1,
+            "bool YukariFirst");
+        return true;
+    }
+
     inline bool LowerBufferAccess(
         std::string& Source,
         ResourceSlot const* Slots,
@@ -819,7 +890,7 @@ float YukariSelectLane(float4 Value, uint Index)
         // Replay complete producers once per disjoint output. For ordered
         // programs the whole batch, including the private journal, runs
         // from the same immutable inputs on each pass.
-        if (Independent && Count > 1 &&
+        if (!Pipeline.NativeGroups && Independent && Count > 1 &&
             Source.find(".Interlocked") == std::string::npos)
         {
             Pipeline.MaskedStores = MultipleWriters(Source, Count);
@@ -844,6 +915,32 @@ float YukariSelectLane(float4 Value, uint Index)
                 Declaration = Coherent + Declaration;
             }
             Source.erase(Start, Declaration.size());
+            bool Writer = Source.find(Name + ".Store") != std::string::npos ||
+                Source.find(Name + ".Interlocked") != std::string::npos;
+            if (Pipeline.NativeGroups && Writer)
+            {
+                // A raw UAV is exactly the view, not the backing allocation.
+                // Keep loads, stores and atomics on that same resource.
+                if (Pipeline.Storage)
+                {
+                    if (Pipeline.AliasCount >= 7)
+                    {
+                        return false;
+                    }
+                    Pipeline.Aliases[Pipeline.AliasCount++] = Slots[Index];
+                }
+                else
+                {
+                    Pipeline.Storage = true;
+                    Pipeline.Output = Slots[Index];
+                }
+                auto Id = std::to_string(Pipeline.AliasCount);
+                auto View = "YukariUav" + Id;
+                ReplaceAccess(Source, Name + ".", View + ".");
+                Prefix += "globallycoherent RWByteAddressBuffer " + View +
+                    " : register(u" + Id + ");\n";
+                continue;
+            }
             if (Source.find(Name + ".Load") != std::string::npos ||
                 Source.find(Name + ".GetDimensions") != std::string::npos)
             {
@@ -916,8 +1013,7 @@ float YukariSelectLane(float4 Value, uint Index)
                         "][" + std::to_string(Slot % 4) + "]; }\n";
                 }
             }
-            if (Source.find(Name + ".Store") != std::string::npos ||
-                Source.find(Name + ".Interlocked") != std::string::npos)
+            if (Writer)
             {
                 if (Graphics)
                 {
@@ -959,7 +1055,7 @@ float YukariSelectLane(float4 Value, uint Index)
         {
             return false;
         }
-        if (Graphics)
+        if (Graphics || Pipeline.NativeGroups)
         {
             Source.insert(0, Prefix);
             return true;

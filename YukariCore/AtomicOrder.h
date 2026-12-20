@@ -29,7 +29,7 @@ namespace Yukari
         bool Required = false;
 
         bool Prepare(std::vector<uint32_t>& Words, bool LocalCalls,
-            bool Subgroups, bool TryPhases)
+            bool Subgroups, bool TryPhases, bool Native = false)
         {
             // LowerArithmetic has checked the instruction lengths and bound.
             bool Atomic = false;
@@ -64,7 +64,7 @@ namespace Yukari
             }
             // Keep the separate packed-lane proof for relaxed CAS loops.
             // It validates the entire retry and unpack/modify/pack sequence.
-            bool Packed = Atomic && CompareOnly && this->Loop &&
+            bool Packed = !Native && Atomic && CompareOnly && this->Loop &&
                 (!Synchronize || (TryPhases && this->Workgroup &&
                     !Subgroups && !ImagePointer));
             if (TryPhases && Atomic && !Packed)
@@ -109,8 +109,18 @@ namespace Yukari
             uint32_t One[2] = {};
             uint32_t Boolean = 0;
             uint32_t Next = Bound;
-            std::vector<uint32_t> Output(Words.begin(), Words.begin() + 5);
-            bool Rewrite = Atomic && !Packed;
+            std::vector<uint32_t> Output;
+            // SM5 executes relaxed integer atomics in place. Interlocked
+            // alone does not provide acquire or release semantics.
+            if (Native && (Subgroups || ImagePointer))
+            {
+                return false;
+            }
+            bool Rewrite = !Native && Atomic && !Packed;
+            if (Rewrite)
+            {
+                Output.assign(Words.begin(), Words.begin() + 5);
+            }
             bool Function = false;
             for (size_t N = 5; N < Words.size();)
             {
@@ -263,7 +273,8 @@ namespace Yukari
                     return false;
                 }
                 auto Bits = Literal(Code[Store ? 3 : 5]);
-                if (TryPhases && (Bits || !Cas || Literal(Code[6])))
+                if ((Native && (Bits || (Cas && Literal(Code[6])))) ||
+                    (TryPhases && (Bits || !Cas || Literal(Code[6]))))
                 {
                     return false;
                 }
@@ -274,7 +285,7 @@ namespace Yukari
                     (Element[Address] != Integer[0] &&
                         Element[Address] != Integer[1]) ||
                     (!Store && Element[Address] != Code[1]) ||
-                    (!Function && !Packed) || Next > 0x3fffff - 4)
+                    (!Function && !Packed && !Native) || Next > 0x3fffff - 4)
                 {
                     return false;
                 }
@@ -300,6 +311,10 @@ namespace Yukari
                 else
                 {
                     return false;
+                }
+                if (Native)
+                {
+                    continue;
                 }
                 auto Texel = Texels[Element[Address] == Integer[1]];
                 auto Publish = [&](uint32_t Value)

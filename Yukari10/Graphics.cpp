@@ -8,7 +8,7 @@
 
 #include "Graphics.h"
 #include "Queries.h"
-#include <d3d10.h>
+#include <d3d10_1.h>
 #include <cstring>
 #include "SampleArray.h"
 
@@ -16,7 +16,7 @@ namespace
 {
     struct Samples
     {
-        using Description = D3D10_SHADER_RESOURCE_VIEW_DESC;
+        using Description = D3D10_SHADER_RESOURCE_VIEW_DESC1;
         using Resource = ID3D10Resource;
         using Row = D3D10_TEXTURE1D_DESC;
         using Plane = D3D10_TEXTURE2D_DESC;
@@ -25,6 +25,31 @@ namespace
         using View = ID3D10ShaderResourceView;
         static constexpr UINT Cube = D3D10_RESOURCE_MISC_TEXTURECUBE;
         static constexpr UINT ShaderResource = D3D10_BIND_SHADER_RESOURCE;
+
+        static HRESULT CreateView(ID3D10Device* Device, Resource* Texture,
+            Description const& Info, Yukari::ComPtr<View>& Access)
+        {
+            if (Info.ViewDimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY)
+            {
+                Yukari::ComPtr<ID3D10Device1> Extended;
+                auto Result = Device->QueryInterface(IID_PPV_ARGS(&Extended));
+                if (FAILED(Result))
+                {
+                    return Result;
+                }
+                Yukari::ComPtr<ID3D10ShaderResourceView1> Array;
+                Result = Extended->CreateShaderResourceView1(Texture, &Info,
+                    &Array);
+                Access = Array;
+                return Result;
+            }
+            // All non-cube-array members retain the D3D10 layout.
+            D3D10_SHADER_RESOURCE_VIEW_DESC Original;
+            static_assert(sizeof(Original) <= sizeof(Info));
+            ::memcpy(&Original, &Info, sizeof(Original));
+            return Device->CreateShaderResourceView(Texture, &Original,
+                &Access);
+        }
     };
 
     ID3D10Device* GetDevice(Yukari::NativeDevice const& Native)
@@ -706,10 +731,32 @@ VkResult Yukari::CreateGraphicsState(
     {
         return ::Error(Result);
     }
-    auto const& Blend = Pipeline.Blend;
-    bool Coverage = !Pipeline.Discard && Info.pMultisampleState &&
-        Info.pMultisampleState->alphaToCoverageEnable;
-    if (Coverage || (!Pipeline.Discard && Info.pColorBlendState &&
+    auto const& Blend = Pipeline.Blends[0];
+    bool Coverage = Pipeline.AlphaToCoverage;
+    if (Pipeline.BlendTargets > 1)
+    {
+        D3D10_BLEND_DESC1 Description = {};
+        Description.AlphaToCoverageEnable = Coverage;
+        Description.IndependentBlendEnable = TRUE;
+        for (uint32_t I = 0; I < Pipeline.BlendTargets; ++I)
+        {
+            SetTargetBlend(Description.RenderTarget[I], Pipeline, I, ::Factor);
+        }
+        ComPtr<ID3D10Device1> Extended;
+        ComPtr<ID3D10BlendState1> Object;
+        Result = Native.Device.As(&Extended);
+        if (SUCCEEDED(Result))
+        {
+            Result = Extended->CreateBlendState1(&Description, &Object);
+        }
+        if (FAILED(Result))
+        {
+            return ::Error(Result);
+        }
+        Trace("D3D10.1 independent blend targets=%u", Pipeline.BlendTargets);
+        Pipeline.BlendState = Object;
+    }
+    else if (Coverage || (!Pipeline.Discard && Info.pColorBlendState &&
         (Blend.blendEnable || Blend.colorWriteMask != 15)))
     {
         D3D10_BLEND_DESC Description = {};
@@ -993,10 +1040,11 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
     Context->RSSetScissorRects(1, &Scissor);
     Context->OMSetBlendState(static_cast<ID3D10BlendState*>(
         Pipeline->BlendState.Get()), State.Blend, Pipeline->SampleMask);
-    if (Pipeline->Blend.blendEnable)
+    if (Pipeline->Blending)
     {
         Trace("D3D10 blend mask=%u separate=%u",
-            Pipeline->Blend.colorWriteMask, Pipeline->SeparateAlpha ? 1u : 0u);
+            Pipeline->Blends[0].colorWriteMask,
+            Pipeline->SeparateAlpha ? 1u : 0u);
     }
     auto Ds = static_cast<ID3D10DepthStencilState*>(Pipeline->DepthState.Get());
     ComPtr<ID3D10DepthStencilState> Dynamic;

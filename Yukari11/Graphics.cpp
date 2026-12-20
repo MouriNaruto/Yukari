@@ -25,6 +25,12 @@ namespace
         using View = ID3D11ShaderResourceView;
         static constexpr UINT Cube = D3D11_RESOURCE_MISC_TEXTURECUBE;
         static constexpr UINT ShaderResource = D3D11_BIND_SHADER_RESOURCE;
+
+        static HRESULT CreateView(ID3D11Device* Device, Resource* Texture,
+            Description const& Info, Yukari::ComPtr<View>& Access)
+        {
+            return Device->CreateShaderResourceView(Texture, &Info, &Access);
+        }
     };
 
     ID3D11DeviceContext* GetContext(Yukari::NativeDevice const& Native)
@@ -716,32 +722,21 @@ VkResult Yukari::CreateGraphicsState(
     {
         return ::Error(Result);
     }
-    auto const& Blend = Pipeline.Blend;
-    bool Coverage = !Pipeline.Discard && Info.pMultisampleState &&
-        Info.pMultisampleState->alphaToCoverageEnable;
-    if (Coverage || (!Pipeline.Discard && Info.pColorBlendState &&
-        (Blend.blendEnable || Blend.colorWriteMask != 15)))
+    bool Coverage = Pipeline.AlphaToCoverage;
+    if (Coverage || Pipeline.BlendTargets > 1 || Pipeline.Blending ||
+        (Pipeline.BlendTargets && Pipeline.Blends[0].colorWriteMask != 15))
     {
         D3D11_BLEND_DESC Description = {};
         Description.AlphaToCoverageEnable = Coverage;
-        auto& State = Description.RenderTarget[0];
-        State.BlendEnable = Blend.blendEnable;
-        State.RenderTargetWriteMask = static_cast<UINT8>(Blend.colorWriteMask);
-        bool Separate = Pipeline.SeparateAlpha;
-        State.SrcBlend = Blend.blendEnable ?
-            ::Factor(Blend.srcColorBlendFactor, Separate) : D3D11_BLEND_ONE;
-        State.DestBlend = Blend.blendEnable ?
-            ::Factor(Blend.dstColorBlendFactor, Separate) : D3D11_BLEND_ZERO;
-        State.BlendOp = Blend.blendEnable ?
-            static_cast<D3D11_BLEND_OP>(Blend.colorBlendOp + 1) :
-            D3D11_BLEND_OP_ADD;
-        State.SrcBlendAlpha = Blend.blendEnable ?
-            ::Factor(Blend.srcAlphaBlendFactor) : D3D11_BLEND_ONE;
-        State.DestBlendAlpha = Blend.blendEnable ?
-            ::Factor(Blend.dstAlphaBlendFactor) : D3D11_BLEND_ZERO;
-        State.BlendOpAlpha = Blend.blendEnable ?
-            static_cast<D3D11_BLEND_OP>(Blend.alphaBlendOp + 1) :
-            D3D11_BLEND_OP_ADD;
+        Description.IndependentBlendEnable = Pipeline.BlendTargets > 1;
+        for (uint32_t I = 0; I < std::max(1u, Pipeline.BlendTargets); ++I)
+        {
+            SetTargetBlend(Description.RenderTarget[I], Pipeline, I, ::Factor);
+        }
+        if (Description.IndependentBlendEnable)
+        {
+            Trace("D3D11 independent blend targets=%u", Pipeline.BlendTargets);
+        }
         ComPtr<ID3D11BlendState> Object;
         Result = Device->CreateBlendState(&Description, &Object);
         if (FAILED(Result))
@@ -1001,10 +996,11 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
     Context->RSSetScissorRects(1, &Scissor);
     Context->OMSetBlendState(static_cast<ID3D11BlendState*>(
         Pipeline->BlendState.Get()), State.Blend, Pipeline->SampleMask);
-    if (Pipeline->Blend.blendEnable)
+    if (Pipeline->Blending)
     {
         Trace("D3D11 blend mask=%u separate=%u",
-            Pipeline->Blend.colorWriteMask, Pipeline->SeparateAlpha ? 1u : 0u);
+            Pipeline->Blends[0].colorWriteMask,
+            Pipeline->SeparateAlpha ? 1u : 0u);
     }
     auto Ds = static_cast<ID3D11DepthStencilState*>(Pipeline->DepthState.Get());
     ComPtr<ID3D11DepthStencilState> Dynamic;

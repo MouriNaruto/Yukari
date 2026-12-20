@@ -436,18 +436,9 @@ namespace
         }
     }
 
-    bool SetBlend(
-        VkPipeline_T& Pipeline,
-        VkPipelineColorBlendStateCreateInfo const& Info)
+    bool SetEquation(VkPipelineColorBlendAttachmentState& Blend,
+        bool& Color, bool& Alpha)
     {
-        auto& Blend = Pipeline.Blend;
-        if (!Info.attachmentCount)
-        {
-            return true;
-        }
-        // independentBlend is not exposed. All active targets share one
-        // blend equation and write mask, including on D3D10.
-        Blend = Info.pAttachments[0];
         if (!Blend.blendEnable)
         {
             return true;
@@ -471,8 +462,6 @@ namespace
         }
         // D3D provides one RGBA blend factor. A simultaneous request for
         // constant RGB and replicated alpha needs a second pixel output.
-        bool Color = false;
-        bool Alpha = false;
         for (auto Factor : { Blend.srcColorBlendFactor,
             Blend.dstColorBlendFactor })
         {
@@ -480,6 +469,26 @@ namespace
                 Factor == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             Alpha |= Factor == VK_BLEND_FACTOR_CONSTANT_ALPHA ||
                 Factor == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+        }
+        return true;
+    }
+
+    bool SetBlend(VkPipeline_T& Pipeline,
+        VkPipelineColorBlendStateCreateInfo const& Info, bool Independent)
+    {
+        bool Color = false;
+        bool Alpha = false;
+        Pipeline.BlendTargets = Independent ? Info.attachmentCount :
+            std::min(Info.attachmentCount, 1u);
+        for (uint32_t N = 0; N < Pipeline.BlendTargets; ++N)
+        {
+            auto& Blend = Pipeline.Blends[N];
+            Blend = Info.pAttachments[N];
+            if (!::SetEquation(Blend, Color, Alpha))
+            {
+                return false;
+            }
+            Pipeline.Blending |= Blend.blendEnable != VK_FALSE;
         }
         Pipeline.ReplicateAlpha = Alpha && !Color;
         Pipeline.SeparateAlpha = Alpha && Color;
@@ -526,8 +535,9 @@ namespace
         }
         Pipeline.PrimitiveRestart =
             Info.pInputAssemblyState->primitiveRestartEnable != VK_FALSE;
-        if (Input.vertexAttributeDescriptionCount > Yukari::VertexSlots ||
-            Input.vertexBindingDescriptionCount > Yukari::VertexSlots ||
+        auto Slots = Device->Native.Options.VertexInputs();
+        if (Input.vertexAttributeDescriptionCount > Slots ||
+            Input.vertexBindingDescriptionCount > Slots ||
             Pipeline.Topology > VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
             (!Pipeline.Strip && !Fan && Pipeline.PrimitiveRestart) ||
             Raster.depthClampEnable ||
@@ -544,7 +554,7 @@ namespace
             Samples->alphaToOneEnable ||
             Blend->attachmentCount > Yukari::ColorSlots ||
             Blend->logicOpEnable ||
-            !::SetBlend(Pipeline, *Blend) ||
+            !::SetBlend(Pipeline, *Blend, Device->IndependentBlend) ||
             (Depth && Depth->depthBoundsTestEnable)))
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -552,6 +562,8 @@ namespace
         if (!Pipeline.Discard)
         {
             Pipeline.RasterSamples = Samples->rasterizationSamples;
+            Pipeline.AlphaToCoverage =
+                Samples->alphaToCoverageEnable != VK_FALSE;
             if (Depth && Depth->stencilTestEnable)
             {
                 Pipeline.StencilTest = true;
@@ -568,7 +580,7 @@ namespace
             for (uint32_t N = 0; N < Input.vertexBindingDescriptionCount; ++N)
             {
                 auto const& Binding = Input.pVertexBindingDescriptions[N];
-                if (Binding.binding >= Yukari::VertexSlots ||
+                if (Binding.binding >= Slots ||
                     (Binding.inputRate != VK_VERTEX_INPUT_RATE_VERTEX &&
                         Binding.inputRate != VK_VERTEX_INPUT_RATE_INSTANCE) ||
                     Binding.stride > 2048)
@@ -583,8 +595,7 @@ namespace
             {
                 auto const& Attribute = Input.pVertexAttributeDescriptions[N];
                 auto Format = Yukari::VertexFormat(Attribute.format);
-                if (Attribute.binding >= Yukari::VertexSlots ||
-                    Attribute.location >= Yukari::VertexSlots ||
+                if (Attribute.binding >= Slots || Attribute.location >= Slots ||
                     Attribute.offset > 2047 || Format == DXGI_FORMAT_UNKNOWN)
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -651,7 +662,7 @@ namespace
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
         if (!Pipeline.Discard && !Pipeline.DynamicBlend &&
-            Pipeline.Blend.blendEnable)
+            Pipeline.Blending)
         {
             ::memcpy(Pipeline.BlendConstants, Blend->blendConstants,
                 sizeof(Pipeline.BlendConstants));

@@ -25,6 +25,7 @@
 #include "GraphicsReads.h"
 #include "Coverage.h"
 #include "PointSampling.h"
+#include <bit>
 #include <cstring>
 #include <cwchar>
 
@@ -308,6 +309,32 @@ namespace Yukari
         return true;
     }
 
+    // System IDs consume VS input registers as well. If the vertex layout
+    // leaves no room for SV_InstanceID, draw one instance at a time. Its
+    // actual index is then the base instance already supplied in b12.
+    static bool InstanceInput(std::string& Source, uint32_t Attributes,
+        uint32_t Limit)
+    {
+        uint32_t Registers = std::popcount(Attributes);
+        Registers += Source.find(" : SV_VertexID;") != std::string::npos;
+        if (Registers < Limit)
+        {
+            return false;
+        }
+        std::string Field = "uint gl_InstanceIndex : SV_InstanceID;";
+        auto At = Source.find(Field);
+        std::string Read = "int(stage_input.gl_InstanceIndex) + ";
+        auto Use = Source.find(Read + "SPIRV_Cross_BaseInstance;");
+        if (At >= Use || Use == std::string::npos)
+        {
+            return false;
+        }
+        Source.erase(Use, Read.size());
+        Source.erase(At, Field.size());
+        Trace("Vertex input registers=%u instance from base", Limit);
+        return true;
+    }
+
     // FL10_0 has no portable BGRA input element. Fetch the four bytes
     // as RGBA and select the declared components at the VS boundary.
     static bool VertexOrder(std::string& Source, uint32_t Inputs)
@@ -371,7 +398,13 @@ namespace Yukari
             BufferArrays Arrays;
             GraphicsReads Reads;
             Coverage Mask;
-            if (Words.empty() || (!Vertex && !Mask.Lower(Words)) ||
+            bool Legacy = Native.Options.ShaderModel() == 40;
+            // Writing SV_Coverage disables D3D alpha-to-coverage. Vulkan
+            // intersects the two masks. Keep hardware alpha-to-coverage
+            // and apply the shader mask per sample in this combination.
+            bool ReplayMask = Legacy || Pipeline.AlphaToCoverage;
+            if (Words.empty() ||
+                (!Vertex && ReplayMask && !Mask.Lower(Words)) ||
                 !LowerComponents(Words) ||
                 !Arrays.Split(Words, false) || !Reads.Lower(Words))
             {
@@ -690,7 +723,7 @@ namespace Yukari
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
                 (Vertex && !VertexOrder(Source, Pipeline.BgraInputs)) ||
-                !Coverage::Loads(Source))
+                (Legacy && !Coverage::Loads(Source)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
@@ -703,7 +736,8 @@ namespace Yukari
                 Pipeline.Coverage = true;
                 Trace("SM4 sample coverage lowered");
             }
-            if (!Vertex && (!Coverage::Index(Source, Pipeline.Coverage) ||
+            if (!Vertex && Legacy && (!Coverage::Index(Source,
+                    Pipeline.Coverage) ||
                 (Pipeline.Coverage && Pipeline.SeparateAlpha)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -718,6 +752,11 @@ namespace Yukari
             {
                 Pipeline.VertexBase = Compiler.is_hlsl_aux_buffer_binding_used(
                     Base);
+                Pipeline.SplitInstances = Pipeline.VertexBase &&
+                    !Compiler.has_active_builtin(spv::BuiltInBaseInstance,
+                        spv::StorageClassInput) &&
+                    InstanceInput(Source, Pipeline.AttributeMask,
+                        Native.Options.VertexInputs());
                 if (!DepthRange(Source, Pipeline))
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -744,7 +783,7 @@ namespace Yukari
             }
             // Coarse derivatives may use one adjacent pair for the quad.
             // Do not substitute this for an explicitly fine derivative.
-            if (!Vertex && Options.shader_model == 40)
+            if (!Vertex && Options.shader_model < 50)
             {
                 ReplaceAccess(Source, "ddx_coarse(", "ddx(");
                 ReplaceAccess(Source, "ddy_coarse(", "ddy(");
@@ -1121,7 +1160,8 @@ namespace
                     auto Slot = Pipeline.SampleCount;
                     auto View = ::ViewType(Type.image.dim, Type.image.arrayed);
                     if (Slot >= Yukari::SamplerSlots ||
-                        View == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ||
+                        (View == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
+                            !Layout.Device->CubeArrays) ||
                         (!Buffer && View == VK_IMAGE_VIEW_TYPE_MAX_ENUM))
                     {
                         return false;
@@ -1155,7 +1195,8 @@ namespace
         VkPipelineCache Cache,
         VkComputePipelineCreateInfo const& Info,
         VkPipeline_T& Pipeline,
-        bool TryPhases = false)
+        bool TryPhases = false,
+        bool Native = false)
     {
         VkPipelineShaderStageCreateInfo const& Stage = Info.stage;
         auto Layout = Yukari::FromHandle<VkPipelineLayout_T>(Info.layout);
@@ -1175,6 +1216,7 @@ namespace
         Pipeline.DispatchBase =
             (Info.flags & VK_PIPELINE_CREATE_DISPATCH_BASE_BIT) != 0;
         Pipeline.CaptureIndex = Module->CaptureIndex;
+        Pipeline.InvocationLimit = Device->Native.Options.GroupSize();
         Yukari::ComputeMode Mode = Device->Native.Compute;
         if (Mode == Yukari::ComputeMode::Unavailable)
         {
@@ -1208,9 +1250,10 @@ namespace
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
             Yukari::AtomicOrder Order;
-            if (!Order.Prepare(Words, LocalCalls, Subgroups, TryPhases))
+            if (!Order.Prepare(Words, LocalCalls, Subgroups, TryPhases,
+                Native))
             {
-                if (!TryPhases)
+                if (!TryPhases && !Native)
                 {
                     Yukari::Trace("Unsupported atomic operation or semantics");
                 }
@@ -1226,7 +1269,7 @@ namespace
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
             bool Packed = false;
-            if (Order.Workgroup)
+            if (Order.Workgroup && !Native)
             {
                 spirv_cross::CompilerHLSL Original(Words);
                 Original.set_entry_point(Stage.pName,
@@ -1247,15 +1290,20 @@ namespace
             // Unlike sampling, storage cube accesses use integer (x,y,face)
             // coordinates. Cross has no RWTextureCube. Present a 2D array to
             // its emitter and keep the original type for descriptor checks.
-            std::unordered_set<uint32_t> Cubes;
+            std::unordered_map<uint32_t, VkImageViewType> Cubes;
             for (size_t I = 5; I < Words.size(); I += Words[I] >> 16)
             {
                 auto Code = Words.data() + I;
                 if ((Code[0] & 0xffff) == spv::OpTypeImage &&
                     Code[0] >> 16 >= 9 && Code[3] == spv::DimCube &&
-                    !Code[5] && Code[7] == 2)
+                    Code[7] == 2)
                 {
-                    Cubes.insert(Code[1]);
+                    if (Code[5] && !Device->CubeArrays)
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
+                    Cubes[Code[1]] = Code[5] ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY :
+                        VK_IMAGE_VIEW_TYPE_CUBE;
                     Code[3] = spv::Dim2D;
                     Code[5] = 1;
                 }
@@ -1281,6 +1329,15 @@ namespace
                 spv::ExecutionModelGLCompute);
             auto Active = Compiler.get_active_interface_variables();
             auto Resources = Compiler.get_shader_resources(Active);
+            bool Cooperative = Order.Workgroup || Order.Barriers ||
+                Order.Storage || Order.BufferFence;
+            if (Native && !Resources.storage_images.empty() && Cooperative)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            // Ordinary independent programs need no second translation.
+            Native &= Cooperative || (Resources.storage_images.empty() &&
+                Resources.storage_buffers.size() > 1);
             auto Groups = Compiler.remap_num_workgroups_builtin();
             if (Groups)
             {
@@ -1370,9 +1427,9 @@ namespace
                     !Type.ms)
                 {
                     auto Index = Pipeline.WordImages++;
-                    Pipeline.ImageTypes[Index] = Cubes.count(Image.base_type_id)
-                        ? VK_IMAGE_VIEW_TYPE_CUBE :
-                        ::ViewType(Type.dim, Type.arrayed);
+                    auto Cube = Cubes.find(Image.base_type_id);
+                    Pipeline.ImageTypes[Index] = Cube == Cubes.end() ?
+                        ::ViewType(Type.dim, Type.arrayed) : Cube->second;
                     Pipeline.ImageFormats[Index] = Format;
                 }
                 else
@@ -1489,7 +1546,7 @@ namespace
             Pipeline.CanStripe = Independent && !Point && !Private &&
                 Pipeline.LocalSizeX * Pipeline.LocalSizeY *
                     Pipeline.LocalSizeZ > 128;
-            bool Phases = !Subgroups && !Independent && !Packed &&
+            bool Phases = !Native && !Subgroups && !Independent && !Packed &&
                 Yukari::GroupPhases::Prepare(Compiler, Words.data(),
                     Words.size());
             std::vector<uint8_t> Comparisons;
@@ -1507,7 +1564,8 @@ namespace
             Compiler.set_hlsl_options(Options);
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
-                !Yukari::Coverage::Loads(Source) ||
+                (Options.shader_model == 40 &&
+                    !Yukari::Coverage::Loads(Source)) ||
                 (Pipeline.SampleCount &&
                     !Yukari::ViewMapping::Apply(Source, Pipeline, true)))
             {
@@ -1528,6 +1586,10 @@ namespace
             {
                 if (Slots[I].Half)
                 {
+                    if (Native)
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
                     auto Name = "YukariBinding" + std::to_string(I) + ".";
                     bool Read = Source.find(Name + "Load") != std::string::npos;
                     bool Write = Source.find(Name + "Store") !=
@@ -1559,7 +1621,7 @@ namespace
                                     std::string::npos;
                         };
                         if (Slots[I].Half || Slots[K].Half ||
-                            (!Order.Storage && !Order.BufferFence &&
+                            (!Native && !Order.Storage && !Order.BufferFence &&
                                 (Writes(View) || Writes(Base))))
                         {
                             return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -1595,6 +1657,39 @@ namespace
                 {
                     Pipeline.Queries[N] = Slots[Buffers + N];
                 }
+            }
+            if (Native && (Cooperative || Yukari::MultipleWriters(Source,
+                Count)))
+            {
+                // Preserve Cross's groupshared objects, barriers and relaxed
+                // Interlocked operations. Never stripe a cooperating group.
+                if (Pipeline.HalfPairs)
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                Pipeline.CanStripe = false;
+                Pipeline.NativeGroups = true;
+                if (!Yukari::NativeBarriers(Source, Order.BufferFence) ||
+                    !Yukari::LowerBufferAccess(Source, Slots, Count, Pipeline,
+                        false) || !Pipeline.Storage)
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                Yukari::ExtendArithmetic(Source);
+                Yukari::ScaleBinary(Source);
+                std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
+                auto Result = Yukari::CreateComputeShader(
+                    { Device, Cache, CachedOnly }, Source.data(),
+                    Source.size(), Pipeline);
+                if (Result == VK_SUCCESS)
+                {
+                    Yukari::Trace("SM5 native sharedAtomics=%u "
+                        "bufferAtomics=%u imageAtomics=0 barriers=%u "
+                        "storageFence=%u uavs=%u", Order.Shared, Order.Storage,
+                        Order.Barriers, Order.BufferFence ? 1u : 0u,
+                        Pipeline.AliasCount + 1);
+                }
+                return Result;
             }
             if (LocalCalls)
             {
@@ -1780,6 +1875,51 @@ namespace
     }
 }
 
+static VkResult CreateComputePipeline(VkDevice Device, VkPipelineCache Cache,
+    VkComputePipelineCreateInfo const& Info, VkPipeline_T& Pipeline)
+{
+    if (Device->Native.Options.ShaderModel() == 50)
+    {
+        VkPipeline_T Trial;
+        auto Result = ::CompilePipeline(Device, Cache, Info, Trial,
+            false, true);
+        if (Result == VK_SUCCESS)
+        {
+            // Distinct descriptor slots can refer to the same bound range.
+            // Retain the GPU replay program for such submissions only.
+            if (Trial.NativeGroups && (Trial.AliasCount || Trial.InputCount))
+            {
+                try
+                {
+                    auto Replay = std::make_shared<VkPipeline_T>();
+                    auto Status = ::CompilePipeline(Device, Cache, Info,
+                        *Replay);
+                    if (Status == VK_SUCCESS)
+                    {
+                        Trial.Replay = std::move(Replay);
+                    }
+                    else if (Status != VK_ERROR_FEATURE_NOT_PRESENT)
+                    {
+                        return Status;
+                    }
+                }
+                catch (std::bad_alloc const&)
+                {
+                    return VK_ERROR_OUT_OF_HOST_MEMORY;
+                }
+            }
+            Pipeline = std::move(Trial);
+            return VK_SUCCESS;
+        }
+        if (Result != VK_ERROR_FEATURE_NOT_PRESENT &&
+            Result != VK_PIPELINE_COMPILE_REQUIRED)
+        {
+            return Result;
+        }
+    }
+    return ::CompilePipeline(Device, Cache, Info, Pipeline);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(
     VkDevice device,
     VkPipelineCache pipelineCache,
@@ -1798,7 +1938,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(
         auto const& Info = pCreateInfos[Index];
         VkPipeline_T* Pipeline = Yukari::Allocate<VkPipeline_T>(pAllocator);
         VkResult Result = Pipeline ?
-            ::CompilePipeline(device, pipelineCache, Info, *Pipeline) :
+            ::CreateComputePipeline(device, pipelineCache, Info, *Pipeline) :
             VK_ERROR_OUT_OF_HOST_MEMORY;
         if (Result != VK_SUCCESS)
         {
@@ -1827,6 +1967,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(
         // The runtime can intern shader objects across pipelines. Match
         // the creation gate; never hold it during application callbacks.
         std::lock_guard<std::mutex> Lock(device->ComputeMutex);
+        Object->Replay.reset();
         Object->Geometry.Reset();
         Object->Shader.Reset();
         Object->PixelShader.Reset();

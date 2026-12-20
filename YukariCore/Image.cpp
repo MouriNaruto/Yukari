@@ -1716,7 +1716,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
     auto Available = Sliced ? Image->Planes(Range.baseMipLevel) : Image->Layers;
     auto Layers = Range.layerCount == VK_REMAINING_ARRAY_LAYERS ?
         Available - Range.baseArrayLayer : Range.layerCount;
-    bool Cube = Type == VK_IMAGE_VIEW_TYPE_CUBE;
+    bool CubeArray = Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
+        device->CubeArrays;
+    bool Cube = Type == VK_IMAGE_VIEW_TYPE_CUBE || CubeArray;
     bool Array = Type == (Image->SingleRow ? VK_IMAGE_VIEW_TYPE_1D_ARRAY :
         VK_IMAGE_VIEW_TYPE_2D_ARRAY) && (!Image->Volume || Sliced);
     auto Single = Sliced ? VK_IMAGE_VIEW_TYPE_2D :
@@ -1740,7 +1742,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         (Alias && (!Image->Mutable || Image->Depth() ||
             Yukari::IsDepthFormat(Format) || Yukari::NativeFormat(Format) ==
                 DXGI_FORMAT_UNKNOWN)) ||
-        (Cube ? (!Image->Cube || Layers != 6) :
+        (Cube ? (!Image->Cube || Layers % 6 || (!CubeArray && Layers != 6)) :
             (!Array && (Type != Single || Layers != 1))) ||
         (Sliced && (Alias || (Range.levelCount != 1 &&
             (Range.levelCount != VK_REMAINING_MIP_LEVELS ||

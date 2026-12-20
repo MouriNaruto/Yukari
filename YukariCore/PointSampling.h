@@ -27,6 +27,7 @@ namespace Yukari
             uint32_t Axes = 0;
             bool Array = false;
             bool Cube = false;
+            bool CubeArray = false;
         };
 
         std::vector<Texture> m_Textures;
@@ -37,7 +38,7 @@ namespace Yukari
             auto const& Image = Data.image;
             auto Scalar = this->get_type(Image.type).basetype;
             if (Image.ms || Image.dim > spv::DimCube || !Data.array.empty() ||
-                (Image.arrayed && Image.dim >= spv::Dim3D) ||
+                (Image.arrayed && Image.dim == spv::Dim3D) ||
                 (Scalar != Type::Int && Scalar != Type::UInt))
             {
                 return;
@@ -46,6 +47,7 @@ namespace Yukari
             Item.Name = "YukariInteger" + std::to_string(Resource.id);
             Item.Result = Scalar == Type::Int ? "int4" : "uint4";
             Item.Cube = Image.dim == spv::DimCube;
+            Item.CubeArray = Item.Cube && Image.arrayed;
             Item.Axes = Image.dim == spv::Dim1D ? 1u :
                 Image.dim == spv::Dim3D ? 3u : 2u;
             Item.Array = Image.arrayed || Item.Cube;
@@ -67,7 +69,8 @@ namespace Yukari
             auto Offset = "int" + Width;
             auto Name = Item.Name + Method;
             std::string Body = Item.Result + " " + Name + "(" + Item.Object +
-                " Tex, uint Slot, float" + Coordinates + " P, ";
+                " Tex, uint Slot, float" + (Item.CubeArray ? "4 Q" :
+                    Coordinates + " P") + ", ";
             bool Level = Method == "SampleLevel";
             bool Grad = Method == "SampleGrad";
             bool Bias = Method == "SampleBias";
@@ -82,6 +85,10 @@ namespace Yukari
             Body += Offset + " Delta = 0)\n{\n"
                 "    uint4 State = YukariPointStates[Slot];\n"
                 "    uint Levels;\n    uint3 Size = 1u;\n";
+            if (Item.CubeArray)
+            {
+                Body += "    float3 P = Q.xyz;\n";
+            }
             std::string Args = "Size.x";
             if (N >= 2)
             {
@@ -124,8 +131,13 @@ namespace Yukari
                     Body += "    Dx = YukariSlope(P, Dx, Face);\n"
                         "    Dy = YukariSlope(P, Dy, Face);\n";
                 }
-                Body += "    P = YukariPlane(P, Face);\n"
-                    "    P = float3(P.xy * (0.5f / P.z) + 0.5f, Face);\n"
+                Body += "    P = YukariPlane(P, Face);\n";
+                if (Item.CubeArray)
+                {
+                    Body += "    Face += 6u * uint(clamp(floor(Q.w + 0.5f), "
+                        "0.0f, float(Layers / 6u - 1u)));\n";
+                }
+                Body += "    P = float3(P.xy * (0.5f / P.z) + 0.5f, Face);\n"
                     "    State.x = 10u;\n";
             }
             if (Gradient)
@@ -179,7 +191,8 @@ namespace Yukari
         {
             if (Item.Cube)
             {
-                auto Object = "TextureCube<" + Item.Result + ">";
+                auto Object = (Item.CubeArray ? "TextureCubeArray<" :
+                    "TextureCube<") + Item.Result + ">";
                 auto At = Source.find(Object + " " + Item.Name + " : ");
                 if (At == std::string::npos)
                 {

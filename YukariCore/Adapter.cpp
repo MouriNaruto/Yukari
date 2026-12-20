@@ -37,7 +37,7 @@ namespace
         wchar_t Index[16] = {};
         if (!::ReadSetting(L"YUKARI_FEATURE_LEVEL", Level) ||
             (Level[0] && ::wcscmp(Level, L"10_0") &&
-                ::wcscmp(Level, L"11_0")) ||
+                ::wcscmp(Level, L"10_1") && ::wcscmp(Level, L"11_0")) ||
             !::ReadSetting(L"YUKARI_DISABLE_DIRECTCOMPUTE", Disable) ||
             (Disable[0] && Disable[0] != L'0' && Disable[0] != L'1') ||
             !::ReadSetting(L"YUKARI_BACKEND", Backend) ||
@@ -46,7 +46,11 @@ namespace
             return E_INVALIDARG;
         }
         Options.DisableDirectCompute = Disable[0] == L'1';
-        if (!::wcscmp(Level, L"11_0"))
+        if (!::wcscmp(Level, L"10_1"))
+        {
+            Options.Level = D3D_FEATURE_LEVEL_10_1;
+        }
+        else if (!::wcscmp(Level, L"11_0"))
         {
             if (Options.DisableDirectCompute)
             {

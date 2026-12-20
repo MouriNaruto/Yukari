@@ -179,6 +179,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         }
     }
     VkPhysicalDeviceFeatures Enabled = {};
+    if (Requested && physicalDevice->Options.ShaderModel() >= 41)
+    {
+        Enabled.independentBlend = Requested->independentBlend;
+        Enabled.imageCubeArray = Requested->imageCubeArray;
+    }
     if (Requested && Requested->robustBufferAccess)
     {
         Enabled.robustBufferAccess = VK_TRUE;
@@ -227,6 +232,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     Device->HostQueryReset = HostQueryReset;
     Device->CacheControl = CacheControl;
     Device->Robust = Enabled.robustBufferAccess != VK_FALSE;
+    Device->IndependentBlend = Enabled.independentBlend != VK_FALSE;
+    Device->CubeArrays = Enabled.imageCubeArray != VK_FALSE;
     VkResult Result = Yukari::OpenAdapter(physicalDevice, Device->Native);
     if (Result != VK_SUCCESS || Device->Native.Bgra != physicalDevice->Bgra ||
         Device->Native.Compute != physicalDevice->Compute)

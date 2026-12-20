@@ -89,8 +89,9 @@ namespace Yukari
         Pipeline.LocalSizeY = Size[1];
         Pipeline.LocalSizeZ = Size[2];
         return Size[0] && Size[1] && Size[2] && Size[2] <= 64 &&
-            Size[0] <= MaxInvocations && Size[1] <= MaxInvocations &&
-            Size[0] * Size[1] * Size[2] <= MaxInvocations;
+            Size[0] <= Pipeline.InvocationLimit &&
+            Size[1] <= Pipeline.InvocationLimit &&
+            Size[0] * Size[1] * Size[2] <= Pipeline.InvocationLimit;
     }
 
     // Multiple SPIR-V constants can use one Vulkan specialization ID. The

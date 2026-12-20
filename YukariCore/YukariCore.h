@@ -171,7 +171,8 @@ namespace Yukari
         std::unique_ptr<uint8_t[]> Snapshot[StorageSlots];
     };
 
-    constexpr uint32_t MaxInvocations = 768;
+    constexpr uint32_t MaxInvocations = 1024;
+    constexpr uint32_t VertexSlots = 32;
     constexpr uint32_t SubgroupWidth = 32;
     constexpr uint32_t SharedBytes = 32 * 1024;
     // A single subgroup per workgroup can cover a full storage buffer
@@ -207,7 +208,33 @@ namespace Yukari
 
         uint32_t ShaderModel() const
         {
-            return this->Level == D3D_FEATURE_LEVEL_11_0 ? 50u : 40u;
+            return this->Level == D3D_FEATURE_LEVEL_11_0 ? 50u :
+                this->Level == D3D_FEATURE_LEVEL_10_1 ? 41u : 40u;
+        }
+
+        uint32_t VertexInputs() const
+        {
+            return this->Level == D3D_FEATURE_LEVEL_10_0 ? 16u : VertexSlots;
+        }
+
+        uint32_t GroupSize() const
+        {
+            return this->Level == D3D_FEATURE_LEVEL_11_0 ?
+                MaxInvocations : 768u;
+        }
+
+        char const* Profile(VkShaderStageFlagBits Stage) const
+        {
+            auto Index = this->Level == D3D_FEATURE_LEVEL_11_0 ? 2 :
+                this->Level == D3D_FEATURE_LEVEL_10_1 ? 1 : 0;
+            constexpr char const* Targets[][3] = {
+                { "vs_4_0", "vs_4_1", "vs_5_0" },
+                { "gs_4_0", "gs_4_1", "gs_5_0" },
+                { "ps_4_0", "ps_4_1", "ps_5_0" },
+                { "cs_4_0", "cs_4_1", "cs_5_0" } };
+            return Targets[Stage == VK_SHADER_STAGE_VERTEX_BIT ? 0 :
+                Stage == VK_SHADER_STAGE_GEOMETRY_BIT ? 1 :
+                Stage == VK_SHADER_STAGE_FRAGMENT_BIT ? 2 : 3][Index];
         }
     };
 
@@ -419,6 +446,8 @@ struct VkDevice_T
     bool HostResetExtension = false;
     bool HostQueryReset = false;
     bool Robust = false;
+    bool IndependentBlend = false;
+    bool CubeArrays = false;
     bool CacheControl = false;
     std::atomic<bool> Lost = false;
     std::atomic<uint32_t> AllocationCount = 0;
@@ -493,8 +522,6 @@ struct VkSemaphore_T
 
 namespace Yukari
 {
-    constexpr uint32_t VertexSlots = 16;
-
     struct ResourceSlot
     {
         uint32_t Set = 0;
@@ -612,7 +639,9 @@ struct VkPipeline_T : Yukari::StageMap
     Yukari::ComPtr<IUnknown> FaceRasterizers[2];
     Yukari::ComPtr<IUnknown> DepthState;
     Yukari::ComPtr<IUnknown> BlendState;
-    VkPipelineColorBlendAttachmentState Blend = {};
+    VkPipelineColorBlendAttachmentState Blends[Yukari::ColorSlots] = {};
+    uint32_t BlendTargets = 0;
+    bool Blending = false;
     float BlendConstants[4] = {};
     bool DynamicBlend = false;
     bool ReplicateAlpha = false;
@@ -628,11 +657,13 @@ struct VkPipeline_T : Yukari::StageMap
     uint32_t BgraInputs = 0;
     uint32_t Subpass = 0;
     uint32_t LoadCount = 0;
+    bool AlphaToCoverage = false;
     bool Coverage = false;
     Yukari::ResourceSlot Loads[Yukari::InputAttachments];
     bool Strip = false;
     bool PrimitiveRestart = false;
     bool VertexBase = false;
+    bool SplitInstances = false;
     bool DynamicPolygonMode = false;
     bool Discard = false;
     bool CachedOnly = false;
@@ -651,6 +682,7 @@ struct VkPipeline_T : Yukari::StageMap
     Yukari::ComPtr<IUnknown> Shader;
     Yukari::ComPtr<IUnknown> Parameters;
     uint32_t CaptureIndex = UINT32_MAX;
+    uint32_t InvocationLimit = 768;
     uint32_t LocalSizeX = 0;
     uint32_t LocalSizeY = 0;
     uint32_t LocalSizeZ = 1;
@@ -675,6 +707,10 @@ struct VkPipeline_T : Yukari::StageMap
     bool ComputePush = false;
     bool GroupCount = false;
     bool GroupPhases = false;
+    // SM5 can update several independent views in one physical dispatch.
+    // Aliased descriptors are not known until submission.
+    bool NativeGroups = false;
+    std::shared_ptr<VkPipeline_T> Replay;
     uint32_t SharedRows = 0;
     uint32_t CheckpointWords = 0;
     uint32_t PrivateWords = 0;

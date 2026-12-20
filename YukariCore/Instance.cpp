@@ -245,8 +245,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures(
     VkPhysicalDevice physicalDevice,
     VkPhysicalDeviceFeatures* pFeatures)
 {
-    UNREFERENCED_PARAMETER(physicalDevice);
     *pFeatures = {};
+    if (physicalDevice->Options.ShaderModel() >= 41)
+    {
+        pFeatures->independentBlend = VK_TRUE;
+        pFeatures->imageCubeArray = VK_TRUE;
+    }
     pFeatures->robustBufferAccess = VK_TRUE;
     pFeatures->depthBiasClamp = VK_TRUE;
     pFeatures->shaderInt16 = VK_TRUE;
@@ -274,12 +278,13 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
         0x25, 0x86, 0x9e, 0xcb, 0x10, 0xf1, 0x48, 0x31,
         0x82, 0xc7, 0x28, 0x7a, 0x0a, 0xd3, 0x32, 0xb1 };
     ::memcpy(pProperties->pipelineCacheUUID, CacheId, sizeof(CacheId));
-    // Native shader profiles are fixed per device. Do not advertise
-    // interchangeable pipeline cache data between SM4 and SM5.
-    if (physicalDevice->Options.Level == D3D_FEATURE_LEVEL_11_0)
-    {
-        pProperties->pipelineCacheUUID[VK_UUID_SIZE - 1] = 0xb2;
-    }
+    // Distinguish shader profiles and point/compute programs.
+    auto const& Options = physicalDevice->Options;
+    auto& Suffix = pProperties->pipelineCacheUUID[VK_UUID_SIZE - 1];
+    bool Direct = physicalDevice->Compute == Yukari::ComputeMode::DirectCompute;
+    Suffix = Options.ShaderModel() == 50 ? 0xb2 :
+        Options.ShaderModel() == 41 ? (Direct ? 0xb3 : 0xb4) :
+        Direct ? 0xb5 : 0xb1;
     pProperties->deviceType = physicalDevice->Adapter ?
         VK_PHYSICAL_DEVICE_TYPE_OTHER : VK_PHYSICAL_DEVICE_TYPE_CPU;
     ::memcpy(pProperties->deviceName, physicalDevice->Name,
@@ -334,9 +339,9 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
     Limits.framebufferDepthSampleCounts = Samples(Caps.Depth);
     Limits.framebufferStencilSampleCounts = Samples(Caps.Stencil);
     Limits.framebufferNoAttachmentsSampleCounts = Samples(Caps.Color);
-    // SM4 provides sixteen four-component interpolator registers.
-    Limits.maxVertexOutputComponents = 64;
-    Limits.maxFragmentInputComponents = 64;
+    // Leave a register for position on the wider inter-stage interface.
+    Limits.maxVertexOutputComponents = Options.ShaderModel() >= 41 ? 124 : 64;
+    Limits.maxFragmentInputComponents = Limits.maxVertexOutputComponents;
     Limits.minTexelOffset = -8;
     Limits.maxTexelOffset = 7;
     Limits.lineWidthRange[0] = Limits.lineWidthRange[1] = 1;
@@ -350,8 +355,8 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
     // for primitive restart; fullDrawIndexUint32 remains disabled.
     Limits.maxDrawIndirectCount = 1;
     Limits.maxDrawIndexedIndexValue = (1u << 24) - 1;
-    Limits.maxVertexInputAttributes = Yukari::VertexSlots;
-    Limits.maxVertexInputBindings = Yukari::VertexSlots;
+    Limits.maxVertexInputAttributes = Options.VertexInputs();
+    Limits.maxVertexInputBindings = Options.VertexInputs();
     Limits.maxVertexInputBindingStride = 2048;
     Limits.maxVertexInputAttributeOffset = 2047;
     Limits.maxMemoryAllocationCount = Yukari::AllocationLimit;
@@ -377,9 +382,9 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
         Limits.maxComputeWorkGroupCount[0] = Yukari::MaxGroupCountX;
         Limits.maxComputeWorkGroupCount[1] = Yukari::MaxGroupCountY;
         Limits.maxComputeWorkGroupCount[2] = Yukari::MaxGroupCountZ;
-        Limits.maxComputeWorkGroupInvocations = Yukari::MaxInvocations;
-        Limits.maxComputeWorkGroupSize[0] = Yukari::MaxInvocations;
-        Limits.maxComputeWorkGroupSize[1] = Yukari::MaxInvocations;
+        Limits.maxComputeWorkGroupInvocations = Options.GroupSize();
+        Limits.maxComputeWorkGroupSize[0] = Options.GroupSize();
+        Limits.maxComputeWorkGroupSize[1] = Options.GroupSize();
         Limits.maxComputeWorkGroupSize[2] = 64;
     }
     Yukari::Trace("vkGetPhysicalDeviceProperties %s", pProperties->deviceName);

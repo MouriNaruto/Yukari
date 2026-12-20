@@ -66,12 +66,22 @@ namespace Yukari
                 Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURE2DMSARRAY;
                 Sample.Texture2DMSArray.ArraySize = View.Layers;
             }
-            else if (View.Type == VK_IMAGE_VIEW_TYPE_CUBE &&
+            else if ((View.Type == VK_IMAGE_VIEW_TYPE_CUBE ||
+                View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) &&
                 !IntegerStorage(Image->Format))
             {
                 Info.MiscFlags = Api::Cube;
-                Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURECUBE;
-                Sample.TextureCube.MipLevels = View.Count;
+                if (View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
+                {
+                    Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURECUBEARRAY;
+                    Sample.TextureCubeArray.NumCubes = View.Layers / 6;
+                    Sample.TextureCubeArray.MipLevels = View.Count;
+                }
+                else
+                {
+                    Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURECUBE;
+                    Sample.TextureCube.MipLevels = View.Count;
+                }
             }
             else
             {
@@ -88,8 +98,12 @@ namespace Yukari
             return Result;
         }
         ComPtr<typename Api::View> Access;
-        Result = Native->CreateShaderResourceView(Resource.Get(), &Sample,
-            &Access);
+        Result = Api::CreateView(Native, Resource.Get(), Sample, Access);
+        if (SUCCEEDED(Result) && View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
+        {
+            Trace("Cube array cubes=%u levels=%u dimension=%u", View.Layers / 6,
+                View.Count, Sample.ViewDimension);
+        }
         View.Array = Resource;
         View.Sample = Access;
         return Result;

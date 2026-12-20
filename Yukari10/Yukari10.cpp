@@ -7,6 +7,7 @@
  */
 
 #include "Graphics.h"
+#include <Mile.Helpers.Base.h>
 #include <d3d10_1.h>
 
 Yukari::BackendInfo const Yukari::Backend =
@@ -18,41 +19,58 @@ HRESULT Yukari::CreateNativeDevice(
     _In_opt_ IDXGIAdapter* Adapter,
     NativeDevice& Native)
 {
-    if (Native.Options.Level != D3D_FEATURE_LEVEL_10_0)
-    {
-        return DXGI_ERROR_UNSUPPORTED;
-    }
+    auto Requested = Native.Options.Level;
+    auto Type = Adapter ? D3D10_DRIVER_TYPE_HARDWARE : D3D10_DRIVER_TYPE_WARP;
     ComPtr<ID3D10Device> Device;
-    HRESULT Result = ::D3D10CreateDevice(
-        Adapter,
-        Adapter ? D3D10_DRIVER_TYPE_HARDWARE : D3D10_DRIVER_TYPE_WARP,
-        nullptr,
-        0,
-        D3D10_SDK_VERSION,
-        Device.GetAddressOf());
-    if (FAILED(Result))
-    {
-        return Result;
-    }
-
     ComPtr<ID3D10Device1> Extended;
-    Result = Device.As(&Extended);
-    D3D10_FEATURE_LEVEL1 Level = D3D10_FEATURE_LEVEL_10_0;
-    if (Result == E_NOINTERFACE)
+    HRESULT Result;
+    if (Requested == D3D_FEATURE_LEVEL_10_1)
     {
-        // The original D3D10CreateDevice contract is exactly 10.0.
-        Trace("D3D10.0 runtime without ID3D10Device1");
+        // The 10.1 runtime is not present on the original Vista release.
+        static auto Module = ::MileLoadLibraryFromSystem32(L"d3d10_1.dll");
+        static auto Create = Module ?
+            reinterpret_cast<decltype(&::D3D10CreateDevice1)>(
+                ::GetProcAddress(Module, "D3D10CreateDevice1")) : nullptr;
+        if (!Create)
+        {
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+        Result = Create(Adapter, Type, nullptr, 0, D3D10_FEATURE_LEVEL_10_1,
+            D3D10_1_SDK_VERSION, Extended.GetAddressOf());
+        if (FAILED(Result))
+        {
+            return Result;
+        }
+        Device = Extended;
     }
-    else if (FAILED(Result))
+    else if (Requested == D3D_FEATURE_LEVEL_10_0)
     {
-        return Result;
+        Result = ::D3D10CreateDevice(Adapter, Type, nullptr, 0,
+            D3D10_SDK_VERSION, Device.GetAddressOf());
+        if (FAILED(Result))
+        {
+            return Result;
+        }
+        Result = Device.As(&Extended);
+        if (Result == E_NOINTERFACE)
+        {
+            // The original D3D10CreateDevice contract is exactly 10.0.
+            Trace("D3D10.0 runtime without ID3D10Device1");
+        }
+        else if (FAILED(Result))
+        {
+            return Result;
+        }
     }
     else
     {
-        Level = Extended->GetFeatureLevel();
+        return DXGI_ERROR_UNSUPPORTED;
     }
-    Trace("D3D10CreateDevice requested=0xA000 actual=0x%04X", Level);
-    if (Level != D3D10_FEATURE_LEVEL_10_0)
+    auto Level = Extended ? Extended->GetFeatureLevel() :
+        D3D10_FEATURE_LEVEL_10_0;
+    Trace("D3D10CreateDevice%s requested=0x%04X actual=0x%04X",
+        Requested == D3D_FEATURE_LEVEL_10_1 ? "1" : "", Requested, Level);
+    if (static_cast<D3D_FEATURE_LEVEL>(Level) != Requested)
     {
         return DXGI_ERROR_UNSUPPORTED;
     }

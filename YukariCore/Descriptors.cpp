@@ -1126,11 +1126,49 @@ VkResult Yukari::GetComputeBindings(
         auto B = reinterpret_cast<uintptr_t>(Right.Data);
         return A < B ? B - A < Left.Bytes : A - B < Right.Bytes;
     };
+    if (Pipeline.NativeGroups)
+    {
+        // One UAV per disjoint writable range, initialized with its original
+        // bytes. Overlapping views require the single-target GPU program.
+        for (uint32_t N = 0; N < Pipeline.AliasCount; ++N)
+        {
+            auto& Other = Bindings.Additional[N];
+            auto Result = Resolve(Pipeline.Aliases[N], Other, true);
+            if (Result != VK_SUCCESS)
+            {
+                return Result;
+            }
+            for (uint32_t I = 0; I <= N; ++I)
+            {
+                if (Overlap(Other, I ? Bindings.Additional[I - 1] : Span))
+                {
+                    return Pipeline.Replay ? VK_NOT_READY :
+                        VK_ERROR_DEVICE_LOST;
+                }
+            }
+        }
+        for (uint32_t N = 0; N <= Pipeline.AliasCount; ++N)
+        {
+            auto const& View = N ? Bindings.Additional[N - 1] : Span;
+            for (uint32_t I = 0; I < Pipeline.InputCount; ++I)
+            {
+                if (Overlap(View, Bindings.Inputs[I]))
+                {
+                    return Pipeline.Replay ? VK_NOT_READY :
+                        VK_ERROR_DEVICE_LOST;
+                }
+            }
+            auto const& Slot = N ? Pipeline.Aliases[N - 1] : Pipeline.Output;
+            Trace("Compute UAV u%u set=%u binding=%u bytes=%u", N, Slot.Set,
+                Slot.Binding, View.Discard ? 0 : View.Bytes);
+        }
+    }
     // Coalesce identical views into the same pass. Validate every range
     // before starting any write; partial aliases cannot be replayed safely.
     auto First = Pipeline.Output;
     Bindings.Masks[0] = Pipeline.MaskedStores ? 1u : 0u;
-    for (uint32_t N = 0; N < Pipeline.AliasCount; ++N)
+    auto Aliases = Pipeline.NativeGroups ? 0u : Pipeline.AliasCount;
+    for (uint32_t N = 0; N < Aliases; ++N)
     {
         auto const& Alias = Pipeline.Aliases[N];
         auto const& Guard = Pipeline.Guards[N + 1];

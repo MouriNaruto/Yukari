@@ -324,9 +324,11 @@ VkResult Yukari::Points::Create(ComputeCompiler const& Compiler,
     }
     Pipeline.Parameters = Constants;
     Pipeline.Shader = Shader;
-    Trace("Compute profile=vs_4_0 verified local=%u,%u,%u storage=%u "
-        "scatter=%u phases=%u", Pipeline.LocalSizeX, Pipeline.LocalSizeY,
-        Pipeline.LocalSizeZ, Pipeline.Storage ? 1u : 0u,
+    auto Profile = Compiler.Device->Native.Options.Profile(
+        VK_SHADER_STAGE_VERTEX_BIT);
+    Trace("Compute profile=%s verified local=%u,%u,%u storage=%u "
+        "scatter=%u phases=%u", Profile, Pipeline.LocalSizeX,
+        Pipeline.LocalSizeY, Pipeline.LocalSizeZ, Pipeline.Storage ? 1u : 0u,
         Pipeline.Geometry ? 1u : 0u, Pipeline.GroupPhases ? 1u : 0u);
     return VK_SUCCESS;
 }

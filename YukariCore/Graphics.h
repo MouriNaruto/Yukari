@@ -709,6 +709,30 @@ namespace Yukari
         StageViews& Constants);
     DXGI_FORMAT NativeFormat(VkFormat Format);
 
+    // D3D10.1 and D3D11 expose the same per-target blend equations.
+    template<class Target, class Conversion>
+    void SetTargetBlend(Target& State, VkPipeline_T const& Pipeline,
+        uint32_t Index, Conversion Factor)
+    {
+        auto const& Blend = Pipeline.Blends[Index];
+        auto Separate = Pipeline.SeparateAlpha;
+        using Op = decltype(State.BlendOp);
+        State.BlendEnable = Blend.blendEnable;
+        State.RenderTargetWriteMask = static_cast<UINT8>(Blend.colorWriteMask);
+        State.SrcBlend = Factor(Blend.blendEnable ? Blend.srcColorBlendFactor :
+            VK_BLEND_FACTOR_ONE, Separate);
+        State.DestBlend = Factor(Blend.blendEnable ? Blend.dstColorBlendFactor :
+            VK_BLEND_FACTOR_ZERO, Separate);
+        State.BlendOp = static_cast<Op>(Blend.blendEnable ?
+            Blend.colorBlendOp + 1 : 1);
+        State.SrcBlendAlpha = Factor(Blend.blendEnable ?
+            Blend.srcAlphaBlendFactor : VK_BLEND_FACTOR_ONE, false);
+        State.DestBlendAlpha = Factor(Blend.blendEnable ?
+            Blend.dstAlphaBlendFactor : VK_BLEND_FACTOR_ZERO, false);
+        State.BlendOpAlpha = static_cast<Op>(Blend.blendEnable ?
+            Blend.alphaBlendOp + 1 : 1);
+    }
+
     // Four samples are optional in the underlying API. Probe each typed
     // view at FL10_0, including the SRV used for explicit shader resolves.
     template<typename Device>

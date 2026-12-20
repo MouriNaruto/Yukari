@@ -1126,8 +1126,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers(
     VkBuffer const* pBuffers,
     VkDeviceSize const* pOffsets)
 {
-    if (firstBinding >= Yukari::VertexSlots ||
-        bindingCount > Yukari::VertexSlots - firstBinding)
+    auto Slots = commandBuffer->Pool->Device->Native.Options.VertexInputs();
+    if (firstBinding >= Slots || bindingCount > Slots - firstBinding)
     {
         commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
         return;
@@ -1719,7 +1719,7 @@ namespace
         }
         auto const& Original = Command.State;
         bool Packed = false;
-        if (Program->Blend.blendEnable && !Program->Discard)
+        if (Program->Blending && !Program->Discard)
         {
             for (uint32_t N = 0; N < Original.Pass->ColorCount; ++N)
             {
@@ -1739,7 +1739,21 @@ namespace
         }
         if (!Ordered)
         {
-            return Rasterize(Device, Command);
+            if (!Program->SplitInstances || Command.Instances == 1)
+            {
+                return Rasterize(Device, Command);
+            }
+            auto Draw = Command;
+            for (uint32_t I = 0; I < Command.Instances; ++I)
+            {
+                Yukari::SelectInstance(Command, Draw, I);
+                auto Result = Rasterize(Device, Draw);
+                if (Result != VK_SUCCESS)
+                {
+                    return Result;
+                }
+            }
+            return VK_SUCCESS;
         }
         // Restore packed precision before any later primitive can blend
         // with a previous fragment, including within a single draw. D3D
@@ -2663,16 +2677,28 @@ struct Yukari::QueueWork
                             break;
                         }
                     }
+                    auto Selected = Item->Pipeline;
                     Yukari::ComputeBindings Bindings;
-                    Bindings.Base = State.Base;
-                    Bindings.Info.Groups[0] = Groups.x;
-                    Bindings.Info.Groups[1] = Groups.y;
-                    Bindings.Info.Groups[2] = Groups.z;
-                    Result = Yukari::GetComputeBindings(Device->Native,
-                        *Item->Pipeline, State, Bindings);
+                    auto Bind = [&]()
+                    {
+                        Bindings.Base = State.Base;
+                        Bindings.Info.Groups[0] = Groups.x;
+                        Bindings.Info.Groups[1] = Groups.y;
+                        Bindings.Info.Groups[2] = Groups.z;
+                        return Yukari::GetComputeBindings(Device->Native,
+                            *Selected, State, Bindings);
+                    };
+                    Result = Bind();
+                    if (Result == VK_NOT_READY && Selected->Replay)
+                    {
+                        Yukari::Trace("SM5 overlapping UAV views: GPU replay");
+                        Selected = Selected->Replay.get();
+                        Bindings = {};
+                        Result = Bind();
+                    }
                     if (Result == VK_SUCCESS)
                     {
-                        auto const& Pipeline = *Item->Pipeline;
+                        auto const& Pipeline = *Selected;
                         if (Pipeline.CaptureIndex != UINT32_MAX)
                         {
                             Yukari::Trace("Compute capture=%u groups=%u,%u,%u "
