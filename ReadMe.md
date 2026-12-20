@@ -13,7 +13,7 @@ The creation of Yukari is driven by two main goals:
 
 - Enable [ncnn](https://github.com/Tencent/ncnn) to leverage GPU acceleration on
   legacy hardware that lacks native Vulkan support.
-- Explore an elegant solution to fulfill my boss's vision of unifying our
+- Explore an elegant solution to fulfill my boss's vision of unifying the
   company's media player rendering backend onto the Vulkan API, without dropping
   support for older devices.
 
