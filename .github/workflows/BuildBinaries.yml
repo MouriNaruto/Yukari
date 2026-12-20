@@ -1,0 +1,110 @@
+﻿name: Build and Test
+
+on:
+  push:
+    paths-ignore:
+      - 'Documents/**'
+      - '**/*.md'
+  pull_request:
+    paths-ignore:
+      - 'Documents/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: 1
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+      - name: Build
+        run: >-
+          MSBuild BuildAllTargets.proj -nr:false
+          -p:RestoreSources=https://api.nuget.org/v3/index.json
+          -binaryLogger:Output\BuildAllTargets.binlog
+      - name: Upload Binaries
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Yukari_Mainline_Binaries
+          if-no-files-found: error
+          path: |
+            Output/Binaries/**/Yukari*.dll
+            Output/Binaries/**/Yukari*.json
+      - name: Upload Debug Symbols
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Yukari_Mainline_DebugSymbols
+          if-no-files-found: error
+          path: Output/Binaries/**/Yukari*.pdb
+      - name: Upload MSBuild Build Process Binary Log
+        uses: actions/upload-artifact@v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: Yukari_Mainline_BuildBinaryLog
+          path: Output/BuildAllTargets.binlog
+
+  test:
+    name: Test
+    runs-on: windows-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: Yukari_Mainline_Binaries
+          path: Output/Binaries
+      - name: Prepare Vulkan CTS
+        run: >-
+          MSBuild BuildAllTargets.proj -t:PrepareTests -nr:false
+          -p:TestDownload=true
+      - name: Test Release x64 with Vulkan CTS on WARP
+        shell: powershell
+        run: |
+          $MSBuild = (Get-Command MSBuild.exe).Source
+          $Arguments = @('BuildAllTargets.proj', '-t:Test', '-nr:false',
+              '-p:TestBackend=warp', '-p:TestBuildDrivers=false')
+          # The Vulkan loader ignores VK_DRIVER_FILES at high integrity.
+          # Use a standard account on the disposable hosted runner.
+          $Name = 'YukariTests'
+          $Password = ConvertTo-SecureString -AsPlainText -Force `
+              ([Guid]::NewGuid().ToString('N') + 'aA1!')
+          $User = New-LocalUser -Name $Name -Password $Password
+          try
+          {
+              Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $User
+              $Credential = [PSCredential]::new(".\$Name", $Password)
+              $Runs = New-Item -ItemType Directory -Force 'Output\Tests\Runs'
+              icacls . /grant "${Name}:(OI)(CI)RX"
+              if ($LASTEXITCODE) { throw 'Cannot grant workspace access.' }
+              icacls $Runs.FullName /grant "${Name}:(OI)(CI)M"
+              if ($LASTEXITCODE) { throw 'Cannot grant test output access.' }
+              $Process = Start-Process -FilePath $MSBuild -ArgumentList $Arguments `
+                  -WorkingDirectory $PWD.Path -Credential $Credential `
+                  -LoadUserProfile -Wait -PassThru `
+                  -RedirectStandardOutput 'Output\Tests\Test.stdout.txt' `
+                  -RedirectStandardError 'Output\Tests\Test.stderr.txt'
+              Get-Content -LiteralPath 'Output\Tests\Test.stdout.txt'
+              Get-Content -LiteralPath 'Output\Tests\Test.stderr.txt'
+              if ($Process.ExitCode) { throw 'Vulkan CTS failed.' }
+          }
+          finally
+          {
+              Remove-LocalUser -InputObject $User
+          }
