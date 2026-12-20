@@ -1,0 +1,356 @@
+﻿// SPDX-License-Identifier: MIT
+
+using System;
+using System.Linq;
+using System.Text.RegularExpressions;
+using static Yukari.Tests.Files;
+
+namespace Yukari.Tests
+{
+    internal sealed partial class Evidence
+    {
+        private const string Pipeline = @"^dEQP-VK\.pipeline\.monolithic\.";
+        private const string Assembly = Pipeline +
+            @"input_assembly\.primitive_" +
+            @"(restart|topology)\.index_type_uint(16|32)\." +
+            "(no_restart_|restart_all_|restart_disabled_)?triangle_";
+        private const string Normal = "instances=1 depth=0 indexed=0 discard=0";
+        private int DepthDraws => Count(Api +
+            @" draw vertices=\d+ instances=\d+ depth=1");
+        private bool ColorImage(int Width, int Height, int Format = 37,
+            int Unit = 4)
+        {
+            return Line($"{Api} image read format={Format} width={Width} " +
+                $"height={Height} pitch={Width * Unit}");
+        }
+
+        private void CheckGraphics()
+        {
+            int Internal = Swizzles + Blits;
+            int Discards = Count(Api + " draw vertices=.* discard=1");
+            bool Stencil = Starts("pipeline.monolithic.stencil.nocolor." +
+                "format.d32_sfloat_s8_uint.states.");
+            if (Stencil)
+            {
+                Check(PixelShaders == 0 && Internal == 0 &&
+                    VertexShaders == 4 &&
+                    DepthDraws == 16 && Draws == 16 && Completions >= 2 &&
+                    ColorImage(32, 32, 130, 1) &&
+                    Count("Stencil split triangles=2 instances=1" + End) == 4,
+                    "Missing stencil-only face coverage.");
+            }
+            Check(Draws >= Discards && (Draws + Internal == 0 ||
+                (VertexShaders > 0 && Completions > 0)) &&
+                (Draws + Internal == Discards || PixelShaders > 0 || Stencil),
+                "Missing reflected graphics stages or completion.");
+            if (Name == "dEQP-VK.wsi.win32.swapchain.render.basic")
+            {
+                Check(Has("Win32 surface ") && Has(@"DXGI swapchain \d") &&
+                    Count("Acquire image=") == 600 && Draws == 600 &&
+                    Count("Binary wait=") == 600 &&
+                        Count("DXGI Present hr=") == 600 &&
+                    Completions >= 1200, "Incomplete swapchain rendering.");
+            }
+            if (Name.Contains(".core.blit_image."))
+            {
+                int Images = Count("Image blit complete srcMip=");
+                Check(Images > 0 && Blits >= Images && ImageReads > 0 &&
+                    ImageUploads > 0 && Blits == Count("Blit from="),
+                    "Missing native blit or readback.");
+            }
+            if (Is(@"\.(buffer_to_image|image_to_buffer)\.2d_images\."))
+            {
+                Check(ImageUploads > 0 && ImageReads > 0 && Completions > 0,
+                    "Missing image upload, readback or completion.");
+            }
+            if (Is(@"\.monolithic\.blend\.format\..+\.states\."))
+            {
+                CheckBlend();
+            }
+            if (Is(@"^dEQP-VK\.texture\.compressed\.(etc2|eac)_\w+_block_2d_" +
+                "(compute_)?n?pot(_mip1)?(_compute)?$")) { CheckEtc(); }
+            CheckDrawInputs();
+            CheckFan();
+            CheckDepth();
+            CheckSampling();
+            CheckProfileDraw();
+        }
+
+        private void CheckDrawInputs()
+        {
+            var Single = Regex.Match(Name, Pipeline +
+                @"vertex_input\.single_attribute\." +
+                @"(float|u?int|[iu]?vec[234])\.as_(r32(?:g32(?:b32(?:a32)?)?)?)_\w+_rate_instance$");
+            if (Single.Success)
+            {
+                int Stride = Single.Groups[2].Length / 3 * 4;
+                Check(Draws == 1 && ImageReads == 1 && ColorImage(16, 16) &&
+                    Line("Specialization id=0 bits=1") &&
+                    Line($"Instance fetch slot=0 stride={Stride} start=0") &&
+                    Line("Vertex base=0 instance=0 indexed=0" + Next + Prefix +
+                        Api +
+                            " draw vertices=4 instances=2 depth=0 indexed=0 discard=0" +
+                        Next + Prefix + Event),
+                            "Missing instance attribute or draw.");
+            }
+            var Max = Regex.Match(Name, @"\.vertex_input\.max_attributes\." +
+                @"query_max_attributes\.binding_one_to_(one|many)\.(interleaved|sequential)$");
+            if (Max.Success)
+            {
+                int Limit = Model == "4_0" ? 16 : 32;
+                int Slot = Max.Groups[1].Value == "one" ? Limit - 1 : 1;
+                int Stride = Slot == 1 && Max.Groups[2].Value == "interleaved" ?
+                    2 * Limit : 4;
+                Check(Draws == 2 && ImageReads == 1 &&
+                    Line("Specialization id=0 bits=" + Limit) &&
+                    Line(
+                        $"Vertex input registers={Limit} instance from base") &&
+                    Line(
+                        $"Instance fetch slot={Slot} stride={Stride} start={Slot * 4}") &&
+                    new[] { 0, 1 }.All(I =>
+                        Line($"Vertex base=0 instance={I} indexed=0" +
+                        Next + Prefix + Api + " draw vertices=4 " + Normal)),
+                    "Missing maximum vertex input or per-instance draw.");
+            }
+            var Attributes = Regex.Match(Name, Assembly + "strip$");
+            bool Basic =
+                Is(@"^dEQP-VK\.draw\.renderpass\.basic_draw\.draw_indexed\.triangle_strip\.\d+$");
+            bool Indexed =
+                Is(@"^dEQP-VK\.draw\.renderpass\.indexed_draw\.draw_(instanced_)?" +
+                "indexed_triangle_(strip|list)(_offset_(minus_one|negative_large))?" +
+                "(_with_bind_offset)?(_with_alloc_offset)?$");
+            bool Simple =
+                Is(@"^dEQP-VK\.draw\.renderpass\.simple_draw\.simple_draw_" +
+                "(instanced_)?triangle_(strip|list)$");
+            if (!Attributes.Success && !Basic && !Indexed && !Simple)
+            {
+                return;
+            }
+            Check(Draws > 0 && ImageReads > 0 && Completions > 0,
+                "Missing draw, image readback or completion.");
+            if (!Simple && Name.Contains("triangle_strip"))
+            {
+                int Bytes = Attributes.Success ? Number(Attributes, 2) / 8 : 4;
+                int Restart = RestartFlag(Attributes);
+                var Strips = All(@"Indexed strip count=(\d+) " +
+                    $"indexBytes={Bytes} restart={Restart}" + End);
+                bool Widen = Bytes == 2 && Restart == 0;
+                string Stream = Api + " stream output R16 to R32 count=";
+                Check(Strips.Count == Draws && Count(Stream) == (Widen ? Draws :
+                    0),
+                    "Missing indexed strip or inconsistent stream output.");
+                foreach (Match Strip in Strips)
+                {
+                    int Vertices = Number(Strip, 1);
+                    Check((!Widen || Line(Stream + Vertices)) &&
+                        Line($"{Api} draw vertices={Vertices} " +
+                            @"instances=\d+ depth=\d indexed=1 discard=0"),
+                        "Missing GPU index conversion or draw.");
+                }
+            }
+            if (Indexed || Simple)
+            {
+                int Base = Simple ? 2 : Name.Contains("offset_minus_one") ? -1 :
+                    Name.Contains("offset_negative_large") ? -13 : 13;
+                int Instance = Name.Contains("instanced") ? 2 : 0;
+                Check(Line($"Vertex base={Base} instance={Instance} indexed=" +
+                    (Indexed ? 1 : 0)), "Missing vertex or instance base.");
+            }
+        }
+
+        private static int RestartFlag(Match Attributes) =>
+            Attributes.Groups[1].Value == "restart" &&
+            Attributes.Groups[3].Value != "restart_disabled_" ? 1 : 0;
+
+        private void CheckSampling()
+        {
+            var Limit = Regex.Match(Name, Pipeline +
+                @"descriptor_limits\.fragment_shader\.(samplers|sampled_images|" +
+                @"uniform_buffers|storage_buffers|storage_images)_(\d+)$");
+            if (Limit.Success)
+            {
+                var (Type, Read) = Limit.Groups[1].Value switch
+                {
+                    "samplers" => (1, "Sample slot=0 format=37"),
+                    "sampled_images" => (2,
+                        "Graphics image t0 format=37 storage=0"),
+                    "storage_images" => (3,
+                        "Graphics image t0 format=37 storage=1"),
+                    "uniform_buffers" => (6, "Uniform slot=0 bytes=16"),
+                    _ => (7, "Graphics storage t48 bytes=16")
+                };
+                Check(Draws == 1 && ImageReads > 0 && ColorImage(32, 32) &&
+                    Line("SM4 descriptor set=0 binding=" + (Number(Limit,
+                        2) - 1) +
+                        " element=0 type=" + Type) && Line(Read) &&
+                    Line(Api + " draw vertices=6 " + Normal),
+                    "Missing graphics descriptor, last binding or draw.");
+            }
+            bool Exact = Is(Pipeline +
+                @"sampler\.exact_sampling\.r8g8b8a8_uint\." +
+                @"(gradient|solid_color)\.(un)?normalized_coords\.(centered|edge_left|edge_right)$");
+            if (Exact || Is(Pipeline +
+                @"image\.suballocation\.sampling_type\.(combined|separate)\." +
+                @"view_type\.(cube|3d)\.format\.(r8g8b8a8|r16g16b16a16|r32(g32(b32a32)?)?)_[us]int\." +
+                @"count_1\.size\.(13x13|11x11x11)$"))
+            {
+                bool Separate = Name.Contains(".sampling_type.separate.");
+                string Mask = Separate ? "0x8000" : "0x1";
+                Check(Draws == (Exact ? 2 : 1) && ImageReads == 1 &&
+                    ImageUploads > 0 &&
+                    Line("SM4 integer point sampling mask=" + Mask) &&
+                    Line("SM4 point states t60 mask=" + Mask) &&
+                    Has(Api + " draw vertices=" + (Exact ? 6 : 36) + " ") &&
+                    Has(Api + " image read format=" + (Exact ? 41 : 37) +
+                        " ") &&
+                    (Separate ?
+                        Line("Graphics sampler s15 immutable=0 element=0") &&
+                        Line(@"Graphics image t0 format=\d+ storage=0") :
+                        Has("Sample slot=0 format=")),
+                            "Missing integer sample or state table.");
+            }
+            if (!Starts("binding_model.shader_access.") ||
+                !Name.Contains(".primary_cmd_buf.bind.")) { return; }
+            if (Is(@"\.(vertex|fragment)\.single_descriptor\."))
+            {
+                Check(Draws > 0 && ImageReads > 0 &&
+                    (!Name.Contains(".uniform_buffer.") || Uniforms > 0) &&
+                    (!Name.Contains(".uniform_texel_buffer.") ||
+                        Has("Uniform texel slot=")) &&
+                    (!Name.Contains(".combined_image_sampler_") || Samples > 0),
+                    "Missing descriptor binding, draw or image readback.");
+            }
+            if (Name.Contains(".primary_cmd_buf.bind.with_template."))
+            {
+                Check(Has(
+                    @"vkUpdateDescriptorSetWithTemplate entries=[1-9]\d*") &&
+                    (!Is(
+                        @"\.combined_image_sampler_\w+\.fragment\.descriptor_array\.") ||
+                    (Has(
+                        @"Pixel array slot=\d+ textures=\d+ states=[1-9]\d*") &&
+                        Draws > 0 && ImageReads > 0)),
+                            "Missing descriptor template update.");
+            }
+            if (Is(
+                @"\.primary_cmd_buf\.bind\.(with_template\.)?(combined_image_)?" +
+                @"sampler_(im)?mutable\.(vertex|fragment)\.(single_descriptor|descriptor_array)\."))
+            {
+                bool Array = Name.Contains(".descriptor_array.");
+                bool Separate = Is(@"\.sampler_(im)?mutable\.");
+                int Fixed = Name.Contains("_immutable.") ? 1 : 0;
+                Check(Draws == 1 && ImageReads > 0 && ColorImage(128, 128) &&
+                    Line(Api + " draw vertices=24 " + Normal) &&
+                    (Separate ? Line("Graphics image t0 format=37 storage=0") :
+                        Array ? Line("Pixel array slot=0 textures=2 states=2") :
+                            Samples > 0),
+                    "Missing graphics sample, array, draw or result.");
+                for (int N = 0; Separate && N < (Array ? 2 : 1); ++N)
+                {
+                    Check(Line(
+                        $"Graphics sampler s{15 - N} immutable={Fixed} element={N}"),
+                        "Missing sampler or wrong array element.");
+                }
+            }
+        }
+
+        private void CheckDepth()
+        {
+            bool Mips = Is(Pipeline + @"render_to_image\.core\.2d\.mipmap\." +
+                "(r8g8b8a8_unorm|r32g32b32a32_sfloat)(_d16_unorm)?$");
+            bool D16 = Name.Contains("d16_unorm");
+            if (Mips)
+            {
+                bool Rgba = Name.Contains("r8g8b8a8");
+                int Color = Rgba ? 37 : 109;
+                Check(Draws == 6 && DepthDraws == (D16 ? 6 : 0),
+                    "Missing mip draws.");
+                for (int I = 0; I < 6; ++I)
+                {
+                    int W = Math.Max(1, 44 >> I);
+                    int H = Math.Max(1, 23 >> I);
+                    var Size = $" mip={I} size={W}x{H}";
+                    Check(Line("Framebuffer format=" + Color + Size) &&
+                        (!D16 || Line("Framebuffer format=124" + Size)) &&
+                        ColorImage(W, H, Color, Rgba ? 4 : 16),
+                        "Missing mip attachment or readback: " + I);
+                }
+                if (!D16)
+                {
+                    return;
+                }
+            }
+            bool Precise =
+                Is(@"^dEQP-VK\.glsl\.precise\.extended_instructions\." +
+                "(cross|distance|dot|mix|smoothstep)_highp_highp$");
+            bool Compare = Is(Pipeline +
+                @"depth\.format\.(d16_unorm|d32_sfloat)\." +
+                @"compare_ops\.triangle_list_(?!.*bounds)");
+            bool Sample = Is(Pipeline +
+                @"sampler\.view_type\.2d\.format\.(d16_unorm|d32_sfloat)\." +
+                @"(mag_filter|min_filter|mipmap|address_modes)\.(?!.*compute)");
+            bool Layers =
+                Is(@"\.core\.image_to_image\.array\.array_to_array_whole_mipmap_" +
+                "(d16_unorm|d32_sfloat)$");
+            bool Copy =
+                Is(@"\.core\.(image_to_image|blit_image)\.all_formats\.depth_stencil\." +
+                @"(2d|2d_to_2d)\.(d16_unorm_d16_unorm|d32_sfloat_d32_sfloat)\.");
+            var Shadow = Regex.Match(Name,
+                @"^dEQP-VK\.texture\.shadow\.2d\.[^.]+\." +
+                @"(?!sparse_)(\w+)_(d16_unorm|d32_sfloat)$");
+            if (Shadow.Success)
+            {
+                var Ops = new[] { "never", "less", "equal", "less_or_equal",
+                    "greater",
+                    "not_equal", "greater_or_equal", "always" };
+                int Op = 1 + Array.IndexOf(Ops, Shadow.Groups[1].Value);
+                Check(Op > 0 && Line(Api + " comparison sampler op=" + Op),
+                    "Missing depth comparison sampler.");
+            }
+            if (!Precise && !Compare && !Sample && !Layers && !Copy &&
+                !Shadow.Success && !Mips) { return; }
+            int Format = D16 ? 124 : 126;
+            string Type = D16 ? "53 dsv=55" : "39 dsv=40";
+            Check(Line($"{Api} depth format={Format} resource={Type} mip=0") &&
+                ImageReads > 0 && Completions > 0,
+                    "Missing depth view or readback.");
+            if (Precise || Compare)
+            {
+                Check(DepthDraws == (Precise ? 2 : 4) &&
+                    Has($"Framebuffer format={Format} mip=0 ") &&
+                    Has(Api + " image read format=37 "),
+                        "Missing depth attachment.");
+            }
+            if (Sample || Shadow.Success)
+            {
+                Check(Draws > 0 && ImageUploads > 0 &&
+                    Line(@"Sample slot=\d+ format=" + Format),
+                        "Missing depth sampling.");
+            }
+            if (Compare || Copy || Layers)
+            {
+                var Reads = All($"{Api} image read format={Format} " +
+                    @"width=(\d+) height=\d+ pitch=(\d+)" + End);
+                Check(Reads.Count > 0 && Reads.Cast<Match>().All(Read =>
+                    Number(Read, 2) == (D16 ? 2 : 4) * Number(Read, 1)),
+                    "Missing or incorrectly sized depth readback.");
+            }
+            if (Layers || Copy)
+            {
+                Check(ImageUploads > 0 && Blits > 0 &&
+                    Has($"Blit from={Format} to={Format} filter=0 "),
+                    "Missing nearest depth transfer.");
+            }
+            if (Copy && Name.Contains(".image_to_image."))
+            {
+                Check(Line($"Depth copy format={Format} srcMip=0 dstMip=0"),
+                    "Missing depth copy.");
+            }
+            for (int I = 0; Layers && I < 6; ++I)
+            {
+                Check(Count(
+                    $"Depth copy format={Format} srcMip={I} dstMip={I}" +
+                    End) == 16, "Missing depth array layer or mip copy.");
+            }
+        }
+    }
+}

@@ -59,7 +59,7 @@ jobs:
     needs: build
     runs-on: windows-latest
     outputs:
-      modes: ${{ steps.matrix.outputs.modes }}
+      modes: ${{ steps.prepare.outputs.modes }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -68,14 +68,13 @@ jobs:
       - uses: microsoft/setup-msbuild@v3
         with:
           msbuild-architecture: x64
-      - name: Build Vulkan CTS and the loader
+      - name: Build and verify the Vulkan CTS, loader and test tasks
         id: prepare
-        shell: powershell
-        run: |
-          New-Item -ItemType Directory -Force Output\Tests | Out-Null
-          MSBuild BuildAllTargets.proj -t:PrepareTests -nr:false `
-              -p:TestDownload=true `
-              '-flp:LogFile=Output\Tests\PrepareTests.log;Encoding=UTF-8'
+        shell: cmd
+        run: >-
+          MSBuild BuildAllTargets.proj -t:BuildTests -nr:false
+          -p:TestDownload=true
+          "-flp:LogFile=Output\Tests\PrepareTests.log;Encoding=UTF-8"
       - name: Upload Vulkan CTS Preparation Logs
         if: ${{ failure() && steps.prepare.outcome == 'failure' }}
         uses: actions/upload-artifact@v7.0.1
@@ -84,23 +83,8 @@ jobs:
           retention-days: 3
           path: |
             Output/Tests/PrepareTests.log
-            Output/Tests/Toolchain/Python-*/*.txt
             Output/Tests/Loader-*/BuildLoader.*.txt
             Output/Tests/Cts-*/Logs/*.txt
-      - name: Verify the full test plans and publish the mode matrix
-        id: matrix
-        shell: powershell
-        run: |
-          $Modes = @(& .\YukariTests\Tools\GetTestModes.ps1)
-          $Plans = & .\YukariTests\Tools\GetTestPlans.ps1
-          foreach ($Mode in $Modes)
-          {
-              $Count = $Plans[$Mode.FeatureLevel].Count
-              Write-Host "$($Mode.Name): $Count Vulkan CTS cases"
-          }
-          $Json = ConvertTo-Json -InputObject $Modes.Name -Compress
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding ASCII `
-              -Value "modes=$Json"
       - name: Upload the installed Vulkan CTS and runtime dependencies
         uses: actions/upload-artifact@v7.0.1
         with:
@@ -109,7 +93,8 @@ jobs:
           retention-days: 3
           include-hidden-files: true
           path: |
-            Output/Tests/Python-*-x64/**
+            Output/Tests/Tasks/Release/netstandard2.0/YukariTests.Tasks.dll
+            Output/Tests/Tasks/Release/netstandard2.0/*.sha256
             Output/Tests/Vulkan-Loader-*-x64/**
             Output/Tests/VK-GL-CTS-*-x64/**
 
@@ -142,10 +127,16 @@ jobs:
           TEST_MODE: ${{ matrix.mode }}
         run: |
           $MSBuild = (Get-Command MSBuild.exe).Source
-          $Modes = @(& .\YukariTests\Tools\GetTestModes.ps1)
-          if ($env:TEST_MODE -cnotin $Modes.Name) { throw 'Invalid mode.' }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or
+              $env:TEST_MODE -cnotmatch '^[a-zA-Z0-9.-]+$')
+          {
+              throw 'Invalid Actions matrix context.'
+          }
+          # The standard user's profile does not inherit runner variables.
+          # Pass only the validated matrix context as MSBuild properties.
           $Arguments = @('BuildAllTargets.proj', '-t:Test', '-nr:false',
               '-p:TestBackend=warp', '-p:TestBuildDrivers=false',
+              "-p:TestActionsMatrix=$env:GITHUB_ACTIONS",
               "-p:TestMode=$env:TEST_MODE")
           # The Vulkan loader ignores VK_DRIVER_FILES at high integrity.
           # Use a standard account on the disposable hosted runner.

@@ -1,0 +1,103 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Vulkan 1.0 minimum limits and defaults for the selected features.
+       Device descriptor counts cover three stages, not one stage. -->
+  <ItemGroup>
+    <_Limit Include="maxImageDimension1D;maxImageDimension2D;maxImageDimensionCube"
+            Minimum="4096" />
+    <_Limit Include="maxImageDimension3D;maxImageArrayLayers" Minimum="256" />
+    <_Limit Include="maxTexelBufferElements" Minimum="65536" />
+    <_Limit Include="maxUniformBufferRange;maxComputeSharedMemorySize" Minimum="16384" />
+    <_Limit Include="maxStorageBufferRange" Minimum="134217728" />
+    <_Limit Include="maxPushConstantsSize;maxComputeWorkGroupInvocations" Minimum="128" />
+    <_Limit Include="maxMemoryAllocationCount" Minimum="4096" />
+    <_Limit Include="maxSamplerAllocationCount" Minimum="4000" />
+    <_Limit Include="maxBoundDescriptorSets" Minimum="4" />
+    <_Limit Include="maxPerStageDescriptorSamplers;maxPerStageDescriptorSampledImages"
+            Minimum="16" />
+    <_Limit Include="maxPerStageDescriptorUniformBuffers" Minimum="12" />
+    <_Limit Include="maxPerStageDescriptorStorageBuffers;maxPerStageDescriptorStorageImages"
+            Minimum="4" />
+    <_Limit Include="maxPerStageDescriptorInputAttachments" Minimum="4" />
+    <_Limit Include="maxDescriptorSetSamplers;maxDescriptorSetSampledImages" Minimum="48" />
+    <_Limit Include="maxDescriptorSetUniformBuffers" Minimum="36" />
+    <_Limit Include="maxDescriptorSetUniformBuffersDynamic" Minimum="8" />
+    <_Limit Include="maxDescriptorSetStorageBuffers;maxDescriptorSetStorageImages" Minimum="12" />
+    <_Limit Include="maxDescriptorSetStorageBuffersDynamic;maxDescriptorSetInputAttachments"
+            Minimum="4" />
+    <_Limit Include="maxVertexInputAttributes;maxVertexInputBindings" Minimum="16" />
+    <_Limit Include="maxVertexInputAttributeOffset" Minimum="2047" />
+    <_Limit Include="maxVertexInputBindingStride" Minimum="2048" />
+    <_Limit Include="maxVertexOutputComponents;maxFragmentInputComponents" Minimum="64" />
+    <_Limit Include="maxFragmentOutputAttachments;maxFragmentCombinedOutputResources"
+            Minimum="4" />
+    <_Limit Include="maxComputeWorkGroupCount" Minimum="65535,65535,65535" />
+    <_Limit Include="maxComputeWorkGroupSize" Minimum="128,128,64" />
+    <_Limit Include="subPixelPrecisionBits;subTexelPrecisionBits;mipmapPrecisionBits"
+            Minimum="4" />
+    <_Limit Include="maxDrawIndexedIndexValue" Minimum="16777215" />
+    <_Limit Include="maxDrawIndirectCount;maxSampleMaskWords" Minimum="1" />
+    <_Limit Include="maxSamplerLodBias;discreteQueuePriorities" Minimum="2" />
+    <_Limit Include="viewportSubPixelBits" Minimum="0" />
+    <_Limit Include="maxViewportDimensions" Minimum="4096,4096" />
+    <_Limit Include="maxTexelOffset" Minimum="7" />
+    <_Limit Include="maxFramebufferWidth;maxFramebufferHeight" Minimum="4096" />
+    <_Limit Include="maxFramebufferLayers" Minimum="256" />
+    <_Limit Include="maxColorAttachments" Minimum="4" />
+    <_Limit Include="minMemoryMapAlignment" Alignment="64,4294967295" />
+    <_Limit Include="minTexelBufferOffsetAlignment;minUniformBufferOffsetAlignment"
+            Alignment="1,256" />
+    <_Limit Include="minStorageBufferOffsetAlignment;nonCoherentAtomSize" Alignment="1,256" />
+    <_Limit Include="optimalBufferCopyOffsetAlignment;optimalBufferCopyRowPitchAlignment"
+            Alignment="1,9223372036854775807" />
+    <_Limit Include="bufferImageGranularity" Alignment="1,131072" />
+    <_Limit Include="framebufferColorSampleCounts;framebufferDepthSampleCounts" Samples="4" />
+    <_Limit Include="framebufferStencilSampleCounts;framebufferNoAttachmentsSampleCounts" Samples="4" />
+    <_Limit Include="sampledImageColorSampleCounts;sampledImageDepthSampleCounts" Samples="4" />
+    <_Limit Include="sampledImageStencilSampleCounts" Samples="4" />
+    <_Limit Include="sampledImageIntegerSampleCounts" Samples="Optional" />
+    <_Limit Include="storageImageSampleCounts" Samples="1" />
+    <_Limit Include="sparseAddressSpaceSize;maxTessellationGenerationLevel" Exact="0" />
+    <_Limit Include="maxTessellationPatchSize;maxTessellationControlPerVertexInputComponents" Exact="0" />
+    <_Limit Include="maxTessellationControlPerVertexOutputComponents" Exact="0" />
+    <_Limit Include="maxTessellationControlPerPatchOutputComponents" Exact="0" />
+    <_Limit Include="maxTessellationControlTotalOutputComponents" Exact="0" />
+    <_Limit Include="maxTessellationEvaluationInputComponents;maxTessellationEvaluationOutputComponents" Exact="0" />
+    <_Limit Include="maxGeometryShaderInvocations;maxGeometryInputComponents" Exact="0" />
+    <_Limit Include="maxGeometryOutputComponents;maxGeometryOutputVertices;maxGeometryTotalOutputComponents" Exact="0" />
+    <_Limit Include="maxFragmentDualSrcAttachments;minTexelGatherOffset;maxTexelGatherOffset" Exact="0" />
+    <_Limit Include="minInterpolationOffset;maxInterpolationOffset;subPixelInterpolationOffsetBits" Exact="0" />
+    <_Limit Include="timestampComputeAndGraphics;timestampPeriod;maxClipDistances" Exact="0" />
+    <_Limit Include="maxCullDistances;maxCombinedClipAndCullDistances" Exact="0" />
+    <_Limit Include="pointSizeGranularity;lineWidthGranularity;strictLines;standardSampleLocations" Exact="0" />
+    <_Limit Include="maxSamplerAnisotropy;maxViewports" Exact="1" />
+    <_Limit Include="pointSizeRange;lineWidthRange" Exact="1,1" />
+  </ItemGroup>
+
+  <!-- Vulkan 1.0 Table of Required Format Support, plus D32 and ETC2. -->
+  <ItemGroup>
+    <_Format Include="Packed" Pattern="b4g4r4a4_unorm_pack16|e5b9g9r9_ufloat_pack32" Bits="SBL" />
+    <_Format Include="PackedColor" Pattern="(r5g6b5|a1r5g5b5)_unorm_pack16" Bits="SBLCDM" />
+    <_Format Include="Srgb" Pattern="[rb]8g8[rb]8a8_srgb|a8b8g8r8_srgb_pack32" Bits="SBLCDM" />
+    <_Format Include="Normalized" Pattern="(r8|r8g8|b8g8r8a8)_unorm" Bits="SBLCDMVU" />
+    <_Format Include="Float" Pattern="a2b10g10r10_unorm_pack32|r16(g16)?_sfloat" Bits="SBLCDMVU" />
+    <_Format Include="Signed" Pattern="r8(g8)?_snorm" Bits="SBLVU" />
+    <_Format Include="Integer" Pattern="r(8(g8)?|16(g16)?)_[us]int" Bits="SBCDVU" />
+    <_Format Include="Rgba" Pattern="r8g8b8a8_unorm|r16g16b16a16_sfloat" Bits="SBLWCDMVUX" />
+    <_Format Include="SignedRgba" Pattern="r8g8b8a8_snorm" Bits="SBLWVUX" />
+    <_Format Include="IntegerRgba" Pattern="(r8g8b8a8|r16g16b16a16)_[us]int" Bits="SBWCDVUX" />
+    <_Format Include="Float32" Pattern="r32(g32(b32a32)?)?_sfloat" Bits="SBWCDVUX" />
+    <_Format Include="Integer32" Pattern="r32g32(b32a32)?_[us]int" Bits="SBWCDVUX" />
+    <_Format Include="Abgr" Pattern="a8b8g8r8_unorm_pack32" Bits="SBLCDMVUX" />
+    <_Format Include="SignedAbgr" Pattern="a8b8g8r8_snorm_pack32" Bits="SBLVUX" />
+    <_Format Include="IntegerAbgr" Pattern="a8b8g8r8_[us]int_pack32" Bits="SBCDVUX" />
+    <_Format Include="Rgb10" Pattern="a2b10g10r10_uint_pack32" Bits="SBCDU" />
+    <_Format Include="Vertex16" Pattern="r16(g16(b16a16)?)?_[us]norm" Bits="V" />
+    <_Format Include="Vertex32" Pattern="r32g32b32_([us]int|sfloat)" Bits="V" />
+    <_Format Include="Atomic" Pattern="r32_[us]int" Bits="SBWACDVUXY" />
+    <_Format Include="Rgb11" Pattern="b10g11r11_ufloat_pack32" Bits="SBLU" />
+    <_Format Include="Depth" Pattern="d16_unorm|d32_sfloat" Bits="SBT" />
+    <_Format Include="Stencil" Pattern="d32_sfloat_s8_uint" Bits="T" />
+    <_Format Include="Compressed" Pattern="(etc2|eac)_\w+_block" Bits="SBL" />
+  </ItemGroup>
+</Project>

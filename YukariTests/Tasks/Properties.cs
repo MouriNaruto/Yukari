@@ -1,0 +1,171 @@
+﻿// SPDX-License-Identifier: MIT
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Xml;
+using static Yukari.Tests.Files;
+
+namespace Yukari.Tests
+{
+    internal sealed partial class Evidence
+    {
+        private string Table(string Kind) => Node.SelectNodes("Text")
+            .Cast<XmlNode>().Select(Item => Item.InnerText)
+            .Single(Text => Text.StartsWith(Kind + " = {",
+                StringComparison.Ordinal));
+
+        private void CheckLimits()
+        {
+            var Fields = Regex.Matches(Table("VkPhysicalDeviceLimits"),
+                @"(?m)^\s*(\w+) =\s*(\{[^{}]+\}|[^\r\n{}]+)\r?$").Cast<Match>()
+                .ToDictionary(Item => Item.Groups[1].Value,
+                    Item => Item.Groups[2].Value.Trim());
+            Check(Fields.Count == 106, "Incomplete VkPhysicalDeviceLimits.");
+            var Checked = new HashSet<string>();
+            double[] Numbers(string Key, int Width = 1)
+            {
+                Checked.Add(Key);
+                var Value = Fields[Key];
+                var Parts = Value.Trim('{', '}', ' ').Split(',');
+                bool Float = Regex.IsMatch(Key,
+                    "^(maxSampler(LodBias|Anisotropy)|(min|max)InterpolationOffset|" +
+                    "(pointSize|lineWidth)(Range|Granularity)|viewportBoundsRange|" +
+                    "timestampPeriod)$");
+                Check((Width > 1) == Regex.IsMatch(Value, @"^\{[^{}]+\}$") &&
+                    Parts.Length == Width && Parts.All(Part => Regex.IsMatch(
+                        Part.Trim(), Float ? @"^-?\d+(\.\d+)?$" : @"^-?\d+$")),
+                    "Invalid limit: " + Key);
+                return Parts.Select(Part => double.Parse(Part,
+                    CultureInfo.InvariantCulture)).ToArray();
+            }
+            double Scalar(string Key) => Numbers(Key)[0];
+            foreach (var Limit in Test.Limits)
+            {
+                string Key = Limit.ItemSpec;
+                string Samples = Limit.GetMetadata("Samples");
+                if (Samples.Length != 0)
+                {
+                    Checked.Add(Key);
+                    var Flags = Fields[Key].Split('|');
+                    Check(Flags.Contains("VK_SAMPLE_COUNT_1_BIT") &&
+                        Flags.All(Flag => Regex.IsMatch(Flag,
+                            "^VK_SAMPLE_COUNT_(1|4)_BIT$")) &&
+                        Flags.Distinct().Count() == Flags.Length &&
+                        (Samples == "Optional" || Flags.Length ==
+                            (Samples == "4" ? 2 : 1)), "Invalid samples: " +
+                                Key);
+                    continue;
+                }
+                string Range = Limit.GetMetadata("Alignment");
+                if (Range.Length != 0)
+                {
+                    var Bounds = Range.Split(',').Select(long.Parse).ToArray();
+                    long N = checked((long)Scalar(Key));
+                    Check(N >= Bounds[0] && N <= Bounds[1] &&
+                        (N & (N - 1)) == 0,
+                        "Invalid alignment: " + Key);
+                    continue;
+                }
+                string Rule = Limit.GetMetadata("Exact");
+                bool Exact = Rule.Length != 0;
+                if (!Exact)
+                {
+                    Rule = Limit.GetMetadata("Minimum");
+                }
+                var Expected = Rule.Split(',').Select(int.Parse).ToArray();
+                var Values = Numbers(Key, Expected.Length);
+                for (int I = 0; I < Values.Length; ++I)
+                {
+                    Check(Exact ? Values[I] == Expected[I] :
+                        Values[I] >= Expected[I],
+                        "Unexpected limit: " + Key + " component " + I);
+                }
+            }
+            var Total = Scalar("maxColorAttachments");
+            foreach (string Kind in new[] { "UniformBuffers", "StorageBuffers",
+                "SampledImages", "StorageImages", "InputAttachments" })
+            {
+                Total += Scalar("maxPerStageDescriptor" + Kind);
+            }
+            Check(Scalar("maxPerStageResources") >= Math.Min(128, Total),
+                "Insufficient per-stage resources.");
+            var Size = Numbers("maxViewportDimensions", 2);
+            var View = Numbers("viewportBoundsRange", 2);
+            double Span = 2 * Size.Max();
+            Check(Size[0] >= Scalar("maxFramebufferWidth") &&
+                Size[1] >= Scalar("maxFramebufferHeight") &&
+                View[0] <= -Span && View[1] >= Span - 1 &&
+                Scalar("minTexelOffset") <= -8 && Checked.Count == 106,
+                "Insufficient viewport or texel range, or unchecked limit.");
+        }
+
+        private void CheckFormat()
+        {
+            var Rule = Test.Formats.SingleOrDefault(Item => Regex.IsMatch(Leaf,
+                "^(?:" + Item.GetMetadata("Pattern") + ")$"));
+            if (Rule == null)
+            {
+                return;
+            }
+            const string Symbols = "SBLWACDMTVUXY";
+            var Flags = new[] { "SAMPLED_IMAGE", "BLIT_SRC",
+                "SAMPLED_IMAGE_FILTER_LINEAR", "STORAGE_IMAGE",
+                "STORAGE_IMAGE_ATOMIC", "COLOR_ATTACHMENT", "BLIT_DST",
+                "COLOR_ATTACHMENT_BLEND", "DEPTH_STENCIL_ATTACHMENT",
+                "VERTEX_BUFFER", "UNIFORM_TEXEL_BUFFER", "STORAGE_TEXEL_BUFFER",
+                "STORAGE_TEXEL_BUFFER_ATOMIC" };
+            var Properties = Table("VkFormatProperties");
+            var Columns = new[] { "optimalTiling", "buffer" }.ToDictionary(
+                Column => Column, Column => Regex.Matches(Properties,
+                    @"(?m)^[ \t]*" + Column + @"Features = ([^\r\n]*)\r?$")
+                    .Cast<Match>().Single().Groups[1].Value.Split('|'));
+            foreach (var Symbol in Rule.GetMetadata("Bits"))
+            {
+                string Bit = "VK_FORMAT_FEATURE_" +
+                    Flags[Symbols.IndexOf(Symbol)] +
+                    "_BIT";
+                string Column = "VUXY".IndexOf(Symbol) >= 0 ? "buffer" :
+                    "optimalTiling";
+                Check(Columns[Column].Contains(Bit), "Missing " + Column + " " +
+                    Bit);
+            }
+        }
+
+        private void CheckProperties()
+        {
+            if (Name == "dEQP-VK.info.device_properties")
+            {
+                Check(Regex.IsMatch(Node.InnerText,
+                    @"(?m)^\s*driverVersion = " + Test.Version + End),
+                    "Driver version does not match the DLL.");
+                CheckLimits();
+            }
+            if (Starts("api.info.format_properties."))
+            {
+                CheckFormat();
+            }
+            if (Name == "dEQP-VK.info.device_features")
+            {
+                foreach (var Key in new[] { "robustBufferAccess",
+                    "textureCompressionETC2", "shaderInt16" })
+                {
+                    var Rows = Regex.Matches(Node.InnerText,
+                        @"(?m)^\s*" + Key + @" = (\d+)\r?$");
+                    Check(Rows.Count == 1 && Rows[0].Groups[1].Value == "1",
+                        "Missing device feature: " + Key);
+                }
+            }
+            if (Name == "dEQP-VK.info.device_queue_family_properties")
+            {
+                Check(Regex.IsMatch(Node.InnerText,
+                    @"(?m)^\s*queueFlags = VK_QUEUE_COMPUTE_BIT\|" +
+                    @"VK_QUEUE_GRAPHICS_BIT\|VK_QUEUE_TRANSFER_BIT\s*queueCount = 2$") &&
+                    Regex.Matches(Node.InnerText, "queueCount = ").Count == 1,
+                    "Incorrect queue family properties.");
+            }
+        }
+    }
+}

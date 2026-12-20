@@ -1,0 +1,71 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <_CtsTag>vulkan-cts-1.4.7.2</_CtsTag>
+    <_CtsCommit>bd3cef040530c66b56a7ad0dbb4d853e44588d5b</_CtsCommit>
+    <_LoaderCommit>7d76ff3c3eac272ed37f606e13915b3bd288c30b</_LoaderCommit>
+    <_HeadersCommit>d277a0a3cda9c682708c93279f0c72cd6b0ae3f3</_HeadersCommit>
+    <_PythonVersion>3.13.17</_PythonVersion>
+    <_PythonRoot>$(_TestRoot)Toolchain\Python-$(_PythonVersion)\</_PythonRoot>
+    <_Python>$(_TestRoot)Python-$(_PythonVersion)-x64</_Python>
+    <_LoaderRoot>$(_TestRoot)Loader-$(_LoaderCommit.Substring(0,12))\</_LoaderRoot>
+    <_Loader>$(_TestRoot)Vulkan-Loader-$(_LoaderCommit.Substring(0,12))-x64</_Loader>
+    <_CtsRoot>$(_TestRoot)Cts-$(_CtsCommit.Substring(0,12))\</_CtsRoot>
+    <_Cts>$(_TestRoot)VK-GL-CTS-$(_CtsCommit.Substring(0,12))-x64</_Cts>
+    <_CtsSource>$(_CtsRoot)Source\</_CtsSource>
+    <_External>$(_CtsSource)external\</_External>
+    <_Runtime>$(_CtsRoot)Build\external\vulkancts\modules\vulkan\</_Runtime>
+    <_Submodule>$(_TestSource)VK-GL-CTS</_Submodule>
+    <_Studio>$([MSBuild]::NormalizeDirectory('$(MSBuildToolsPath32)\..\..\..'))</_Studio>
+    <_Developer>$(_Studio)Common7\Tools\VsDevCmd.bat</_Developer>
+    <_CMakeRoot>$(_Studio)Common7\IDE\CommonExtensions\Microsoft\CMake\</_CMakeRoot>
+    <_CMake>$(_CMakeRoot)CMake\bin\cmake.exe</_CMake>
+    <_Ninja>$(_CMakeRoot)Ninja\ninja.exe</_Ninja>
+    <_Generator>-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_MAKE_PROGRAM:FILEPATH=$(_Ninja.Replace('\','/'))"</_Generator>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_PythonZip Include="$(_PythonRoot)Python.zip">
+      <Url>https://www.python.org/ftp/python/$(_PythonVersion)/python-$(_PythonVersion)-embed-amd64.zip</Url>
+      <Digest>9E35319BFFEDAB8B36AD44D8F377CB4F1733BCEC257A0B6D04D94F01486DDB38</Digest>
+    </_PythonZip>
+    <_LoaderZip Include="$(_LoaderRoot)Vulkan-Loader.zip">
+      <Url>https://codeload.github.com/KhronosGroup/Vulkan-Loader/zip/$(_LoaderCommit)</Url>
+      <Digest>8313A5160FB3A2F91F3A361A07BF4BDFA0E9DCF3B5201E0C5EB8EFEF66C86E16</Digest>
+    </_LoaderZip>
+    <_LoaderZip Include="$(_LoaderRoot)Vulkan-Headers.zip">
+      <Url>https://codeload.github.com/KhronosGroup/Vulkan-Headers/zip/$(_HeadersCommit)</Url>
+      <Digest>72D63F4F67CB8FA21627BE3ABAA0C1174229C66D702F48FF310F5A654FFC3EFD</Digest>
+    </_LoaderZip>
+  </ItemGroup>
+
+  <!-- Non-video dependencies from the pinned CTS external/fetch_sources.py. -->
+  <ItemGroup>
+    <_CtsGit Include="spirv-tools" Project="KhronosGroup/SPIRV-Tools"
+             Commit="1d0401cd2b68ae34cda9ff625bedd1be4ed6214a" />
+    <_CtsGit Include="spirv-headers" Project="KhronosGroup/SPIRV-Headers"
+             Commit="cb42dec3830d3ac67fa449ecdc0c0f73d5e74498" />
+    <_CtsGit Include="glslang" Project="KhronosGroup/glslang"
+             Commit="2ff6f609379ce43c4291c732cf6a19dd2461a680" />
+    <_CtsGit Include="vulkan-docs" Project="KhronosGroup/Vulkan-Docs"
+             Commit="01aaacd99480487bf63830959513c5ca8ceb996d" />
+    <_CtsGit Include="amber" Project="google/amber"
+             Commit="c9f1e2871ccbb0b0564c4a33e359801144f6b7c1" />
+    <_CtsGit Include="jsoncpp" Project="open-source-parsers/jsoncpp"
+             Commit="89e2973c754a9c02a49974d839779b151e95afd6" />
+    <_CtsGit Include="vulkansc-pcutil" Project="KhronosGroup/VulkanSC-pcutil"
+             Commit="f67d9e8e1c04f179ebeb837d21ab06192ad43fa0" />
+    <_CtsArchive Include="$(_CtsRoot)Packages\zlib-1.2.13.tar.gz" Package="zlib">
+      <Url>https://github.com/madler/zlib/releases/download/v1.2.13/zlib-1.2.13.tar.gz</Url>
+      <Digest>b3a24de97a8fdbc835b9833169501030b8977031bcb54b3b3ac13740f846ab30</Digest>
+    </_CtsArchive>
+    <_CtsArchive Include="$(_CtsRoot)Packages\v1.6.50.tar.gz" Package="libpng">
+      <Url>https://codeload.github.com/pnggroup/libpng/tar.gz/refs/tags/v1.6.50</Url>
+      <Digest>71158e53cfdf2877bc99bcab33641d78df3f48e6e0daad030afe9cb8c031aa46</Digest>
+    </_CtsArchive>
+    <_CtsArchive Include="$(_CtsRoot)Packages\renderdoc_app.h" Package="renderdoc">
+      <Url>https://raw.githubusercontent.com/baldurk/renderdoc/v1.1/renderdoc/api/app/renderdoc_app.h</Url>
+      <Digest>e7b5f0aa5b1b0eadc63a1c624c0ca7f5af133aa857d6a4271b0ef3d0bdb6868e</Digest>
+    </_CtsArchive>
+  </ItemGroup>
+</Project>

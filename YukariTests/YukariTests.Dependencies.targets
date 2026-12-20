@@ -1,0 +1,157 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="_SelectTestInputs">
+    <Error Condition="!Exists('$(_Cts)') and !Exists('$(_Submodule)\.git')"
+           Text="Initialize the YukariTests/VK-GL-CTS submodule first." />
+    <Error Condition="(!Exists('$(_Cts)') or !Exists('$(_Loader)')) and
+                      (!Exists('$(_Developer)') or !Exists('$(_CMake)') or !Exists('$(_Ninja)'))"
+           Text="Install the Visual Studio x64 C++ and CMake tools." />
+    <ItemGroup>
+      <_Download Include="@(_LoaderZip)" Condition="!Exists('$(_Loader)')" />
+      <_Download Include="@(_CtsArchive)" Condition="!Exists('$(_Cts)')" />
+      <_Download Include="@(_PythonZip)"
+                 Condition="!Exists('$(_Cts)') and !Exists('$(_Python)')" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_DownloadTestInputs" DependsOnTargets="_SelectTestInputs"
+          Condition="!Exists('$(_Loader)') or !Exists('$(_Cts)')">
+    <Error Condition="!Exists('%(_Download.Identity)') and '$(TestDownload)' != 'true'"
+           Text="Missing %(_Download.Identity). Set TestDownload=true to download it." />
+    <DownloadFile Condition="!Exists('%(_Download.Identity)')"
+                  SourceUrl="%(_Download.Url)" Retries="2"
+                  DestinationFolder="%(_Download.RootDir)%(_Download.Directory)"
+                  DestinationFileName="%(_Download.Filename)%(_Download.Extension)" />
+    <VerifyFileHash File="%(_Download.Identity)" Hash="%(_Download.Digest)"
+                    Algorithm="SHA256" />
+  </Target>
+
+  <!-- Python is an upstream build dependency, never a test runner. -->
+  <Target Name="_PreparePython" Condition="!Exists('$(_Python)')">
+    <Error Condition="Exists('$(_PythonRoot)Stage')" Text="Python staging directory exists." />
+    <Unzip SourceFiles="@(_PythonZip)" DestinationFolder="$(_PythonRoot)Stage" />
+    <Installation Stage="$(_PythonRoot)Stage" Root="$(_Python)"
+                  Python="$(_PythonVersion)" Archive="%(_PythonZip.Digest)" />
+  </Target>
+
+  <Target Name="_PrepareLoader" Condition="!Exists('$(_Loader)')">
+    <MakeDir Directories="$(_LoaderRoot)Build" />
+    <Unzip SourceFiles="@(_LoaderZip)" DestinationFolder="$(_LoaderRoot)"
+           SkipUnchangedFiles="false" />
+    <PropertyGroup>
+      <_LoaderSource>$(_LoaderRoot)Vulkan-Loader-$(_LoaderCommit)</_LoaderSource>
+      <_HeadersSource>$(_LoaderRoot)Vulkan-Headers-$(_HeadersCommit)</_HeadersSource>
+      <_LoaderOptions>"-DYUKARI_HEADERS:PATH=$(_HeadersSource.Replace('\','/'))" "-DYUKARI_LOADER:PATH=$(_LoaderSource.Replace('\','/'))"</_LoaderOptions>
+    </PropertyGroup>
+    <NativeTool Tool="$(_CMake)" Directory="$(_LoaderRoot)Build" Developer="$(_Developer)"
+                Arguments="--fresh -S &quot;$(_TestSource)Loader&quot; -B . $(_Generator) $(_LoaderOptions)"
+                Seconds="600" LogFile="$(_LoaderRoot)BuildLoader.configure.txt" />
+    <NativeTool Tool="$(_CMake)" Directory="$(_LoaderRoot)Build" Developer="$(_Developer)"
+                Arguments="--build . --parallel 4 --target vulkan"
+                Seconds="600" LogFile="$(_LoaderRoot)BuildLoader.build.txt" />
+    <Error Condition="Exists('$(_LoaderRoot)Stage')" Text="Loader staging directory exists." />
+    <Copy SourceFiles="$(_LoaderRoot)Build\Loader\loader\vulkan-1.dll;$(_LoaderSource)\LICENSE.txt"
+          DestinationFolder="$(_LoaderRoot)Stage" />
+    <Installation Root="$(_Loader)" Stage="$(_LoaderRoot)Stage"
+                  Revision="$(_LoaderCommit)" Headers="$(_HeadersCommit)" />
+  </Target>
+
+  <!-- Create an isolated checkout at the gitlink revision. Do not populate
+       external/*/src or generate build files in the user's submodule. -->
+  <Target Name="_CheckoutCts">
+    <MakeDir Directories="$(_CtsRoot)Logs" />
+    <NativeTool Tool="git.exe" Directory="$(_Submodule)" Seconds="60"
+                LogFile="$(_CtsRoot)Logs\Submodule.txt"
+                Arguments="rev-parse HEAD" Expected="$(_CtsCommit)" />
+    <Exec WorkingDirectory="$(_Submodule)" Command="git diff --quiet HEAD --" />
+    <PropertyGroup>
+      <_Clone>clone -c core.longpaths=true -c core.autocrlf=false --depth 1 --no-tags</_Clone>
+    </PropertyGroup>
+    <NativeTool Tool="git.exe" Directory="$(_CtsRoot)" Seconds="900"
+                Condition="!Exists('$(_CtsSource)')"
+                LogFile="$(_CtsRoot)Logs\Fetch-VK-GL-CTS.txt"
+                Arguments="$(_Clone) --revision=$(_CtsCommit) --no-local &quot;$(_Submodule)&quot; Source" />
+    <NativeTool Tool="git.exe" Directory="$(_CtsSource)" Seconds="60"
+                LogFile="$(_CtsRoot)Logs\Source.txt"
+                Arguments="rev-parse HEAD" Expected="$(_CtsCommit)" />
+    <Exec WorkingDirectory="$(_CtsSource)" Command="git diff --quiet HEAD --" />
+    <Error Condition="'$(TestDownload)' != 'true' and !Exists('$(_External)%(_CtsGit.Identity)\src\.git')"
+           Text="Missing %(_CtsGit.Project) checkout. Set TestDownload=true to download it." />
+    <NativeTool Tool="git.exe" Directory="$(_CtsRoot)" Seconds="900"
+                Condition="!Exists('$(_External)%(_CtsGit.Identity)\src')"
+                LogFile="$(_CtsRoot)Logs\Fetch-%(_CtsGit.Identity).txt"
+                Arguments="$(_Clone) --revision=%(_CtsGit.Commit) https://github.com/%(_CtsGit.Project).git Source/external/%(_CtsGit.Identity)/src" />
+    <NativeTool Tool="git.exe" Directory="$(_External)%(_CtsGit.Identity)\src"
+                LogFile="$(_CtsRoot)Logs\Check-%(_CtsGit.Identity).txt"
+                Arguments="rev-parse HEAD" Expected="%(_CtsGit.Commit)" Seconds="60" />
+    <Exec WorkingDirectory="$(_External)%(_CtsGit.Identity)\src"
+          Command="git diff --quiet HEAD --" />
+  </Target>
+
+  <Target Name="_ExtractCtsPackages" DependsOnTargets="_CheckoutCts">
+    <ItemGroup>
+      <_Extract Include="@(_CtsArchive)"
+                Condition="!Exists('$(_External)%(_CtsArchive.Package)\src')" />
+    </ItemGroup>
+    <Error Condition="'@(_Extract)' != '' and Exists('$(_External)%(_Extract.Package)\Stage')"
+           Text="Staging directory already exists for %(_Extract.Package)." />
+    <MakeDir Directories="@(_Extract->'$(_External)%(Package)\Stage')" />
+    <NativeTool Condition="'@(_Extract)' != '' and '%(_Extract.Package)' != 'renderdoc'"
+                Tool="$(SystemRoot)\System32\tar.exe" Seconds="60"
+                Directory="$(_External)%(_Extract.Package)\Stage"
+                Arguments="-xf &quot;%(_Extract.Identity)&quot; --strip-components 1"
+                LogFile="$(_CtsRoot)Logs\%(_Extract.Package).txt" />
+    <Copy Condition="'%(_Extract.Package)' == 'libpng'"
+          SourceFiles="$(_External)libpng\Stage\scripts\pnglibconf.h.prebuilt"
+          DestinationFiles="$(_External)libpng\Stage\pnglibconf.h" />
+    <Copy Condition="'%(_Extract.Package)' == 'renderdoc'"
+          SourceFiles="%(_Extract.Identity)" DestinationFolder="$(_External)renderdoc\Stage" />
+    <Installation Condition="'@(_Extract)' != ''"
+                  Root="$(_External)%(_Extract.Package)\src"
+                  Stage="$(_External)%(_Extract.Package)\Stage" Archive="%(_Extract.Digest)" />
+    <Installation Root="$(_External)%(_CtsArchive.Package)\src"
+                  Archive="%(_CtsArchive.Digest)" />
+  </Target>
+
+  <Target Name="_BuildCts" DependsOnTargets="_PreparePython;_ExtractCtsPackages">
+    <Installation Root="$(_Python)" Python="$(_PythonVersion)" Archive="%(_PythonZip.Digest)" />
+    <PropertyGroup>
+      <_Interpreter>$(_Python.Replace('\','/'))/python.exe</_Interpreter>
+      <_PythonOptions>"-DPYTHON_EXECUTABLE:FILEPATH=$(_Interpreter)" "-DPython3_EXECUTABLE:FILEPATH=$(_Interpreter)"</_PythonOptions>
+      <_CtsOptions>-DSELECTED_BUILD_TARGETS=deqp-vk -DDEQP_DISABLE_VK_VIDEO_TESTS=ON</_CtsOptions>
+    </PropertyGroup>
+    <NativeTool Tool="$(_CMake)" Directory="$(_CtsRoot)" Developer="$(_Developer)"
+                Arguments="--fresh -S Source -B Build $(_Generator) $(_CtsOptions) $(_PythonOptions)"
+                LogFile="$(_CtsRoot)Logs\Configure.txt" />
+    <NativeTool Tool="$(_CMake)" Directory="$(_CtsRoot)" Developer="$(_Developer)"
+                Arguments="--build Build --parallel 4 --target deqp-vk"
+                LogFile="$(_CtsRoot)Logs\Build.txt" />
+  </Target>
+
+  <Target Name="_InstallCts" Condition="!Exists('$(_Cts)')" DependsOnTargets="_BuildCts">
+    <PropertyGroup>
+      <_Stage>$(_CtsRoot)Stage\</_Stage>
+    </PropertyGroup>
+    <Error Condition="Exists('$(_Stage)')" Text="CTS staging directory exists." />
+    <ItemGroup>
+      <_RuntimeData Include="$(_External)vulkancts\data\vulkan\**\*" Folder="vulkan" />
+      <_RuntimeData Include="$(_External)vulkancts\mustpass\main\vk-default\**\*" Folder="vk-default" />
+      <_AndroidData Include="$(_CtsSource)android\cts\main\vk-*\**\*" />
+      <_License Include="$(_External)*\src\LICENSE;$(_External)*\src\LICENSE.*;
+                         $(_External)*\src\COPYING;$(_External)*\src\COPYING.*;
+                         $(_External)*\src\NOTICE;$(_External)*\src\NOTICE.*" />
+    </ItemGroup>
+    <Copy SourceFiles="$(_Runtime)deqp-vk.exe;$(_CtsSource)LICENSE" DestinationFolder="$(_Stage)" />
+    <Copy SourceFiles="@(_RuntimeData)"
+          DestinationFiles="@(_RuntimeData->'$(_Stage)%(Folder)\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(_AndroidData)"
+          DestinationFiles="@(_AndroidData->'$(_Stage)%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(_License)"
+          DestinationFiles="@(_License->'$(_Stage)Licenses\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Installation Root="$(_Cts)" Stage="$(_Stage)" Tag="$(_CtsTag)" Revision="$(_CtsCommit)" />
+    <Copy SourceFiles="$(_Cts)\BuildResults.json" DestinationFolder="$(_CtsRoot)" />
+  </Target>
+
+  <Target Name="_PrepareDependencies"
+          DependsOnTargets="_DownloadTestInputs;_PrepareLoader;_InstallCts" />
+</Project>

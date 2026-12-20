@@ -1,41 +1,120 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <PropertyGroup>
-    <_TestShell>$(SystemRoot)\System32</_TestShell>
-    <_TestShell Condition="Exists('$(SystemRoot)\Sysnative\WindowsPowerShell\v1.0\powershell.exe')">$(SystemRoot)\Sysnative</_TestShell>
-    <!-- MSBuild inherits pwsh's module search path. Let Windows PowerShell
-         initialize its own built-in modules in each Exec child process. -->
-    <_TestCommand>set &quot;PSModulePath=&quot; &amp;&amp; &quot;$(_TestShell)\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File</_TestCommand>
-    <_TestBuild>Configuration=Release;Platform=x64;PreferredToolArchitecture=x64</_TestBuild>
-  </PropertyGroup>
-  <Target Name="PrepareTests">
+  <UsingTask TaskName="Yukari.Tests.CheckTestSpace" AssemblyFile="$(_TestAssembly)" />
+  <UsingTask TaskName="Yukari.Tests.Installation" AssemblyFile="$(_TestAssembly)" />
+  <UsingTask TaskName="Yukari.Tests.NativeTool" AssemblyFile="$(_TestAssembly)" />
+  <UsingTask TaskName="Yukari.Tests.VulkanPlan" AssemblyFile="$(_TestAssembly)" />
+  <UsingTask TaskName="Yukari.Tests.RunVulkanCts" AssemblyFile="$(_TestAssembly)" />
+  <Import Project="YukariTests.Dependencies.targets" />
+
+  <!-- Reuse BuildTests' task assembly on the read-only test runners. Do not
+       run the solution's six-configuration Restore or Build from Test. -->
+  <Target Name="_BuildTestTasks">
     <Error Condition="'$(TestDownload)' != 'true' and '$(TestDownload)' != 'false'"
            Text="TestDownload must be true or false." />
+    <ItemGroup>
+      <_TaskSource Include="$(_TestProject);$(_TestSource)Tasks\*.cs" />
+    </ItemGroup>
+    <GetFileHash Files="@(_TaskSource)">
+      <Output TaskParameter="Items" ItemName="_TaskInput" />
+    </GetFileHash>
+    <ReadLinesFromFile File="$(_TestTasks)Inputs.sha256"
+                       Condition="Exists('$(_TestTasks)Inputs.sha256')">
+      <Output TaskParameter="Lines" ItemName="_TaskStamp" />
+    </ReadLinesFromFile>
     <PropertyGroup>
-      <_DownloadSwitch Condition="'$(TestDownload)' == 'true'">-Download</_DownloadSwitch>
+      <_BuildTasks Condition="!Exists('$(_TestAssembly)') or
+          !Exists('$(_TestTasks)Assembly.sha256') or
+          '@(_TaskStamp)' != '@(_TaskInput->'%(FileHash)')'">true</_BuildTasks>
+      <_TaskOptions>Configuration=Release;Platform=AnyCPU</_TaskOptions>
     </PropertyGroup>
-    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
-          Command="$(_TestCommand) Prepare.ps1 $(_DownloadSwitch)" />
+    <MSBuild Condition="'$(_BuildTasks)' == 'true' and '$(TestDownload)' == 'true'"
+             Projects="$(_TestProject)" Targets="Restore"
+             Properties="$(_TaskOptions)" BuildInParallel="false" />
+    <Error Condition="'$(_BuildTasks)' == 'true' and
+                      !Exists('$(_TestRoot)Objects\project.assets.json')"
+           Text="Missing test task packages. Run PrepareTests with TestDownload=true." />
+    <MSBuild Condition="'$(_BuildTasks)' == 'true'"
+             Projects="$(_TestProject)" Targets="Build"
+             Properties="$(_TaskOptions);BuildProjectReferences=false"
+             BuildInParallel="false" />
+    <GetFileHash Files="$(_TestAssembly)">
+      <Output TaskParameter="Hash" PropertyName="_AssemblyHash" />
+    </GetFileHash>
+    <WriteLinesToFile Condition="'$(_BuildTasks)' == 'true'"
+                      File="$(_TestTasks)Inputs.sha256" Overwrite="true"
+                      Lines="@(_TaskInput->'%(FileHash)')" />
+    <WriteLinesToFile Condition="'$(_BuildTasks)' == 'true'"
+                      File="$(_TestTasks)Assembly.sha256" Overwrite="true"
+                      Lines="$(_AssemblyHash)" />
+    <ReadLinesFromFile File="$(_TestTasks)Assembly.sha256">
+      <Output TaskParameter="Lines" ItemName="_ExpectedAssembly" />
+    </ReadLinesFromFile>
+    <Error Condition="'$(_AssemblyHash)' != '@(_ExpectedAssembly)'"
+           Text="Missing or modified MSBuild test task assembly." />
+    <CheckTestSpace Root="$(_TestRoot)" />
   </Target>
+
+  <Target Name="_VerifyTests">
+    <Installation Root="$(_Loader)" Revision="$(_LoaderCommit)"
+                  Headers="$(_HeadersCommit)" />
+    <Installation Root="$(_Cts)" Tag="$(_CtsTag)" Revision="$(_CtsCommit)" />
+  </Target>
+
+  <Target Name="PrepareTests"
+          DependsOnTargets="_BuildTestTasks;_PrepareDependencies;_VerifyTests">
+    <VulkanPlan Root="$(_Cts)" Plan="$(_TestSource)Vulkan10.plan"
+                Revision="$(_CtsCommit)" Extra="@(_ExtraCase)">
+      <Output TaskParameter="Key" PropertyName="_PlanKey" />
+    </VulkanPlan>
+    <RemoveDuplicates Inputs="@(_TestMode)">
+      <Output TaskParameter="Filtered" ItemName="_DistinctModes" />
+    </RemoveDuplicates>
+    <Error Condition="'@(_TestMode->Count())' != '4' or
+                      '@(_DistinctModes->Count())' != '4'"
+           Text="Incomplete or duplicate test modes." />
+    <Message Text="Full Vulkan CTS modes: @(_TestMode, ', ')" Importance="high" />
+  </Target>
+
+  <Target Name="BuildTests" DependsOnTargets="PrepareTests">
+    <PropertyGroup>
+      <_Matrix>modes=[&quot;@(_TestMode, '&quot;,&quot;')&quot;]</_Matrix>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(GITHUB_OUTPUT)' != ''" File="$(GITHUB_OUTPUT)"
+                      Encoding="ASCII" Lines="$(_Matrix)" />
+  </Target>
+
   <Target Name="_ValidateYukariTest">
     <Error Condition="'$(TestBuildDrivers)' != 'true' and '$(TestBuildDrivers)' != 'false'"
            Text="TestBuildDrivers must be true or false." />
-    <Error Condition="('$(Configuration)' != '' and '$(Configuration)' != 'Release') or ('$(Platform)' != '' and '$(Platform)' != 'x64')"
+    <Error Condition="('$(Configuration)' != '' and '$(Configuration)' != 'Release') or
+                      ('$(Platform)' != '' and '$(Platform)' != 'x64')"
            Text="The Vulkan CTS runner tests Release|x64 only." />
     <Error Condition="'$(TestBackend)' != 'hardware' and '$(TestBackend)' != 'warp'"
            Text="TestBackend must be hardware or warp." />
     <Error Condition="'$(TestBackend)' == 'warp' and '$(TestAdapterIndex)' != ''"
            Text="TestAdapterIndex applies only to hardware." />
+    <Error Condition="'$(TestTimeoutSeconds)' &lt; '15' or '$(TestTimeoutSeconds)' &gt; '600'"
+           Text="Each CTS process must have a timeout of 15 to 600 seconds." />
     <Error Condition="'$(TestSuite)' != '' or '$(TestCase)' != '' or
                       '$(TestPrefix)' != '' or '$(TestDriver)' != '' or
                       '$(TestFeatureLevel)' != '' or
                       '$(TestDisableDirectCompute)' != ''"
            Text="Test requires the full Vulkan CTS plan for every mode." />
-    <Error Condition="'$(TestMode)' != '' and '$(GITHUB_ACTIONS)' != 'true'"
+    <!-- Start-Process -Credential loads a different user's environment.
+         The caller forwards the matrix context, not the runner environment. -->
+    <Error Condition="'$(TestMode)' != '' and '$(TestActionsMatrix)' != 'true'"
            Text="Only the GitHub Actions matrix can distribute test modes." />
+    <Error Condition="'$(TestActionsMatrix)' == 'true' and ('$(TestMode)' == '' or
+                      '$(TestBackend)' != 'warp' or '$(TestBuildDrivers)' != 'false')"
+           Text="An Actions job requires one full WARP mode and prebuilt drivers." />
+    <ItemGroup>
+      <_ActiveMode Include="@(_TestMode)"
+                   Condition="'$(TestMode)' == '' or '%(_TestMode.Identity)' == '$(TestMode)'" />
+    </ItemGroup>
+    <Error Condition="'@(_ActiveMode)' == ''" Text="Unknown test mode." />
   </Target>
-  <!-- Do not depend on the six-configuration Build or Restore targets.
-       Evaluate the solution again after NuGet has written its imports. -->
+
   <Target Name="_BuildTestDrivers" Condition="'$(TestBuildDrivers)' == 'true'">
     <MSBuild Projects="$(SolutionPath)" Targets="Restore"
              Properties="$(_TestBuild);YukariTestRestore=true"
@@ -43,13 +122,34 @@
     <MSBuild Projects="$(SolutionPath)" Targets="Build"
              Properties="$(_TestBuild)" BuildInParallel="false" />
   </Target>
+
   <Target Name="Test"
           DependsOnTargets="_ValidateYukariTest;PrepareTests;_BuildTestDrivers">
-    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
-          Command="$(_TestCommand) Test.ps1"
-          EnvironmentVariables="YUKARI_TEST_MODE=$(TestMode);
-            YUKARI_TEST_BACKEND=$(TestBackend);
-            YUKARI_TEST_ADAPTER=$(TestAdapterIndex);
-            YUKARI_TEST_TIMEOUT=$(TestTimeoutSeconds)" />
+    <ItemGroup>
+      <_PinnedInput Include="@(_TaskSource);$(_TestSource)*.props;$(_TestSource)*.targets;
+                             $(_TestSource)Vulkan10.plan;$(_TestAssembly);
+                             $(_Loader)\Manifest.json;$(_Loader)\vulkan-1.dll;
+                             $(_Cts)\Manifest.json;$(_Cts)\BuildResults.json;$(_Cts)\deqp-vk.exe" />
+      <_PinnedInput Include="$(_TestRoot)..\Binaries\Release\x64\Yukari*.dll;
+                             $(_TestRoot)..\Binaries\Release\x64\Yukari*.json;
+                             $(_TestSource)..\Yukari10\Yukari10.json;
+                             $(_TestSource)..\Yukari11\Yukari11.json" />
+    </ItemGroup>
+    <GetFileHash Files="@(_PinnedInput)">
+      <Output TaskParameter="Items" ItemName="_TestInput" />
+    </GetFileHash>
+    <RunVulkanCts Mode="%(_ActiveMode.Identity)" Driver="%(_ActiveMode.Driver)"
+                  Level="%(_ActiveMode.Level)" PlanKey="$(_PlanKey)"
+                  DisableDirectCompute="%(_ActiveMode.DisableDirectCompute)"
+                  Source="$(_TestSource)" Root="$(_TestRoot)" Cts="$(_Cts)"
+                  Loader="$(_Loader)" Revision="$(_CtsCommit)"
+                  Backend="$(TestBackend)" AdapterIndex="$(TestAdapterIndex)"
+                  Seconds="$(TestTimeoutSeconds)" Workers="$(_TestWorkers)"
+                  Limits="@(_Limit)" Formats="@(_Format)"
+                  ContinueOnError="ErrorAndContinue" />
+    <VerifyFileHash File="%(_TestInput.Identity)" Hash="%(_TestInput.FileHash)" />
+    <Installation Root="$(_Loader)" Revision="$(_LoaderCommit)"
+                  Headers="$(_HeadersCommit)" />
+    <Installation Root="$(_Cts)" Tag="$(_CtsTag)" Revision="$(_CtsCommit)" />
   </Target>
 </Project>

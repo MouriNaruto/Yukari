@@ -1,0 +1,288 @@
+﻿// SPDX-License-Identifier: MIT
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using static Yukari.Tests.Files;
+
+namespace Yukari.Tests
+{
+    internal sealed partial class Evidence
+    {
+        private void CheckProfileDraw()
+        {
+            if (Model == "4_0")
+            {
+                return;
+            }
+            string Code = "DXBC ps_" + Model + " ";
+            int Required = 1;
+            int Images = 1;
+            if (Is(@"^dEQP-VK\.texture\.shadow\.(2d_array|cube_array)\."))
+            {
+                Check(Line(Code + @"comparison samples=[1-9]\d*") &&
+                    (!Name.Contains(".cube_array.") ||
+                        Line(
+                            @"Cube array cubes=[1-9]\d* levels=\d+ dimension=10")),
+                    "Missing native array comparison sampling.");
+            }
+            else if (Is(
+                @"\.view_type\.cube_array\.format\.r8g8b8a8_(unorm|uint)\." +
+                @"count_1\.size\.13x13_array_of_36$"))
+            {
+                int Dimension = Name.Contains("_uint.") ? 5 : 10;
+                Check(Line("Cube array cubes=6 levels=4 dimension=" +
+                    Dimension),
+                    "Missing cube array or integer face SRV.");
+            }
+            else if (Is(@"\.attachment_write_mask\.attachment_count_[24]\."))
+            {
+                Images = Name.Contains("attachment_count_2.") ? 2 : 4;
+                Required = Images + 1;
+                string Device = Api == "D3D10" ? @"D3D10\.1" : Api;
+                Check(Line(Device + " independent blend targets=" + Images),
+                    "Missing independent attachment states.");
+            }
+            else if (Is(@"\.multisample_shader_builtin\.sample_mask\." +
+                @"(write|pattern)\.\d+_\d+_1\.samples_4$"))
+            {
+                Required = Images = 5;
+                string Flow = Name.Contains(".write.") ? "output" : "input";
+                Check(Line(Code + Flow + "=SV_Coverage") &&
+                    !Has("SM4 sample coverage lowered"),
+                        "Missing native sample mask.");
+            }
+            else if (Is(@"\.glsl\.derivate\.dfd[xy]fine\.linear\."))
+            {
+                string Axis = Name.Contains(".dfdxfine.") ? "x" : "y";
+                Check(Line(Code + "derivative=dd" + Axis + "_fine"),
+                    "Missing native fine derivative.");
+            }
+            else if (Is(@"\.multisample\.sampled_image\.\d+x\d+_4\." +
+                @"(r8g8b8a8_unorm|r32g32b32a32_sfloat)\.samples_4$"))
+            {
+                Required = 6;
+                Check(Line(Code + @"ld_ms=[1-9]\d*") &&
+                    Line("SM4 sample copy " +
+                    "type=5 first=0 layers=4 base=0 levels=1"),
+                    "Missing multisampled array or native sample loads.");
+            }
+            else
+            {
+                return;
+            }
+            Check(Draws >= Required && ImageReads >= Images &&
+                VertexShaders > 0 && PixelShaders > 0 && Completions > 0,
+                "Missing profile-specific execution or readback.");
+        }
+
+        private bool Sequence(string Filter, IEnumerable<string> Expected,
+            string Trace = null)
+        {
+            return Regex.Matches(Trace ?? Text,
+                Prefix + "((?:" + Filter + @")[^\r\n]*)" + End).Cast<Match>()
+                .Select(Item => Item.Groups[1].Value).SequenceEqual(Expected);
+        }
+
+        private void CheckBlend()
+        {
+            int Layout = Name.Split('.')[5] switch
+            {
+                "r5g6b5_unorm_pack16" => 1,
+                "a1r5g5b5_unorm_pack16" => 2,
+                _ => 0
+            };
+            int Blends = Layout == 0 ? 4 : 8;
+            Check(Count(Api + " blend mask=") == Blends && ImageReads > 0 &&
+                Draws == Blends + (Layout == 0 ? 0 : 1),
+                    "Missing native blend.");
+            if (Layout == 0)
+            {
+                return;
+            }
+            int Format = Layout == 1 ? 4 : 8;
+            string Draw = Api + " draw vertices=3 " + Normal;
+            string Blit = Api + " blit vertices=3 " + Normal;
+            var Expected = new List<string>
+            {
+                $"Clear format={Format} mip=0 slice=4294967295 aspect=1 " +
+                    "rect=0,0,32x32 draw=1",
+                $"SM4 packed layout={Layout} operation=0", Draw
+            };
+            foreach (int Mask in new[] { 3, 6, 12, 15 })
+            {
+                Expected.Add("Packed split primitives=2 instances=1 width=3");
+                for (int I = 0; I < 2; ++I)
+                {
+                    Expected.AddRange(
+                        new[] { $"{Api} blend mask={Mask} separate=0",
+                        Draw, Event });
+                    if (Mask == 3 && I == 0)
+                    {
+                        Expected.Add($"SM4 packed layout={Layout} operation=4");
+                    }
+                    Expected.AddRange(new[] {
+                        $"Blit from={Format} to={Format} filter=0 size=32x32",
+                        Blit, Event });
+                }
+            }
+            Expected.AddRange(new[] { Event,
+                $"SM4 packed layout={Layout} operation=2",
+                $"Blit from={Format} to=74 filter=0 size=32x32", Blit, Event,
+                Api + " image read format=74 width=32 height=32 pitch=64",
+                    Event });
+            Check(Sequence(
+                "Clear format=|SM4 packed |Packed split |Blit from=|" +
+                Api + "( blend | draw | blit | image read |_QUERY_EVENT )",
+                    Expected) &&
+                ImageReads == 1 && Blits == 9 && Completions == 19,
+                "Incomplete packed clear, blend, quantization or readback.");
+        }
+
+        private void CheckFan()
+        {
+            int Calls = 1, Unit = 0, Restart = 0, Discard = 0, Indirect = 0;
+            int Vertices;
+            int[] Parts;
+            var Basic = Regex.Match(Name,
+                @"^dEQP-VK\.draw\.renderpass\.basic_draw\." +
+                @"draw(_indexed)?(_indirect)?\.triangle_fan\.(1|3|17|45)(_(single|multi)_command)?$");
+            var Attributes = Regex.Match(Name, Assembly + "fan$");
+            if (Basic.Success)
+            {
+                if (Basic.Groups[1].Success)
+                {
+                    Unit = 4;
+                }
+                if (Basic.Groups[5].Value == "multi")
+                {
+                    Calls = 2;
+                }
+                if (Basic.Groups[2].Success)
+                {
+                    Indirect = Calls;
+                }
+                Vertices = 1 + Number(Basic, 3);
+                Parts = new[] { Vertices - 2 };
+            }
+            else if (Attributes.Success)
+            {
+                Unit = Number(Attributes, 2) / 8;
+                Restart = RestartFlag(Attributes);
+                Vertices = 12;
+                Parts = new[] { 10 };
+                switch (Attributes.Groups[3].Value)
+                {
+                    case "restart_disabled_":
+                        Calls = 2;
+                        Vertices = 4;
+                        Parts = new[] { 2 };
+                        break;
+                    case "restart_all_":
+                        Vertices = 10;
+                        Parts = Array.Empty<int>();
+                        break;
+                    case "" when Restart != 0:
+                        Vertices = 16;
+                        Parts = new[] { 1, 3, 4 };
+                        break;
+                }
+            }
+            else if (Is(
+                @"^dEQP-VK\.rasterization\.(culling\.(front|back|both)_triangle_fan" +
+                @"(_reverse)?|(flatshading|interpolation\.(basic|projected)|" +
+                @"primitives\.no_stipple)\.triangle_fan)$"))
+            {
+                Discard = Name.Contains(".both_") ? 1 : 0;
+                if (!Name.Contains(".culling."))
+                {
+                    Calls = 3;
+                }
+                Vertices = Name.Contains(".primitives.") ? 5 : 6;
+                Parts = new[] { Vertices - 2 };
+            }
+            else
+            {
+                return;
+            }
+            string Trace = Text;
+            if (Swizzles != 0)
+            {
+                string Swizzle = Prefix + "BGRA transfer swizzle" + Next +
+                    Prefix + Api + " draw vertices=3 " + Normal + End;
+                Check(Name.EndsWith("restart_disabled_triangle_fan") &&
+                    Swizzles == 8 && Regex.Matches(Text, Swizzle).Count == 8,
+                    "Unexpected BGRA transfer in a fan draw.");
+                Trace = Regex.Replace(Text, Swizzle, "");
+            }
+            var Expected = new List<string>();
+            int Indexed = Unit == 0 ? 0 : 1;
+            int Actual = 0;
+            for (int I = 0; I < Calls; ++I)
+            {
+                Expected.Add(
+                    $"Assemble list kind=2 count={Vertices} indexed={Indexed} " +
+                    $"restart={Restart} unit={Unit}");
+                foreach (int Part in Parts.Where(Value => Value != 0))
+                {
+                    ++Actual;
+                    Expected.Add($"{Api} list stream count={Part} width=3");
+                    Expected.Add(
+                        $"{Api} draw vertices={3 * Part} instances=1 depth=0 " +
+                        $"indexed=1 discard={Discard}");
+                }
+            }
+            Check(Sequence("Assemble list |" + Api + "( list stream | draw )",
+                Expected, Trace) &&
+                    Count("Indirect draw indexed=") == Indirect &&
+                Draws == Actual && ImageReads > 0 && Completions >= 2,
+                "Missing fan segments, stream output, list draw or readback.");
+        }
+
+        private void CheckEtc()
+        {
+            string[] Kinds = { "etc2_r8g8b8_unorm", "etc2_r8g8b8_srgb",
+                "etc2_r8g8b8a1_unorm", "etc2_r8g8b8a1_srgb",
+                    "etc2_r8g8b8a8_unorm",
+                "etc2_r8g8b8a8_srgb", "eac_r11_unorm", "eac_r11_snorm",
+                "eac_r11g11_unorm", "eac_r11g11_snorm" };
+            int Kind = Array.IndexOf(Kinds, Regex.Replace(Leaf, "_block_.*$",
+                ""));
+            Check(Kind >= 0, "Unknown ETC block layout.");
+            int Format = 147 + Kind;
+            bool Wide = Kind == 4 || Kind == 5 || Kind == 8 || Kind == 9;
+            int Raw = Wide ? 107 : 101;
+            bool Npot = Name.Contains("_npot");
+            int Width = Npot ? 51 : 128;
+            int Height = Npot ? 65 : 64;
+            int Mips = Npot ? 7 : 8;
+            var Expected = new List<string> { Event };
+            for (int I = 0; I < Mips; ++I)
+            {
+                int W = Math.Max(1, Width >> I);
+                int H = Math.Max(1, Height >> I);
+                int X = (W + 3) >> 2;
+                int Y = (H + 3) >> 2;
+                Expected.AddRange(new[] {
+                    $"{Api} image upload format={Raw} width={X} height={Y} " +
+                        $"pitch={X * (Wide ? 16 : 8)}", Event,
+                    $"ETC decode format={Format} mip={I} blocks={X}x{Y} offset=0,0",
+                    $"Blit from={Raw} to={Format} filter=0 size={W}x{H}",
+                    Api + " blit vertices=3 " + Normal, Event });
+            }
+            Expected.AddRange(new[] { "Sample slot=0 format=" + Format,
+                Api +
+                    " draw vertices=6 instances=1 depth=0 indexed=1 discard=0",
+                        Event,
+                $"{Api} image read format=37 width={Width} height={Height} " +
+                    $"pitch={Width * 4}", Event });
+            Check(Sequence("ETC decode |Blit from=|Sample slot=|" +
+                Api + "( draw | blit | image |_QUERY_EVENT )", Expected) &&
+                ImageReads == 1 && Draws == 1 && Blits == Mips &&
+                ImageUploads == Mips && Samples == 1 &&
+                    Completions == 2 * Mips + 3,
+                "Missing ETC block transfer, decode, sampling or readback.");
+        }
+    }
+}

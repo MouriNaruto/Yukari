@@ -1,0 +1,27 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <PropertyGroup>
+    <ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>
+    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+    <_Root>$(MSBuildThisFileDirectory)..\..\Output\Tests\</_Root>
+    <BaseIntermediateOutputPath>$(_Root)Objects\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(_Root)Tasks\</BaseOutputPath>
+    <RestorePackagesPath>$(_Root)Packages\</RestorePackagesPath>
+    <RestoreSources>https://api.nuget.org/v3/index.json</RestoreSources>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The host supplies MSBuild at run time. -->
+    <PackageReference Include="Microsoft.Build.Framework" Version="18.13.1"
+                      ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Build.Utilities.Core" Version="18.13.1"
+                      ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+</Project>
