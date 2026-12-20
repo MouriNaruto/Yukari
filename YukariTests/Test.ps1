@@ -82,6 +82,7 @@ function Invoke-CtsBatch
             ConvertFrom-Json
         if ($Report.EntryMode -cne 'Direct' -or $Report.Driver -cne $Driver -or
             $Report.Backend -ne $Options.Backend -or
+            $Report.DisableDirectCompute -ne $Options.DisableDirectCompute -or
             $Report.Tag -cne $YukariPaths.CtsTag -or
             $Report.Revision -cne $YukariPaths.CtsRevision -or
             ($Report.Cases.Name -join '|') -cne ($Names -join '|'))
@@ -113,6 +114,7 @@ function Invoke-CtsBatch
 
 $Options = @{
     Backend = $env:YUKARI_TEST_BACKEND
+    DisableDirectCompute = $env:YUKARI_TEST_DISABLE_DIRECTCOMPUTE -eq 'true'
     TimeoutSeconds = [int]$env:YUKARI_TEST_TIMEOUT
 }
 if ($env:YUKARI_TEST_ADAPTER)
@@ -155,6 +157,7 @@ $Inputs = foreach ($Driver in $Drivers)
 }
 Write-Host ("{0} Direct FL10_0: {1} cases per driver on {2}" -f
     $YukariPaths.CtsTag, $Cases.Count, $Options.Backend)
+if ($Options.DisableDirectCompute) { Write-Host 'DirectCompute disabled.' }
 $Total = 0
 foreach ($Driver in $Drivers)
 {

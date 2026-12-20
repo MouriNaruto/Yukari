@@ -126,7 +126,7 @@ function Confirm-LargeTransfer($Case, $Text, $Prefix, $Api)
 
 function Confirm-StorageArray($Case, $Text, $Prefix, $Api, $Storage)
 {
-    $Stage = if ($Api -ceq 'D3D10') { 'vs_4_0' } else { 'cs_4_0' }
+    $Stage = $Case.ComputeProfile
     $Texels = $Case.Name.EndsWith('storage_texel_buffer_array2')
     # The last three descriptors come from elements 1..3 of the first array.
     $Elements = 0,1,2,3,0,1,2,3,4,1,2,3

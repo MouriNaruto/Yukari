@@ -104,7 +104,7 @@ function Confirm-SharedLayout($Case, $Text, $Prefix, $Api, $Storage)
     $Words = $Info.Words
     $Size = 4 * $Words
     $Base = 4096 - $Words
-    $Stage = if ($Api -ceq 'D3D10') { 'gs_4_0' } else { 'cs_4_0' }
+    $Stage = $Case.WorkerProfile
     $Plan = if ($Info.Isolated) { "isolated helpers=$($Info.Helpers)" }
         else { "calls expanded=$($Info.Calls) aliased=0" }
     if (!$Info -or $Case.Qpa.Message -cne 'Counter value OK' -or
@@ -144,7 +144,7 @@ function Confirm-SubgroupWork($Case, $Text, $Prefix, $Api, $Storage)
         else { 1 }
     $Phase = [int](!$Builtin)
     $Bytes = if ($Builtin) { 33554432 } else { 8388608 }
-    $Native = if ($Api -ceq 'D3D10') { 'DrawInstanced' } else { 'Dispatch' }
+    $Native = if ($Case.PointCompute) { 'DrawInstanced' } else { 'Dispatch' }
     $Calls = $Case.Dispatches + $Case.VertexDispatches
     $Completed = $Prefix + "$Native groups=[^\r\n]+\r?\n" + $Prefix +
         "${Api}_QUERY_EVENT complete\r?$"
@@ -183,12 +183,12 @@ function Confirm-SubgroupWork($Case, $Text, $Prefix, $Api, $Storage)
 }
 
 # Both fence/fence variants write ONLY a failure flag. Zero emitted points
-# is required on D3D10, not sufficient: verify indexed moves in the DXBC,
+# is required for point execution, not sufficient: check indexed DXBC moves,
 # every invocation, every completion and the complete flag buffer instead.
 function Confirm-WorkgroupFence($Case, $Text, $Prefix, $Api, $Storage)
 {
-    $Geometry = $Api -ceq 'D3D10'
-    $Stage = if ($Geometry) { 'gs_4_0' } else { 'cs_4_0' }
+    $Geometry = $Case.PointCompute
+    $Stage = $Case.WorkerProfile
     $Values = if ($Case.Name -clike '*.message_passing.*') { 5 } else { 4 }
     $Bank = [regex]::Match($Text, $Prefix + "DXBC $Stage " +
         'indexable=(x\d+) rows=1024 components=4\r?$')
@@ -213,8 +213,8 @@ function Confirm-WorkgroupFence($Case, $Text, $Prefix, $Api, $Storage)
     {
         $Path += $Prefix + 'DrawInstanced groups=8,8,1 expected=64 ' +
             'VSInvocations=64 PSInvocations=0 draws=1\r?\n' + $Prefix +
-            'D3D10_QUERY_EVENT complete\r?\n' + $Prefix +
-            'D3D10 scatter GSInvocations=64 points=0 skip=0 more=0\r?\n'
+            "${Api}_QUERY_EVENT complete\r?\n" + $Prefix +
+            "$Api scatter GSInvocations=64 points=0 skip=0 more=0\r?\n"
     }
     else
     {

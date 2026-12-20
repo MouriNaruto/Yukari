@@ -74,6 +74,8 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)StorageAccess.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ScalarMath.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)StorageWrites.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Scatter.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PointCompute.h" />
     <None Include="$(MSBuildThisFileDirectory)YukariCore.def" />
     <Manifest Include="$(MSBuildThisFileDirectory)$(MileProjectManifestFile)" />
   </ItemGroup>

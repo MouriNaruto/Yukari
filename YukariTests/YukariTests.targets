@@ -26,6 +26,8 @@
            Text="TestDriver must be Both, Yukari10 or Yukari11." />
     <Error Condition="'$(TestBackend)' != 'hardware' and '$(TestBackend)' != 'warp'"
            Text="TestBackend must be hardware or warp." />
+    <Error Condition="'$(TestDisableDirectCompute)' != 'true' and '$(TestDisableDirectCompute)' != 'false'"
+           Text="TestDisableDirectCompute must be true or false." />
     <Error Condition="'$(TestBackend)' == 'warp' and '$(TestAdapterIndex)' != ''"
            Text="TestAdapterIndex applies only to hardware." />
     <Error Condition="'$(TestCase)' != '' and '$(TestPrefix)' != ''"
@@ -50,6 +52,7 @@
           Command="$(_TestCommand) Test.ps1"
           EnvironmentVariables="YUKARI_TEST_DRIVER=$(TestDriver);
             YUKARI_TEST_BACKEND=$(TestBackend);
+            YUKARI_TEST_DISABLE_DIRECTCOMPUTE=$(TestDisableDirectCompute);
             YUKARI_TEST_ADAPTER=$(TestAdapterIndex);
             YUKARI_TEST_TIMEOUT=$(TestTimeoutSeconds);
             YUKARI_TEST_CASE=$(TestCase);

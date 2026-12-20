@@ -50,9 +50,9 @@ function Confirm-PrecisionBatch($Case, $Text, $Prefix, $Api, $Storage)
     $Batches = [math]::Ceiling($Remaining / 768)
     $Outputs = [regex]::Matches($Text, $Prefix + 'Compute output set=')
     $Inputs = $Prefix + 'Compute inputs=1 push=0 aliases=0 lanes=1 '
-    $Stage = if ($Api -ceq 'D3D11') { 'cs_4_0' }
-        elseif ($Q.Words -gt 1) { 'gs_4_0' } else { 'vs_4_0' }
-    $Size = if ($Api -ceq 'D3D11') { 464 } else { 512 }
+    $Stage = if ($Q.Words -gt 1) { $Case.WorkerProfile }
+        else { $Case.ComputeProfile }
+    $Size = if ($Case.PointCompute) { 512 } else { 464 }
     $Grid = $Prefix + "DXBC $Stage grid=b0 bytes=$Size writable=444 used=1\r?$"
     $Bounded = $Prefix + "SM4 bounded tanh components=$($Q.Words)\r?$"
     if (!$Remaining -or $Outputs.Count -ne $Batches -or
@@ -72,14 +72,14 @@ function Confirm-PrecisionBatch($Case, $Text, $Prefix, $Api, $Storage)
         $Bytes = $Q.Stride * $Rows
         $Points = $Q.Words * $Rows
         $Scatter = ''
-        if ($Api -ceq 'D3D10')
+        if ($Case.PointCompute)
         {
             $Pixels = if ($Backend -ceq 'warp') { 4 * $Points } else { $Points }
             $Work = "DrawInstanced groups=$Rows,1,1 expected=$Rows " +
                 "VSInvocations=$Rows PSInvocations=$Pixels draws=1"
             if ($Q.Words -gt 1)
             {
-                $Scatter = $Prefix + "D3D10 scatter GSInvocations=$Rows " +
+                $Scatter = $Prefix + "$Api scatter GSInvocations=$Rows " +
                     "points=$Points skip=0 more=0\r?\n"
             }
         }
@@ -196,8 +196,8 @@ function Confirm-QueueWork($Case, $Text, $Prefix, $Api, $Storage)
         if ($Op -ceq 'ssbo_compute')
         {
             ++$Compute
-            Confirm-QueueGrid $Part $Prefix $Api $Bytes
-            $Native = if ($Api -ceq 'D3D10') { 'DrawInstanced' }
+            Confirm-QueueGrid $Case $Part $Prefix $Api $Bytes
+            $Native = if ($Case.PointCompute) { 'DrawInstanced' }
                 else { 'Dispatch' }
             $Path = $Prefix + "Compute output set=0 binding=1 bytes=$Bytes" +
                 '\r?\n' + $Prefix + 'Compute work groups=1,1,1 passes=1 ' +
@@ -227,9 +227,9 @@ function Confirm-QueueWork($Case, $Text, $Prefix, $Api, $Storage)
     $Case.CheckCompute = [bool]$Compute
 }
 
-function Confirm-QueueGrid($Part, $Prefix, $Api, $Bytes)
+function Confirm-QueueGrid($Case, $Part, $Prefix, $Api, $Bytes)
 {
-    if ($Api -ceq 'D3D11')
+    if (!$Case.PointCompute)
     {
         $Path = $Prefix + 'Dispatch groups=1,1,1 first=0 logical=1 ' +
             'plane=0/1 planes=1 stripes=1\r?\n' + $Prefix +
@@ -242,8 +242,8 @@ function Confirm-QueueGrid($Part, $Prefix, $Api, $Bytes)
     }
     $Path = $Prefix + 'DrawInstanced groups=1,1,1 expected=1 VSInvocations=1 ' +
         'PSInvocations=(\d+) draws=1\r?\n' + $Prefix +
-        'D3D10_QUERY_EVENT complete\r?\n' + $Prefix +
-        'D3D10 scatter GSInvocations=1 points=(\d+) skip=(\d+) more=(\d)\r?$'
+        "${Api}_QUERY_EVENT complete\r?\n" + $Prefix +
+        "$Api scatter GSInvocations=1 points=(\d+) skip=(\d+) more=(\d)\r?$"
     $Rows = [regex]::Matches($Part, $Path)
     $Skip = 0
     $Samples = if ($Backend -ceq 'warp') { 4 } else { 1 }
@@ -280,7 +280,8 @@ function Confirm-ReplayCases($Case, $Text, $Prefix, $Api, $Storage)
         $Stage = if ($Matches[4] -ceq 'vertex') { 'vs' } else { 'ps' }
         $Vertices = if ($Stage -ceq 'vs') { 48600 } else { 96 }
         $Path = $Prefix + "SM4 local vector reads=$Reads writes=$Writes" +
-            '\r?$[\s\S]*?' + $Prefix + "Graphics profile=${Stage}_4_0 " +
+            '\r?$[\s\S]*?' + $Prefix +
+            "Graphics profile=${Stage}_$($Case.ShaderModel) " +
             'verified bindings=[1-9]\d*\r?$[\s\S]*?' + $Prefix +
             "$Api draw vertices=$Vertices instances=1 depth=0 indexed=1 " +
             'discard=0\r?$[\s\S]*?' + $Prefix +

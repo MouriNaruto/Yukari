@@ -200,8 +200,14 @@ namespace Yukari
         bool Stencil = false;
     };
 
+    struct DeviceOptions
+    {
+        bool DisableDirectCompute = false;
+    };
+
     struct NativeDevice
     {
+        DeviceOptions Options;
         SampleSupport Samples;
         ComPtr<IDXGIDevice> Device;
         ComPtr<IUnknown> Commands;
@@ -325,6 +331,7 @@ namespace Yukari
 struct VkPhysicalDevice_T
 {
     VK_LOADER_DATA Dispatch = {};
+    Yukari::DeviceOptions Options;
     Yukari::ComPtr<IDXGIAdapter> Adapter;
     DXGI_ADAPTER_DESC Description = {};
     VkDeviceSize HeapBytes = Yukari::MaxResourceBytes;

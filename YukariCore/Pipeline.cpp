@@ -300,8 +300,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMergePipelineCaches(
 
 // Cache only complete native sources, after specialization, resource and
 // workgroup lowering and insertion of the backend-specific entry point.
-// COMPUTE means YukariInvoke/vs_4_0 on D3D10 and main/cs_4_0 on D3D11.
-// A device has exactly one backend. Geometry and pixel use their own keys.
+// Each device fixes the compute entry (YukariInvoke or main) and shader
+// model at creation. Geometry and pixel use their own keys.
 VkResult Yukari::ComputeCompiler::Compile(
     VkShaderStageFlagBits Stage,
     VkPipeline_T const& Pipeline,

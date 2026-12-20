@@ -32,7 +32,6 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Yukari10.cpp" />
-    <ClInclude Include="Scatter.h" />
     <ClCompile Include="Compute.cpp" />
     <ClCompile Include="Buffer.cpp" />
     <ClCompile Include="Graphics.cpp" />

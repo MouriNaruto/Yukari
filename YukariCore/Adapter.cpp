@@ -28,18 +28,23 @@ namespace
         return Length < Capacity;
     }
 
-    HRESULT SelectAdapter(Yukari::ComPtr<IDXGIAdapter>& Adapter)
+    HRESULT SelectAdapter(Yukari::ComPtr<IDXGIAdapter>& Adapter,
+        Yukari::DeviceOptions& Options)
     {
+        wchar_t Disable[2] = {};
         wchar_t Level[8] = {};
         wchar_t Backend[16] = {};
         wchar_t Index[16] = {};
         if (!::ReadSetting(L"YUKARI_FEATURE_LEVEL", Level) ||
             (Level[0] && ::wcscmp(Level, L"10_0")) ||
+            !::ReadSetting(L"YUKARI_DISABLE_DIRECTCOMPUTE", Disable) ||
+            (Disable[0] && Disable[0] != L'0' && Disable[0] != L'1') ||
             !::ReadSetting(L"YUKARI_BACKEND", Backend) ||
             !::ReadSetting(L"YUKARI_ADAPTER_INDEX", Index))
         {
             return E_INVALIDARG;
         }
+        Options.DisableDirectCompute = Disable[0] == L'1';
         if (!::wcscmp(Backend, L"warp"))
         {
             if (Index[0])
@@ -126,6 +131,7 @@ VkResult Yukari::OpenAdapter(
     VkPhysicalDevice PhysicalDevice,
     NativeDevice& Native)
 {
+    Native.Options = PhysicalDevice->Options;
     HRESULT Result = CreateNativeDevice(PhysicalDevice->Adapter.Get(), Native);
     DXGI_ADAPTER_DESC Actual = {};
     ComPtr<IDXGIAdapter> Adapter;
@@ -209,7 +215,8 @@ VkResult Yukari::OpenAdapter(
 
 VkResult Yukari::DiscoverAdapter(VkPhysicalDevice PhysicalDevice)
 {
-    HRESULT Result = ::SelectAdapter(PhysicalDevice->Adapter);
+    HRESULT Result = ::SelectAdapter(PhysicalDevice->Adapter,
+        PhysicalDevice->Options);
     if (SUCCEEDED(Result) && PhysicalDevice->Adapter)
     {
         bool Software = false;

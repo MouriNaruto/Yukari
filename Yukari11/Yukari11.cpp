@@ -78,10 +78,28 @@ HRESULT Yukari::CreateNativeDevice(
     {
         return Result;
     }
-    if (SUCCEEDED(Result) &&
-        Options.ComputeShaders_Plus_RawAndStructuredBuffers_Via_Shader_4_x)
+    bool Supported = SUCCEEDED(Result) &&
+        Options.ComputeShaders_Plus_RawAndStructuredBuffers_Via_Shader_4_x;
+    Trace("DirectCompute 4.x supported=%u disabled=%u", Supported,
+        Native.Options.DisableDirectCompute);
+    if (Supported && !Native.Options.DisableDirectCompute)
     {
         Native.Compute = ComputeMode::DirectCompute;
+    }
+    else
+    {
+        Description.Query = D3D11_QUERY_PIPELINE_STATISTICS;
+        ComPtr<ID3D11Query> Statistics;
+        Result = Device->CreateQuery(&Description, Statistics.GetAddressOf());
+        if (SUCCEEDED(Result))
+        {
+            Native.Statistics = Statistics;
+            Native.Compute = ComputeMode::IndependentVertices;
+        }
+        else if (Result == E_OUTOFMEMORY)
+        {
+            return Result;
+        }
     }
     return Device.As(&Native.Device);
 }

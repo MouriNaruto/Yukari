@@ -4,6 +4,7 @@ param(
     [ValidateSet('Yukari10','Yukari11')][string]$Driver,
     [ValidateSet('hardware','warp')][string]$Backend = 'hardware',
     [uint32]$AdapterIndex = 0,
+    [switch]$DisableDirectCompute,
     [string[]]$Cases = @('dEQP-VK.info.physical_devices'),
     [ValidateRange(15,600)][int]$TimeoutSeconds = 120,
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$RunName
@@ -471,12 +472,11 @@ function Confirm-Execution
     $Case.Native = @([regex]::Matches($Text,
         $Prefix + 'D3D1[01]CreateDevice[^\r\n]+') |
         ForEach-Object { $_.Value })
-    $Mode = if ($Driver -eq 'Yukari10') { 'independent-vertices' }
-        else { 'direct-compute' }
+    $Mode = Get-ComputeMode $Case $Text $Prefix $Api $DisableDirectCompute
     $Modes = [regex]::Matches($Text, $Prefix + 'Compute mode=([^\r\n]+)')
     $Case.ComputeModes = @($Modes | ForEach-Object {
         $_.Groups[1].Value } | Sort-Object -Unique)
-    $Profile = if ($Driver -eq 'Yukari10') { 'vs_4_0' } else { 'cs_4_0' }
+    $Profile = $Case.ComputeProfile
     $Case.Shaders = [regex]::Matches($Text,
         $Prefix + "Compute profile=$Profile verified local=").Count
     $Case.Dispatches = [regex]::Matches($Text,
@@ -484,7 +484,7 @@ function Confirm-Execution
     $Draws = [regex]::Matches($Text, $Prefix +
         'DrawInstanced groups=\d+,\d+,\d+ expected=(\d+) VSInvocations=(\d+)')
     $Case.VertexDispatches = $Draws.Count
-    $Storage = if ($Driver -eq 'Yukari10') { 'point' } else { 'raw' }
+    $Storage = if ($Case.PointCompute) { 'point' } else { 'raw' }
     $Case.StorageReads = [regex]::Matches($Text,
         $Prefix + "$Api $Storage readback bytes=[1-9]\d*").Count
     $Case.StorageShaders = [regex]::Matches($Text,
@@ -757,7 +757,7 @@ function Confirm-Execution
             if ($Draw.Groups[1].Value -eq '0' -or
                 $Draw.Groups[1].Value -cne $Draw.Groups[2].Value)
             {
-                throw 'D3D10 pipeline statistics do not match dispatch.'
+                throw "$Api pipeline statistics do not match dispatch."
             }
         }
         $Store = $Case.Name -cmatch (
@@ -779,7 +779,7 @@ function Confirm-Execution
         if (($Store -or $Buffers -or $Push -or
             $Case.Name -like '*.basic.max_local_size_*') -and
             (!$Case.StorageReads -or !$Case.StorageShaders -or
-                ($Driver -eq 'Yukari10' -and (!$Case.PixelShaders -or
+                ($Case.PointCompute -and (!$Case.PixelShaders -or
                     $Text -notmatch 'PSInvocations=[1-9]\d*'))))
         {
             throw 'Missing GPU storage or readback evidence.'
@@ -803,8 +803,8 @@ function Confirm-Execution
             (!$Case.Shaders -or $Case.ComputeModes.Count -ne 1 -or
                 $Case.ComputeModes[0] -cne $Mode -or
                 (!$Case.EmptyIndirect -and (!$Case.Completions -or
-                    ($Driver -eq 'Yukari10' -and !$Case.VertexDispatches) -or
-                    ($Driver -eq 'Yukari11' -and !$Case.Dispatches)))))
+                    ($Case.PointCompute -and !$Case.VertexDispatches) -or
+                    (!$Case.PointCompute -and !$Case.Dispatches)))))
         {
             throw "Missing reflected $Profile, native execution or completion."
         }
@@ -914,6 +914,7 @@ $Report = [ordered]@{
     Backend = $Backend
     AdapterIndex = $Index
     FeatureLevel = '10_0'
+    DisableDirectCompute = [bool]$DisableDirectCompute
     EntryMode = 'Direct'
     DeviceApi = $DriverFiles.ApiVersion
     Inputs = @(foreach ($Path in $Inputs | Sort-Object -Unique)
@@ -939,6 +940,7 @@ foreach ($Name in $Cases)
     }
     $Environment = Get-IcdEnvironment -Manifest $Manifest -Backend $Backend `
         -FeatureLevel '10_0' -AdapterIndex $Index
+    if ($DisableDirectCompute) { $Environment.YUKARI_DISABLE_DIRECTCOMPUTE = '1' }
     $Environment.VK_LOADER_DEBUG = 'all'
     $Environment.TEMP = $Directory
     $Environment.TMP = $Directory

@@ -1,13 +1,12 @@
 ﻿/*
  * PROJECT:    Yukari
  * FILE:       Compute.cpp
- * PURPOSE:    DirectCompute 4.0 with a single raw output and split dispatch
+ * PURPOSE:    DirectCompute and Direct3D 11 point computation
  *
  * LICENSE:    The MIT License
  */
 
-#include "StorageWrites.h"
-#include "Checkpoints.h"
+#include "PointCompute.h"
 #include "Queries.h"
 #include <d3d11.h>
 #include <cstring>
@@ -223,12 +222,111 @@ void main(uint3 Id : SV_DispatchThreadID)
     }
 }
 
+static VkResult FinishQuery(Yukari::NativeDevice const& Native,
+    _In_ ID3D11Query* Query, _Out_writes_bytes_(Size) void* Data, UINT Size);
+
+namespace
+{
+    struct PointApi
+    {
+        using Device = ID3D11Device;
+        using Context = ID3D11DeviceContext;
+        using Query = ID3D11Query;
+        using Statistics = D3D11_QUERY_DATA_PIPELINE_STATISTICS;
+        using Vertex = ID3D11VertexShader;
+        using Geometry = ID3D11GeometryShader;
+        using Pixel = ID3D11PixelShader;
+        using Buffer = ID3D11Buffer;
+        using Texture = ID3D11Texture2D;
+        using Target = ID3D11RenderTargetView;
+        using View = ID3D11ShaderResourceView;
+        using Sampler = ID3D11SamplerState;
+        using BufferDesc = D3D11_BUFFER_DESC;
+        using TextureDesc = D3D11_TEXTURE2D_DESC;
+        using ViewDesc = D3D11_SHADER_RESOURCE_VIEW_DESC;
+        using InitialData = D3D11_SUBRESOURCE_DATA;
+        using Box = D3D11_BOX;
+        using Mapping = D3D11_MAPPED_SUBRESOURCE;
+        static constexpr auto BufferView = D3D11_SRV_DIMENSION_BUFFER;
+        static constexpr auto Resource = D3D11_BIND_SHADER_RESOURCE;
+        static constexpr auto RenderTarget = D3D11_BIND_RENDER_TARGET;
+        static constexpr auto Constant = D3D11_BIND_CONSTANT_BUFFER;
+        static constexpr auto Immutable = D3D11_USAGE_IMMUTABLE;
+        static constexpr auto Staging = D3D11_USAGE_STAGING;
+        static constexpr auto Read = D3D11_CPU_ACCESS_READ;
+
+        static HRESULT CreateVertex(Device* Object, ID3DBlob* Code,
+            Vertex** Shader)
+        {
+            return Object->CreateVertexShader(Code->GetBufferPointer(),
+                Code->GetBufferSize(), nullptr, Shader);
+        }
+
+        static HRESULT CreateGeometry(Device* Object, ID3DBlob* Code,
+            Geometry** Shader)
+        {
+            return Object->CreateGeometryShader(Code->GetBufferPointer(),
+                Code->GetBufferSize(), nullptr, Shader);
+        }
+
+        static HRESULT CreatePixel(Device* Object, ID3DBlob* Code,
+            Pixel** Shader)
+        {
+            return Object->CreatePixelShader(Code->GetBufferPointer(),
+                Code->GetBufferSize(), nullptr, Shader);
+        }
+
+        static void Bind(Context* Commands, VkPipeline_T const& Pipeline)
+        {
+            Commands->VSSetShader(static_cast<Vertex*>(Pipeline.Shader.Get()),
+                nullptr, 0);
+            Commands->GSSetShader(static_cast<Geometry*>(
+                Pipeline.Geometry.Get()), nullptr, 0);
+            Commands->PSSetShader(static_cast<Pixel*>(
+                Pipeline.PixelShader.Get()), nullptr, 0);
+        }
+
+        static void Viewport(Context* Commands, UINT Width, UINT Height)
+        {
+            D3D11_VIEWPORT Region = { 0, 0, static_cast<float>(Width),
+                static_cast<float>(Height), 0, 1 };
+            Commands->RSSetViewports(1, &Region);
+        }
+
+        static void Begin(Context* Commands, Query* Counter)
+        {
+            Commands->Begin(Counter);
+        }
+
+        static VkResult Finish(Yukari::NativeDevice const& Native,
+            Query* Counter, Statistics& Actual)
+        {
+            return ::FinishQuery(Native, Counter, &Actual, sizeof(Actual));
+        }
+
+        static HRESULT Map(Context* Commands, Texture* Source, Mapping* Data)
+        {
+            return Commands->Map(Source, 0, D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT, Data);
+        }
+
+        static void Unmap(Context* Commands, Texture* Source)
+        {
+            Commands->Unmap(Source, 0);
+        }
+    };
+}
+
 VkResult Yukari::CreateComputeShader(
     ComputeCompiler const& Compiler,
     _In_reads_bytes_(Length) char const* Source,
     _In_ size_t Length,
     VkPipeline_T& Pipeline)
 {
+    if (Compiler.Device->Native.Compute == ComputeMode::IndependentVertices)
+    {
+        return Points::Create<PointApi>(Compiler, Source, Length, Pipeline);
+    }
     // A checkpoint invocation reads the preceding immutable publication,
     // never another worker's writes in this dispatch. Physical stripes
     // can therefore split a large logical group without splitting a fence.
@@ -306,6 +404,10 @@ VkResult Yukari::Dispatch(
     _In_ uint32_t Y,
     _In_ uint32_t Z)
 {
+    if (Native.Compute == ComputeMode::IndependentVertices)
+    {
+        return Points::Dispatch<PointApi>(Native, Pipeline, Bindings, X, Y, Z);
+    }
     auto Context = static_cast<ID3D11DeviceContext*>(Native.Commands.Get());
     ComPtr<ID3D11Device> Device;
     Context->GetDevice(&Device);

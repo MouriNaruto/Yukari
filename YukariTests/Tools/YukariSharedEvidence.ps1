@@ -23,9 +23,9 @@ function Confirm-GroupExecution($Case, $Text, $Prefix, $Api, $Storage)
     $Lanes = $A * $B * $C
     $X, $Y, $Z = [int[]]$Grid.Split(',')
     $Groups = $X * $Y * $Z
-    $Stage = if ($Api -ceq 'D3D10') { 'gs_4_0' } else { 'cs_4_0' }
-    $Profile = if ($Api -ceq 'D3D10') { 'vs_4_0' } else { 'cs_4_0' }
-    $Scatter = if ($Api -ceq 'D3D10') { ' scatter=1' } else { '' }
+    $Stage = $Case.WorkerProfile
+    $Profile = $Case.ComputeProfile
+    $Scatter = if ($Case.PointCompute) { ' scatter=1' } else { '' }
     $Fuzz = $Case.Name -clike 'dEQP-VK.graphicsfuzz.*'
     if ($Fuzz)
     {
@@ -98,7 +98,7 @@ function Confirm-GroupExecution($Case, $Text, $Prefix, $Api, $Storage)
     $Pattern = $Prefix + "Compute profile=$Profile verified local=$Local " +
         "storage=1$Scatter phases=1\r?$[\s\S]*?" + $Prefix +
         "Compute work groups=$Grid passes=1 batch=0\r?\n"
-    if ($Api -ceq 'D3D10')
+    if ($Case.PointCompute)
     {
         if ($Text -cnotmatch ($Prefix + 'Graphics profile=gs_4_0 verified '))
         {
@@ -115,8 +115,8 @@ function Confirm-GroupExecution($Case, $Text, $Prefix, $Api, $Storage)
             $Pattern += '[\s\S]*?' + $Prefix + "DrawInstanced groups=$Grid " +
                 "expected=$Groups VSInvocations=$Groups " +
                 "PSInvocations=$Pixels draws=1\r?\n" + $Prefix +
-                'D3D10_QUERY_EVENT complete\r?\n' +
-                $Prefix + "D3D10 scatter GSInvocations=$Groups points=$Count " +
+                "${Api}_QUERY_EVENT complete\r?\n" +
+                $Prefix + "$Api scatter GSInvocations=$Groups points=$Count " +
                 "skip=$Skip more=$More\r?\n"
         }
     }
@@ -139,7 +139,7 @@ function Confirm-GroupExecution($Case, $Text, $Prefix, $Api, $Storage)
 function Confirm-ComputeViews($Case, $Text, $Prefix, $Api, $Storage)
 {
     $Name = $Case.Name
-    $Stage = if ($Api -ceq 'D3D10') { 'gs_4_0' } else { 'cs_4_0' }
+    $Stage = $Case.WorkerProfile
     $Shape = $Name.Split('.')[-1]
     $Array = $Name -clike '*.descriptor_array.*'
     $Sets = if ($Name -cmatch '\.multiple_(discontiguous_)?descriptor_sets\.')
@@ -155,9 +155,9 @@ function Confirm-ComputeViews($Case, $Text, $Prefix, $Api, $Storage)
             "$Api $Storage readback bytes=64\r?$") -or
         ($Array -and $Text -cnotmatch ($Prefix +
             "SM4 descriptor array elements=$Count\r?$")) -or
-        ($Api -ceq 'D3D10' -and ($Text -cnotmatch ($Prefix +
+        ($Case.PointCompute -and ($Text -cnotmatch ($Prefix +
             'Graphics profile=gs_4_0 verified ') -or $Text -cnotmatch
-            ($Prefix + 'D3D10 scatter GSInvocations=4 points=16 skip=0 ' +
+            ($Prefix + "$Api scatter GSInvocations=4 points=16 skip=0 " +
                 'more=0\r?$'))))
     {
         throw 'Missing compute descriptor work, array or output.'
@@ -341,7 +341,7 @@ function Confirm-IntegerLookups($Case, $Text, $Prefix, $Api, $Storage)
     $Elements = @($Case.Qpa.Lookups | Sort-Object -Unique)
     $Count = $Elements.Count
     $Mask = '0x{0:X}' -f ((1 -shl $Count) - 1)
-    $Stage = if ($Api -ceq 'D3D10') { 'gs_4_0' } else { 'cs_4_0' }
+    $Stage = $Case.WorkerProfile
     $Format = if ($Case.Name -clike '*.isampler*') { 42 } else { 41 }
     $Type = $Case.Name.Split('.')[-1].Substring(8)
     $View = @{'1d'=0;'2d'=1;'3d'=2;cube=3;'1darray'=4;'2darray'=5}[$Type]
@@ -357,8 +357,8 @@ function Confirm-IntegerLookups($Case, $Text, $Prefix, $Api, $Storage)
         $Text -cnotmatch ($Prefix + 'Compute work groups=64,1,1 passes=1 ') -or
         $Text -cnotmatch ($Prefix +
             "$Api $Storage readback bytes=4096\r?$") -or
-        ($Api -ceq 'D3D10' -and $Text -cnotmatch ($Prefix +
-            'D3D10 scatter GSInvocations=64 points=1024 skip=0 more=0\r?$')))
+        ($Case.PointCompute -and $Text -cnotmatch ($Prefix +
+            "$Api scatter GSInvocations=64 points=1024 skip=0 more=0\r?$")))
     {
         throw 'Missing integer sampler state, execution or storage output.'
     }
@@ -412,7 +412,8 @@ function Confirm-WordPlanes($Case, $Text, $Prefix, $Api, $Storage,
         [regex]::Matches($Text, $Prefix +
             "$Api image read $Extent").Count -lt (2 * $Total) -or
         ($Case.Name -clike '*.load_store.*' -and
-            $Text -cnotmatch ($Prefix + 'DXBC (gs|vs|cs)_4_0 words=t0\r?$')))
+            $Text -cnotmatch ($Prefix +
+                "DXBC (gs|vs|cs)_$($Case.ShaderModel) words=t0\r?$")))
     {
         throw 'Missing typed image range, data source or completed readback.'
     }

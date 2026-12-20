@@ -21,11 +21,10 @@ function Confirm-SingleGrid($Case, $Text, $Prefix, $Api, $Storage,
 {
     $Grid = "$Width,$Height,1"
     $Count = $Width * $Height
-    $Geometry = $Api -ceq 'D3D10'
-    $Stage = if (!$Geometry) { 'cs_4_0' }
-        elseif ($Direct) { 'vs_4_0' } else { 'gs_4_0' }
+    $Geometry = $Case.PointCompute
+    $Stage = if ($Direct) { $Case.ComputeProfile } else { $Case.WorkerProfile }
     $Size = if ($Geometry) { 512 } else { 464 }
-    $Profile = if ($Geometry) { 'vs_4_0' } else { 'cs_4_0' }
+    $Profile = $Case.ComputeProfile
     $Scatter = if ($Geometry) { ' scatter=' + [int](!$Direct) } else { '' }
     $Path = $Prefix + "DXBC $Stage grid=b0 bytes=$Size writable=444 used=1" +
         '\r?$[\s\S]*?' + $Prefix + "Compute profile=$Profile verified " +
@@ -41,10 +40,10 @@ function Confirm-SingleGrid($Case, $Text, $Prefix, $Api, $Storage,
         $Pixels = if ($Backend -ceq 'warp') { 4 * $Points } else { $Points }
         $Path += '[\s\S]*?' + $Prefix + "DrawInstanced groups=$Grid " +
             "expected=$Count VSInvocations=$Count PSInvocations=$Pixels " +
-            'draws=1\r?\n' + $Prefix + 'D3D10_QUERY_EVENT complete\r?\n'
+            'draws=1\r?\n' + $Prefix + "${Api}_QUERY_EVENT complete\r?\n"
         if (!$Direct)
         {
-            $Path += $Prefix + "D3D10 scatter GSInvocations=$Count " +
+            $Path += $Prefix + "$Api scatter GSInvocations=$Count " +
                 "points=$Points skip=0 more=0\r?\n"
         }
     }
@@ -116,7 +115,7 @@ function Confirm-BufferBounds($Case, $Text, $Prefix, $Api, $Storage)
     {
         throw 'Mismatched QPA allocation, descriptor range or index.'
     }
-    $Stage = if ($Api -ceq 'D3D10') { 'gs_4_0' } else { 'cs_4_0' }
+    $Stage = $Case.WorkerProfile
     $Discard = $Target -lt 4
     if ($Text -cnotmatch ($Prefix + 'vkGetPhysicalDeviceFeatures ' +
         'robustBufferAccess=1\r?$') -or $Text -cnotmatch ($Prefix +
@@ -178,7 +177,7 @@ function Confirm-DescriptorLimit($Case, $Text, $Prefix, $Api, $Storage)
     $Last = $Count - 1
     $Type = @{samplers=1; sampled_images=2; storage_images=3;
         uniform_buffers=6; storage_buffers=7}[$Kind]
-    $Stage = if ($Api -ceq 'D3D10') { 'gs_4_0' } else { 'cs_4_0' }
+    $Stage = $Case.WorkerProfile
     $Resource = switch ($Type)
     {
         1 { 'texture=t24 dimension=4'; 'sampler=s0' }

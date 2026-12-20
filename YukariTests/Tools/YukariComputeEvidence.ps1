@@ -5,6 +5,48 @@
 . (Join-Path $PSScriptRoot 'YukariLaneEvidence.ps1')
 . (Join-Path $PSScriptRoot 'YukariReplayEvidence.ps1')
 
+function Get-ComputeMode($Case, $Text, $Prefix, $Api, [bool]$Disabled)
+{
+    # Derive the expected path from the capability probe and the requested
+    # override, not from the command or shader being checked.
+    $Case.PointCompute = $Api -ceq 'D3D10'
+    $Case.ShaderModel = '4_0'
+    if ($Api -ceq 'D3D11')
+    {
+        $Probe = $Prefix + 'DirectCompute 4\.x supported=([01]) disabled=' +
+            [int]$Disabled + '\r?$'
+        $Probes = [regex]::Matches($Text, $Probe)
+        $Support = @($Probes | ForEach-Object { $_.Groups[1].Value } |
+            Sort-Object -Unique)
+        if ($Probes.Count -ne $Case.Native.Count -or $Support.Count -ne 1)
+        {
+            throw 'Missing or inconsistent DirectCompute capability probe.'
+        }
+        $Case.PointCompute = $Disabled -or $Support[0] -ceq '0'
+    }
+    if ($Case.PointCompute)
+    {
+        $Case.ComputeProfile = 'vs_4_0'
+        $Case.WorkerProfile = 'gs_4_0'
+        $Reject = 'Dispatch groups=|\w+ raw readback|DXBC cs_'
+        $Mode = 'independent-vertices'
+    }
+    else
+    {
+        $Case.ComputeProfile = 'cs_' + $Case.ShaderModel
+        $Case.WorkerProfile = $Case.ComputeProfile
+        $Reject = 'DrawInstanced groups=|\w+ (point readback|scatter GS)'
+        $Mode = 'direct-compute'
+    }
+    $Reject += '|Compute profile=(?!' + $Case.ComputeProfile + ' )' +
+        '|(?:Graphics profile=|DXBC )(?![vcgp]s_' + $Case.ShaderModel + ' )'
+    if ($Text -cmatch ($Prefix + "(?:$Reject)"))
+    {
+        throw 'Unexpected compute path or shader model.'
+    }
+    return $Mode
+}
+
 function Read-IndirectGrid($Node)
 {
     $Size = 0
@@ -42,7 +84,7 @@ function Confirm-IndirectGrid($Case, $Text, $Prefix, $Api, $Storage)
     }[$Case.Name.Split('.')[-1]]
     $Calls = [int]$Generated
     if (!$Empty) { $Calls += $Grid.Commands.Count }
-    $Native = if ($Api -ceq 'D3D10') { 'DrawInstanced' } else { 'Dispatch' }
+    $Native = if ($Case.PointCompute) { 'DrawInstanced' } else { 'Dispatch' }
     $Read = $Prefix + "$Api $Storage readback bytes="
     $Done = $Prefix + "${Api}_QUERY_EVENT complete"
     $Work = $Prefix + 'Compute work groups='
@@ -65,7 +107,7 @@ function Confirm-IndirectGrid($Case, $Text, $Prefix, $Api, $Storage)
     {
         $Pattern = $Work + '1,1,1 passes=1 batch=0\r?$[\s\S]*?' + $Execute +
             '[\s\S]*?' + $Done + '[\s\S]*?' + $Read + $Grid.Bytes + '\r?$'
-        if ($Before -cnotmatch $Pattern -or ($Api -ceq 'D3D10' -and
+        if ($Before -cnotmatch $Pattern -or ($Case.PointCompute -and
             $Before -cnotmatch ($Prefix + 'SM4 geometry stream parameter ')))
         {
             throw 'Missing GPU generation before indirect parameter read.'
@@ -265,7 +307,7 @@ function Confirm-ExchangeWrites($Case, $Text, $Prefix, $Api, $Storage)
     {
         $Count = [Math]::Min(128, 320 - $First)
         $Path += $Prefix + "Ordered batch origin=$First,0,0 groups=$Count\r?\n"
-        if ($Api -ceq 'D3D10')
+        if ($Case.PointCompute)
         {
             for ($Skip = 0; $Skip -lt $Count; $Skip += 96)
             {
@@ -275,8 +317,8 @@ function Confirm-ExchangeWrites($Case, $Text, $Prefix, $Api, $Storage)
                     else { $Points }
                 $Path += $Prefix + 'DrawInstanced groups=1,1,1 expected=1 ' +
                     "VSInvocations=1 PSInvocations=$Pixels draws=1\r?\n" +
-                    $Prefix + 'D3D10_QUERY_EVENT complete\r?\n' + $Prefix +
-                    "D3D10 scatter GSInvocations=1 points=$Points " +
+                    $Prefix + "${Api}_QUERY_EVENT complete\r?\n" + $Prefix +
+                    "$Api scatter GSInvocations=1 points=$Points " +
                     "skip=$Skip more=$More\r?\n"
             }
         }
@@ -301,7 +343,7 @@ function Confirm-ExchangeWrites($Case, $Text, $Prefix, $Api, $Storage)
 # single submit. Each writes one texel of the same 2x2 RGBA8_UINT image.
 function Confirm-PushOverwrite($Case, $Text, $Prefix, $Api, $Storage)
 {
-    $Native = if ($Api -ceq 'D3D10') { 'DrawInstanced' } else { 'Dispatch' }
+    $Native = if ($Case.PointCompute) { 'DrawInstanced' } else { 'Dispatch' }
     $Grid = $Prefix + 'Compute work groups=1,1,1 passes=1 batch=0\r?\n' +
         $Prefix + "$Native groups=1,1,1 [^\r\n]+\r?\n" +
         $Prefix + "${Api}_QUERY_EVENT complete\r?$"
@@ -476,13 +518,13 @@ function Confirm-ComputeWork($Case, $Text, $Prefix, $Api, $Storage)
         if ($Orders.Count -ne 1 -or
             ($Orders[0].Groups[1..5].Value -join ' ') -cne $Expected -or
             $Text -cnotmatch ($Prefix + 'Compute profile=.* phases=1\r?$') -or
-            ($Api -ceq 'D3D10' -and $Text -cnotmatch
+            ($Case.PointCompute -and $Text -cnotmatch
                 ($Prefix + 'Graphics profile=gs_4_0 verified ')))
         {
             throw 'Missing ordered atomics or barrier phases.'
         }
     }
-    if (!$Case.StorageShaders -or ($Api -ceq 'D3D10' -and !$Case.PixelShaders))
+    if (!$Case.StorageShaders -or ($Case.PointCompute -and !$Case.PixelShaders))
     {
         throw 'Missing reflected storage pipeline.'
     }
@@ -525,7 +567,7 @@ function Confirm-ComputeWork($Case, $Text, $Prefix, $Api, $Storage)
     if ($Uniform)
     {
         $Path = $Prefix + 'Compute work groups=7,3,4 passes=1 batch=0\r?\n'
-        if ($Api -ceq 'D3D10')
+        if ($Case.PointCompute)
         {
             $Pixels = if ($Backend -ceq 'warp') { 336 } else { 84 }
             $Path += $Prefix + 'DrawInstanced groups=7,3,4 expected=84 ' +
@@ -559,7 +601,7 @@ function Confirm-ComputeWork($Case, $Text, $Prefix, $Api, $Storage)
         Confirm-DescriptorLimit $Case $Text $Prefix $Api $Storage
         return
     }
-    $Native = if ($Api -ceq 'D3D10') { 'DrawInstanced' } else { 'Dispatch' }
+    $Native = if ($Case.PointCompute) { 'DrawInstanced' } else { 'Dispatch' }
     $Executed = $Prefix + "$Native groups=[1-9]\d*,[1-9]\d*,[1-9]\d* " +
         '[^\r\n]+\r?\n' + $Prefix + "${Api}_QUERY_EVENT complete\r?$"
     $Completed = [regex]::Matches($Text, $Executed).Count
@@ -620,7 +662,7 @@ function Confirm-ComputeWork($Case, $Text, $Prefix, $Api, $Storage)
     }
     if (!$Case.StorageReads -or $Case.Completions -lt $Case.StorageReads -or
         $Case.Dispatches + $Case.VertexDispatches -lt $Case.StorageReads -or
-        ($Api -ceq 'D3D10' -and $Text -cnotmatch 'PSInvocations=[1-9]\d*') -or
+        ($Case.PointCompute -and $Text -cnotmatch 'PSInvocations=[1-9]\d*') -or
         (($Glsl -or $Name -clike '*.opatomic_return_values.*' -or
             $Name -clike '*.basic.write_ssbo_array' -or
             ($AtomicImage -and $Name.EndsWith('_intermediate_values'))) -and
@@ -668,7 +710,8 @@ function Confirm-ComputeWork($Case, $Text, $Prefix, $Api, $Storage)
             }
             if ($Typed -and $Name -clike '*.load_store.*' -and
                 !$Name.EndsWith('_uniform') -and $Text -cnotmatch
-                    ($Prefix + 'DXBC (gs|vs|cs)_4_0 words=t0\r?$'))
+                    ($Prefix + "DXBC (gs|vs|cs)_$($Case.ShaderModel) " +
+                        'words=t0\r?$'))
             {
                 throw 'Missing typed texel word source.'
             }
@@ -689,7 +732,8 @@ function Confirm-ComputeWork($Case, $Text, $Prefix, $Api, $Storage)
                     ($Name.EndsWith('_uniform') -and
                         ($Text -cnotmatch ($Prefix +
                             "Compute uniform texel t24 $Range\r?$") -or
-                        $Text -cnotmatch ($Prefix + 'DXBC (cs|vs|gs)_4_0 ' +
+                        $Text -cnotmatch ($Prefix +
+                            "DXBC (cs|vs|gs)_$($Case.ShaderModel) " +
                             'texture=t24 dimension=1\r?$')) -or
                     !$Name.EndsWith('_uniform') -and
                         $Text -cnotmatch ($Path + "$Range write=0\r?$"))))

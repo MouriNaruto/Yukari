@@ -3,6 +3,7 @@
   <PropertyGroup>
     <TestDriver Condition="'$(TestDriver)' == ''">Both</TestDriver>
     <TestBackend Condition="'$(TestBackend)' == ''">hardware</TestBackend>
+    <TestDisableDirectCompute Condition="'$(TestDisableDirectCompute)' == ''">false</TestDisableDirectCompute>
     <TestTimeoutSeconds Condition="'$(TestTimeoutSeconds)' == ''">120</TestTimeoutSeconds>
     <TestDownload Condition="'$(TestDownload)' == ''">false</TestDownload>
     <TestBuildDrivers Condition="'$(TestBuildDrivers)' == ''">true</TestBuildDrivers>
