@@ -1,0 +1,3 @@
+[submodule "YukariTests/VK-GL-CTS"]
+	path = YukariTests/VK-GL-CTS
+	url = https://github.com/KhronosGroup/VK-GL-CTS
