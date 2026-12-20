@@ -3,6 +3,8 @@
 Yukari is a layered implementation of Vulkan graphics and compute functionality
 built on top of Microsoft's Direct3D 10/11 API.
 
+![FurMark running in Vulkan mode on Yukari for Direct3D 10](Screenshot.png)
+
 ## Why named Yukari?
 
 Read https://touhou.fandom.com/wiki/Yukari_Yakumo for more information.
@@ -43,6 +45,35 @@ at the GPT-generated code, or it'll spike your blood pressure."
 
 - Supported OS: Windows 10 Version 2004 (Build 19041) or later.
 - Supported Platforms: x86, x86-64(AMD64) and ARM64.
+
+## Usage
+
+Open a non-elevated Command Prompt in the folder containing the Yukari binaries
+for your application's architecture. Keep each `.json` file next to its matching
+`.dll` file.
+
+To use Vulkan on Direct3D 11, run:
+
+```cmd
+set "VK_DRIVER_FILES=%CD%\Yukari11.json"
+```
+
+To use Direct3D 10 instead, run:
+
+```cmd
+set "VK_DRIVER_FILES=%CD%\Yukari10.json"
+```
+
+Launch your Vulkan application from the same Command Prompt. For example, if
+`vkcube.exe` is on your `PATH`, run `vkcube.exe`.
+
+This setting only affects the current Command Prompt and programs you launch
+from it. To restore the default driver selection for subsequent launches, close
+the Command Prompt or run:
+
+```cmd
+set "VK_DRIVER_FILES="
+```
 
 ## Documents
 
