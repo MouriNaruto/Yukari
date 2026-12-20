@@ -3,7 +3,9 @@
   <PropertyGroup>
     <_TestShell>$(SystemRoot)\System32</_TestShell>
     <_TestShell Condition="Exists('$(SystemRoot)\Sysnative\WindowsPowerShell\v1.0\powershell.exe')">$(SystemRoot)\Sysnative</_TestShell>
-    <_TestCommand>&quot;$(_TestShell)\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File</_TestCommand>
+    <!-- MSBuild inherits pwsh's module search path. Let Windows PowerShell
+         initialize its own built-in modules in each Exec child process. -->
+    <_TestCommand>set &quot;PSModulePath=&quot; &amp;&amp; &quot;$(_TestShell)\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File</_TestCommand>
     <_TestBuild>Configuration=Release;Platform=x64;PreferredToolArchitecture=x64</_TestBuild>
   </PropertyGroup>
   <Target Name="PrepareTests">
