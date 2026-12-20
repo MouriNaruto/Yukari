@@ -22,24 +22,17 @@
            Text="TestBuildDrivers must be true or false." />
     <Error Condition="('$(Configuration)' != '' and '$(Configuration)' != 'Release') or ('$(Platform)' != '' and '$(Platform)' != 'x64')"
            Text="The Vulkan CTS runner tests Release|x64 only." />
-    <Error Condition="'$(TestDriver)' != 'Both' and '$(TestDriver)' != 'Yukari10' and '$(TestDriver)' != 'Yukari11'"
-           Text="TestDriver must be Both, Yukari10 or Yukari11." />
     <Error Condition="'$(TestBackend)' != 'hardware' and '$(TestBackend)' != 'warp'"
            Text="TestBackend must be hardware or warp." />
-    <Error Condition="'$(TestFeatureLevel)' != '10_0' and '$(TestFeatureLevel)' != '11_0'"
-           Text="TestFeatureLevel must be 10_0 or 11_0." />
-    <Error Condition="'$(TestFeatureLevel)' == '11_0' and ('$(TestDriver)' != 'Yukari11' or '$(TestDisableDirectCompute)' == 'true')"
-           Text="FL11_0 requires Yukari11 with DirectCompute." />
-    <Error Condition="'$(TestDisableDirectCompute)' != 'true' and '$(TestDisableDirectCompute)' != 'false'"
-           Text="TestDisableDirectCompute must be true or false." />
     <Error Condition="'$(TestBackend)' == 'warp' and '$(TestAdapterIndex)' != ''"
            Text="TestAdapterIndex applies only to hardware." />
-    <Error Condition="'$(TestSuite)' != 'Smoke' and '$(TestSuite)' != 'Regression'"
-           Text="TestSuite must be Smoke or Regression." />
-    <Error Condition="'$(TestSuite)' == 'Regression' and ('$(TestCase)' != '' or '$(TestPrefix)' != '')"
-           Text="Do not combine Regression with TestCase or TestPrefix." />
-    <Error Condition="'$(TestCase)' != '' and '$(TestPrefix)' != ''"
-           Text="Specify either TestCase or TestPrefix, not both." />
+    <Error Condition="'$(TestSuite)' != '' or '$(TestCase)' != '' or
+                      '$(TestPrefix)' != '' or '$(TestDriver)' != '' or
+                      '$(TestFeatureLevel)' != '' or
+                      '$(TestDisableDirectCompute)' != ''"
+           Text="Test requires the full Vulkan CTS plan for every mode." />
+    <Error Condition="'$(TestMode)' != '' and '$(GITHUB_ACTIONS)' != 'true'"
+           Text="Only the GitHub Actions matrix can distribute test modes." />
   </Target>
   <!-- Do not depend on the six-configuration Build or Restore targets.
        Evaluate the solution again after NuGet has written its imports. -->
@@ -52,21 +45,11 @@
   </Target>
   <Target Name="Test"
           DependsOnTargets="_ValidateYukariTest;PrepareTests;_BuildTestDrivers">
-    <!-- Keep case selection out of the shell command line. -->
-    <PropertyGroup>
-      <_TestSmoke>@(VulkanCtsCase, '|')</_TestSmoke>
-    </PropertyGroup>
     <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
           Command="$(_TestCommand) Test.ps1"
-          EnvironmentVariables="YUKARI_TEST_DRIVER=$(TestDriver);
-            YUKARI_TEST_SUITE=$(TestSuite);
+          EnvironmentVariables="YUKARI_TEST_MODE=$(TestMode);
             YUKARI_TEST_BACKEND=$(TestBackend);
-            YUKARI_TEST_FEATURE_LEVEL=$(TestFeatureLevel);
-            YUKARI_TEST_DISABLE_DIRECTCOMPUTE=$(TestDisableDirectCompute);
             YUKARI_TEST_ADAPTER=$(TestAdapterIndex);
-            YUKARI_TEST_TIMEOUT=$(TestTimeoutSeconds);
-            YUKARI_TEST_CASE=$(TestCase);
-            YUKARI_TEST_PREFIX=$(TestPrefix);
-            YUKARI_TEST_SMOKE=$(_TestSmoke)" />
+            YUKARI_TEST_TIMEOUT=$(TestTimeoutSeconds)" />
   </Target>
 </Project>

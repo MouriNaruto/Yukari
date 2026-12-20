@@ -1,11 +1,5 @@
 ﻿[CmdletBinding()]
-param(
-    [ValidatePattern('^dEQP-VK(?:\.[A-Za-z0-9_-]+)*$')]
-    [string]$Prefix = 'dEQP-VK',
-    [switch]$List,
-    [switch]$Regression,
-    [switch]$Review
-)
+param([switch]$List)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -17,18 +11,10 @@ if ($Build.Tag -cne 'vulkan-cts-1.4.7.2')
     throw 'Review core prerequisites before changing the CTS revision.'
 }
 $Script = Join-Path $PSScriptRoot 'Catalog.py'
-$Options = @('-B', $Script, $YukariPaths.Cts, '--prefix', $Prefix)
+$Options = @('-B', $Script, $YukariPaths.Cts)
 if ($List)
 {
     $Options += '--list'
-}
-if ($Regression)
-{
-    $Options += '--regression'
-}
-if ($Review)
-{
-    $Options += '--review'
 }
 $Lines = @(& $YukariPaths.PythonExe @Options)
 if ($LASTEXITCODE -ne 0 -or !$Lines.Count)

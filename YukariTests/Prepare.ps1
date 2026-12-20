@@ -23,6 +23,10 @@ if (!(Test-Path -LiteralPath $YukariPaths.Python) -and
     Write-Host 'Preparing the isolated Python interpreter.'
     & (Join-Path $Tools 'PreparePython.ps1') -Download:$Download
 }
+if (Test-Path -LiteralPath $YukariPaths.Python)
+{
+    Test-ToolManifest $YukariPaths.Python -Exact | Out-Null
+}
 Write-Host 'Preparing the Vulkan loader.'
 & (Join-Path $Tools 'PrepareLoader.ps1') -Download:$Download
 Write-Host "Preparing Khronos $($YukariPaths.CtsTag)."

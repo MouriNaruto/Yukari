@@ -1,193 +1,136 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
 $Tools = Join-Path $PSScriptRoot 'Tools'
 . (Join-Path $Tools 'IcdEnvironment.ps1')
 
-# MSBuild owns only these fresh Direct runs. Never scan or clean siblings.
-function Remove-TestRun
+# Local Test runs all modes. Actions distributes whole modes, never cases.
+$Modes = @(& (Join-Path $Tools 'GetTestModes.ps1'))
+$Workers = 1
+if ($env:YUKARI_TEST_MODE)
 {
-    param([string]$Root)
-
-    if (!(Test-Path -LiteralPath $Root)) { return }
-    $Parent = [IO.DirectoryInfo]::new($Root)
-    while ($Parent.FullName -ne $YukariPaths.Repository)
+    if ($env:GITHUB_ACTIONS -cne 'true' -or
+        $env:YUKARI_TEST_BACKEND -ne 'warp')
     {
-        if ($Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)
-        {
-            throw "Unexpected link: $($Parent.FullName)"
-        }
-        $Parent = $Parent.Parent
+        throw 'Only the Actions matrix can distribute modes.'
     }
-    $Directories = @()
-    $Files = @()
-    foreach ($Entry in Get-ChildItem -LiteralPath $Root -Force)
-    {
-        if ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint)
-        {
-            throw "Unexpected link: $($Entry.FullName)"
-        }
-        if (!$Entry.PSIsContainer -and $Entry.Name -ceq 'Results.json')
-        {
-            $Files += $Entry.FullName
-            continue
-        }
-        if (!$Entry.PSIsContainer -or $Entry.Name -cnotmatch '^Case\d{3}$')
-        {
-            throw "Unexpected CTS entry: $($Entry.FullName)"
-        }
-        $Directories += $Entry.FullName
-        foreach ($File in Get-ChildItem -LiteralPath $Entry.FullName -Force)
-        {
-            if ($File.PSIsContainer -or
-                ($File.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-                $File.Name -cnotin @('Case.qpa','Process.json',
-                    'Process.stdout.txt','Process.stderr.txt',
-                    'shadercache.bin'))
-            {
-                throw "Unexpected CTS entry: $($File.FullName)"
-            }
-            $Files += $File.FullName
-        }
-    }
-    if ($Files.Count) { Remove-Item -LiteralPath $Files -Force }
-    foreach ($Path in $Directories + $Root)
-    {
-        [IO.Directory]::Delete($Path, $false)
-    }
+    $Modes = @($Modes | Where-Object { $_.Name -ceq $env:YUKARI_TEST_MODE })
+    if ($Modes.Count -ne 1) { throw 'Unknown test mode.' }
+    $Workers = [Math]::Min(4, [Environment]::ProcessorCount)
 }
 
-function Invoke-CtsBatch
+# Pin the scripts, plan, installations and binaries for the whole run.
+$Files = @($PSCommandPath, (Join-Path $PSScriptRoot 'Vulkan10.plan'),
+    (Join-Path $YukariPaths.Cts 'Manifest.json'),
+    (Join-Path $YukariPaths.Cts 'BuildResults.json'),
+    (Join-Path $YukariPaths.Cts 'deqp-vk.exe'),
+    (Join-Path $YukariPaths.Python 'Manifest.json'),
+    (Join-Path $YukariPaths.Loader 'Manifest.json'), (Get-TestLoader))
+$Files += (Get-ChildItem -LiteralPath $Tools -File).FullName
+foreach ($Driver in ($Modes.Driver | Sort-Object -Unique))
 {
-    param([string]$Driver, [string[]]$Names)
+    $Pair = Get-YukariDriverFiles $Driver
+    $Files += @($Pair.Library, $Pair.Manifest, $Pair.Original)
+}
+$Inputs = Get-FileHash -LiteralPath $Files
+$Plans = & (Join-Path $Tools 'GetTestPlans.ps1')
 
-    $Run = "MSBuild-$Driver-" + [Guid]::NewGuid().ToString('N')
-    $Root = Join-Path $YukariPaths.Runs $Run
-    if (Test-Path -LiteralPath $Root) { throw "Run already exists: $Root" }
+function Invoke-TestMode($Mode)
+{
+    [string[]]$Names = $Plans[$Mode.FeatureLevel]
+    $Remaining = [Collections.Generic.HashSet[string]]::new(
+        $Names, [StringComparer]::Ordinal)
+    if (!$Names.Count -or $Remaining.Count -ne $Names.Count)
+    {
+        throw 'Empty or duplicate test plan.'
+    }
+    $Context = [PSCustomObject]@{
+        Mode = $Mode
+        Pending = [Collections.Concurrent.ConcurrentQueue[string]]::new($Names)
+        Results = [Collections.Concurrent.ConcurrentQueue[object]]::new()
+    }
+    $Task = {
+        param($Tools, $Context)
+        . (Join-Path $Tools 'TestYukariCts.ps1')
+    }
+    $Jobs = @()
+    $Failed = 0
+    $Label = $Mode.Name
+    Write-Host ("{0} Direct {1}: {2} cases on {3}, {4} workers" -f
+        $YukariPaths.CtsTag, $Label, $Names.Count, $env:YUKARI_TEST_BACKEND,
+        $Workers)
     try
     {
-        # Keep the existing loader, QPA, native work and input checks.
-        # A failed official case is reported below; setup errors are fatal.
-        try
+        for ($I = 0; $I -lt $Workers; ++$I)
         {
-            & (Join-Path $Tools 'TestYukariCts.ps1') @Options `
-                -Driver $Driver -Cases $Names -RunName $Run 6>$null
+            $Shell = [PowerShell]::Create()
+            $Job = @{ Shell = $Shell; Handle = $null }
+            $Jobs += $Job
+            $null = $Shell.AddScript($Task.ToString())
+            $null = $Shell.AddArgument($Tools).AddArgument($Context)
+            $Job.Handle = $Shell.BeginInvoke()
         }
-        catch
+        do
         {
-            if ($_.Exception.Message -notlike 'CTS cases not passed:*')
+            # Check for completion before draining the queue, so even the
+            # final result from the last worker must be accounted for.
+            $Running = $false
+            foreach ($Job in $Jobs)
             {
-                throw
+                if (!$Job.Handle.IsCompleted) { $Running = $true }
             }
-        }
-        $Report = [IO.File]::ReadAllText((Join-Path $Root 'Results.json')) |
-            ConvertFrom-Json
-        if ($Report.EntryMode -cne 'Direct' -or $Report.Driver -cne $Driver -or
-            $Report.Backend -ne $Options.Backend -or
-            $Report.FeatureLevel -cne $Options.FeatureLevel -or
-            $Report.DisableDirectCompute -ne $Options.DisableDirectCompute -or
-            $Report.Tag -cne $YukariPaths.CtsTag -or
-            $Report.Revision -cne $YukariPaths.CtsRevision -or
-            ($Report.Cases.Name -join '|') -cne ($Names -join '|'))
+            $Case = $null
+            while ($Context.Results.TryDequeue([ref]$Case))
+            {
+                if (!$Remaining.Remove($Case.Name))
+                {
+                    throw "Unexpected or repeated CTS case: $($Case.Name)"
+                }
+                if ($Case.Status -cne 'Pass')
+                {
+                    ++$Failed
+                    Write-Host ("{0} {1}: {2} (exit {3}) {4}" -f $Label,
+                        $Case.Name, $Case.Status, $Case.ExitCode, $Case.Detail)
+                }
+                $Done = $Names.Count - $Remaining.Count
+                if (!$Remaining.Count -or $Done % 256 -eq 0)
+                {
+                    Write-Host ("{0}: {1} passed, {2} non-pass, {3}/{4} run" -f
+                        $Label, ($Done - $Failed), $Failed, $Done, $Names.Count)
+                }
+            }
+            if ($Running) { Start-Sleep -Milliseconds 250 }
+        } while ($Running)
+        foreach ($Job in $Jobs)
         {
-            throw "Unexpected CTS run: $Driver"
+            $null = $Job.Shell.EndInvoke($Job.Handle)
         }
-        $Failed = 0
-        foreach ($Case in $Report.Cases)
-        {
-            if ($Case.Status -ceq 'Pass') { continue }
-            ++$Failed
-            $Reason = @($Case.AbortReason, $Case.Fatal) + $Case.Errors
-            if ($Case.Qpa) { $Reason += $Case.Qpa.Message }
-            $Detail = ($Reason | Where-Object { $_ }) -join '; '
-            Write-Host ("{0} {1}: {2} (exit {3}) {4}" -f $Driver,
-                $Case.Name, $Case.Status, $Case.ExitCode, $Detail)
-        }
-        if (!$Failed -and $Report.Status -cne 'Passed')
-        {
-            throw "Incomplete CTS run: $Driver"
-        }
-        return $Failed
     }
     finally
     {
-        Remove-TestRun $Root
+        foreach ($Job in $Jobs) { $Job.Shell.Dispose() }
     }
+    if ($Remaining.Count -or !$Context.Pending.IsEmpty)
+    {
+        throw "Incomplete CTS mode: $Label ($($Remaining.Count) missing)"
+    }
+    return $Failed
 }
 
-$Options = @{
-    Backend = $env:YUKARI_TEST_BACKEND
-    FeatureLevel = $env:YUKARI_TEST_FEATURE_LEVEL
-    DisableDirectCompute = $env:YUKARI_TEST_DISABLE_DIRECTCOMPUTE -eq 'true'
-    TimeoutSeconds = [int]$env:YUKARI_TEST_TIMEOUT
-}
-if ($env:YUKARI_TEST_ADAPTER)
-{
-    $Options.AdapterIndex = [uint32]$env:YUKARI_TEST_ADAPTER
-}
-$Drivers = if ($env:YUKARI_TEST_DRIVER -eq 'Both')
-{
-    'Yukari10','Yukari11'
-}
-else
-{
-    'Yukari' + $env:YUKARI_TEST_DRIVER.Substring(6)
-}
-$Cases = if ($env:YUKARI_TEST_SUITE -eq 'Regression')
-{
-    $Selected = @(& (Join-Path $Tools 'GetYukariCore10.ps1') -List -Regression)
-    foreach ($Name in $env:YUKARI_TEST_SMOKE.Split('|'))
-    {
-        if ($Name -cnotin $Selected) { throw "Missing smoke case: $Name" }
-    }
-    $Selected
-}
-elseif ($env:YUKARI_TEST_PREFIX)
-{
-    if (!(Test-Path -LiteralPath $YukariPaths.PythonExe))
-    {
-        throw 'TestPrefix requires YukariTests\Tools\PreparePython.ps1.'
-    }
-    & (Join-Path $Tools 'GetYukariCore10.ps1') -List `
-        -Prefix $env:YUKARI_TEST_PREFIX
-}
-elseif ($env:YUKARI_TEST_CASE)
-{
-    $env:YUKARI_TEST_CASE
-}
-elseif ($env:YUKARI_TEST_SMOKE)
-{
-    $env:YUKARI_TEST_SMOKE.Split('|')
-}
-$Cases = @($Cases)
-if (!$Cases.Count -or !$Cases[0]) { throw 'Empty Vulkan CTS selection.' }
-$null = Read-CtsInstallation
-$null = Resolve-CtsCaseLists -Cases $Cases
-$Inputs = foreach ($Driver in $Drivers)
-{
-    $Pair = Get-YukariDriverFiles $Driver
-    Get-FileHash -LiteralPath $Pair.Library, $Pair.Manifest
-}
-Write-Host ("{0} Direct FL{1}: {2} cases per driver on {3}" -f
-    $YukariPaths.CtsTag, $Options.FeatureLevel, $Cases.Count, $Options.Backend)
-if ($Options.DisableDirectCompute) { Write-Host 'DirectCompute disabled.' }
 $Total = 0
-foreach ($Driver in $Drivers)
+foreach ($Mode in $Modes)
 {
-    $Failed = 0
-    # Limit temporary data and report serialization even for large prefixes.
-    for ($First = 0; $First -lt $Cases.Count; $First += 32)
+    $Total += Invoke-TestMode $Mode
+    foreach ($File in $Inputs)
     {
-        $End = [Math]::Min($First + 32, $Cases.Count)
-        $Failed += Invoke-CtsBatch $Driver $Cases[$First..($End - 1)]
-        Write-Host ("{0} Vulkan CTS: {1} passed, {2} non-pass, {3}/{4} run" -f
-            $Driver, ($End - $Failed), $Failed, $End, $Cases.Count)
+        if ((Get-FileHash -LiteralPath $File.Path).Hash -cne $File.Hash)
+        {
+            throw "Test input changed during execution: $($File.Path)"
+        }
     }
-    $Total += $Failed
-}
-foreach ($File in $Inputs)
-{
-    if ((Get-FileHash -LiteralPath $File.Path).Hash -cne $File.Hash)
-    {
-        throw "Build output changed during CTS: $($File.Path)"
-    }
+    $null = Read-CtsInstallation
+    $null = Get-TestLoader
+    $null = Test-ToolManifest $YukariPaths.Python -Exact
 }
 if ($Total) { throw "Vulkan CTS: $Total cases did not pass." }

@@ -54,10 +54,12 @@ jobs:
           name: Yukari_Mainline_BuildBinaryLog
           path: Output/BuildAllTargets.binlog
 
-  test:
-    name: Test
-    runs-on: windows-latest
+  buildTests:
+    name: BuildTests
     needs: build
+    runs-on: windows-latest
+    outputs:
+      modes: ${{ steps.matrix.outputs.modes }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -66,11 +68,7 @@ jobs:
       - uses: microsoft/setup-msbuild@v3
         with:
           msbuild-architecture: x64
-      - uses: actions/download-artifact@v8.0.1
-        with:
-          name: Yukari_Mainline_Binaries
-          path: Output/Binaries
-      - name: Prepare Vulkan CTS
+      - name: Build Vulkan CTS and the loader
         id: prepare
         shell: powershell
         run: |
@@ -89,22 +87,66 @@ jobs:
             Output/Tests/Toolchain/Python-*/*.txt
             Output/Tests/Loader-*/BuildLoader.*.txt
             Output/Tests/Cts-*/Logs/*.txt
-      - name: Run the Vulkan CTS regression suite on WARP
+      - name: Verify the full test plans and publish the mode matrix
+        id: matrix
         shell: powershell
-        timeout-minutes: 90
+        run: |
+          $Modes = @(& .\YukariTests\Tools\GetTestModes.ps1)
+          $Plans = & .\YukariTests\Tools\GetTestPlans.ps1
+          foreach ($Mode in $Modes)
+          {
+              $Count = $Plans[$Mode.FeatureLevel].Count
+              Write-Host "$($Mode.Name): $Count Vulkan CTS cases"
+          }
+          $Json = ConvertTo-Json -InputObject $Modes.Name -Compress
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding ASCII `
+              -Value "modes=$Json"
+      - name: Upload the installed Vulkan CTS and runtime dependencies
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Yukari_Mainline_VulkanCTS
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: true
+          path: |
+            Output/Tests/Python-*-x64/**
+            Output/Tests/Vulkan-Loader-*-x64/**
+            Output/Tests/VK-GL-CTS-*-x64/**
+
+  test:
+    name: ${{ matrix.mode }}
+    needs: buildTests
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(needs.buildTests.outputs.modes) }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: Yukari_Mainline_Binaries
+          path: Output/Binaries
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: Yukari_Mainline_VulkanCTS
+          path: Output/Tests
+      - name: Run the full Vulkan CTS plan on WARP
+        shell: powershell
+        env:
+          TEST_MODE: ${{ matrix.mode }}
         run: |
           $MSBuild = (Get-Command MSBuild.exe).Source
+          $Modes = @(& .\YukariTests\Tools\GetTestModes.ps1)
+          if ($env:TEST_MODE -cnotin $Modes.Name) { throw 'Invalid mode.' }
           $Arguments = @('BuildAllTargets.proj', '-t:Test', '-nr:false',
-              '-p:TestSuite=Regression', '-p:TestBackend=warp',
-              '-p:TestBuildDrivers=false')
-          $Modes = [ordered]@{
-              Yukari10 = @('-p:TestDriver=Yukari10')
-              Yukari11 = @('-p:TestDriver=Yukari11')
-              Yukari11Points = @('-p:TestDriver=Yukari11',
-                  '-p:TestDisableDirectCompute=true')
-              Yukari11SM5 = @('-p:TestDriver=Yukari11',
-                  '-p:TestFeatureLevel=11_0')
-          }
+              '-p:TestBackend=warp', '-p:TestBuildDrivers=false',
+              "-p:TestMode=$env:TEST_MODE")
           # The Vulkan loader ignores VK_DRIVER_FILES at high integrity.
           # Use a standard account on the disposable hosted runner.
           $Name = 'YukariTests'
@@ -120,26 +162,16 @@ jobs:
               if ($LASTEXITCODE) { throw 'Cannot grant workspace access.' }
               icacls $Runs.FullName /grant "${Name}:(OI)(CI)M"
               if ($LASTEXITCODE) { throw 'Cannot grant test output access.' }
-              $Failed = @()
-              foreach ($Mode in $Modes.Keys)
-              {
-                  Write-Host "::group::Vulkan CTS: $Mode"
-                  $Log = "Output\Tests\$Mode"
-                  $Process = Start-Process -FilePath $MSBuild `
-                      -ArgumentList ($Arguments + $Modes[$Mode]) `
-                      -WorkingDirectory $PWD.Path -Credential $Credential `
-                      -LoadUserProfile -Wait -PassThru `
-                      -RedirectStandardOutput "$Log.stdout.txt" `
-                      -RedirectStandardError "$Log.stderr.txt"
-                  Get-Content -LiteralPath "$Log.stdout.txt"
-                  Get-Content -LiteralPath "$Log.stderr.txt"
-                  Write-Host '::endgroup::'
-                  if ($Process.ExitCode -ne 0) { $Failed += $Mode }
-              }
-              if ($Failed.Count)
-              {
-                  throw "Vulkan CTS failed: $($Failed -join ', ')"
-              }
+              $Log = 'Output\Tests\Test'
+              $Process = Start-Process -FilePath $MSBuild `
+                  -ArgumentList $Arguments `
+                  -WorkingDirectory $PWD.Path -Credential $Credential `
+                  -LoadUserProfile -Wait -PassThru `
+                  -RedirectStandardOutput "$Log.stdout.txt" `
+                  -RedirectStandardError "$Log.stderr.txt"
+              Get-Content -LiteralPath "$Log.stdout.txt"
+              Get-Content -LiteralPath "$Log.stderr.txt"
+              if ($Process.ExitCode -ne 0) { throw 'Vulkan CTS failed.' }
           }
           finally
           {

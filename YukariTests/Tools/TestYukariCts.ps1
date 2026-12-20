@@ -1,16 +1,11 @@
 ﻿[CmdletBinding()]
-param(
-    [Parameter(Mandatory=$true)]
-    [ValidateSet('Yukari10','Yukari11')][string]$Driver,
-    [ValidateSet('hardware','warp')][string]$Backend = 'hardware',
-    [uint32]$AdapterIndex = 0,
-    [ValidateSet('10_0','11_0')][string]$FeatureLevel = '10_0',
-    [switch]$DisableDirectCompute,
-    [string[]]$Cases = @('dEQP-VK.info.physical_devices'),
-    [ValidateRange(15,600)][int]$TimeoutSeconds = 120,
-    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$RunName
-)
+param()
 
+# Private worker. Only Test.ps1 owns the complete plan and its accounting.
+if ($MyInvocation.InvocationName -cne '.')
+{
+    throw 'Run the MSBuild Test target.'
+}
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'IcdEnvironment.ps1')
@@ -56,7 +51,7 @@ function Read-Result
     $Names = [regex]::Matches($Text, '(?m)^#sessionInfo deviceName ([^\r\n]+)')
     if (!$Session.Success -or
         $Text -cnotmatch ("(?m)^#sessionInfo releaseName " +
-            $Build.Revision + '\r?$') -or
+            $YukariPaths.CtsRevision + '\r?$') -or
         $Names.Count -ne 1 -or $Names[0].Groups[1].Value -cne $ExpectedName)
     {
         throw 'Unexpected QPA session identity.'
@@ -853,87 +848,34 @@ function Confirm-Execution
     $Case.DeviceVerified = $true
 }
 
-if ($Backend -eq 'warp' -and $PSBoundParameters.ContainsKey('AdapterIndex'))
+function Remove-CtsDirectory([string]$Directory)
 {
-    throw 'AdapterIndex applies only to hardware.'
-}
-if (!$Cases.Count -or @($Cases | Sort-Object -Unique).Count -ne $Cases.Count)
-{
-    throw 'Specify distinct CTS cases.'
-}
-if ($FeatureLevel -ceq '11_0' -and
-    ($Driver -ne 'Yukari11' -or $DisableDirectCompute))
-{
-    throw 'FL11_0 requires Yukari11 with DirectCompute.'
-}
-$Backend = $Backend.ToLowerInvariant()
-$Driver = 'Yukari' + $Driver.Substring(6)
-$Index = ''
-if ($Backend -eq 'hardware')
-{
-    $Index = $AdapterIndex.ToString(
-        [Globalization.CultureInfo]::InvariantCulture)
-}
-if (!$RunName)
-{
-    $Stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff')
-    $RunName = "$Driver-$Stamp"
-}
-$Root = Join-Path $YukariPaths.Runs $RunName
-if (Test-Path -LiteralPath $Root)
-{
-    throw 'Choose a fresh CTS run name.'
-}
-$Repository = $YukariPaths.Repository
-$Cts = $YukariPaths.Cts
-$Build = Read-CtsInstallation
-$Executable = Join-Path $Cts 'deqp-vk.exe'
-$Package = $YukariPaths.Loader
-$Loader = Get-TestLoader
-$DriverFiles = Get-YukariDriverFiles $Driver
-$Library = $DriverFiles.Library
-$Manifest = $DriverFiles.Manifest
-$Inputs = @($Library, $Manifest, $DriverFiles.Original,
-    $Loader, $Executable, $PSCommandPath,
-    (Join-Path $PSScriptRoot 'YukariComputeEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariResourceEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariLimitsEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariFormatEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariColorEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariSharedEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariLaneEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariReplayEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'YukariBoundsEvidence.ps1'),
-    (Join-Path $PSScriptRoot 'IcdEnvironment.ps1'),
-    (Join-Path $PSScriptRoot 'ToolSupport.ps1'),
-    (Join-Path $Package 'Manifest.json'), (Join-Path $Cts 'Manifest.json'),
-    (Join-Path $Cts 'BuildResults.json'))
-$Inputs += @(Resolve-CtsCaseLists -Cases $Cases)
-Assert-ToolSpace -Paths $Root
-New-Item -ItemType Directory -Path $Root | Out-Null
-$ExpectedModules = @($Executable, $Loader, $Library)
-$ReportPath = Join-Path $Root 'Results.json'
-$Report = [ordered]@{
-    Scope = 'Isolated Vulkan CTS cases, not a conformance submission'
-    Status = 'Running'
-    Tag = $Build.Tag
-    Revision = $Build.Revision
-    Driver = $Driver
-    Backend = $Backend
-    AdapterIndex = $Index
-    FeatureLevel = $FeatureLevel
-    DisableDirectCompute = [bool]$DisableDirectCompute
-    EntryMode = 'Direct'
-    DeviceApi = $DriverFiles.ApiVersion
-    Inputs = @(foreach ($Path in $Inputs | Sort-Object -Unique)
+    $Parent = [IO.DirectoryInfo]::new($Directory)
+    while ($Parent.FullName -ne $YukariPaths.Repository)
     {
-        New-ToolFileRecord $Path $Repository 'Repository'
-    })
-    Cases = @()
+        if ($Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        {
+            throw "Unexpected link: $($Parent.FullName)"
+        }
+        $Parent = $Parent.Parent
+    }
+    $Files = @(Get-ChildItem -LiteralPath $Directory -Force)
+    foreach ($File in $Files)
+    {
+        if ($File.PSIsContainer -or
+            ($File.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $File.Name -cnotin @('Case.qpa','Process.json',
+                'Process.stdout.txt','Process.stderr.txt','shadercache.bin'))
+        {
+            throw "Unexpected CTS entry: $($File.FullName)"
+        }
+    }
+    if ($Files.Count) { Remove-Item -LiteralPath $Files.FullName -Force }
+    [IO.Directory]::Delete($Directory, $false)
 }
-foreach ($Name in $Cases)
+
+function Invoke-CtsCase
 {
-    $Directory = Join-Path $Root ('Case{0:D3}' -f $Report.Cases.Count)
     $Prefix = Join-Path $Directory 'Process'
     $Qpa = Join-Path $Directory 'Case.qpa'
     $Case = [ordered]@{
@@ -946,10 +888,6 @@ foreach ($Name in $Cases)
         InstanceVerified = $false
         DeviceVerified = $false
     }
-    $Environment = Get-IcdEnvironment -Manifest $Manifest -Backend $Backend `
-        -FeatureLevel $FeatureLevel -AdapterIndex $Index
-    if ($DisableDirectCompute) { $Environment.YUKARI_DISABLE_DIRECTCOMPUTE = '1' }
-    $Environment.VK_LOADER_DEBUG = 'all'
     $Environment.TEMP = $Directory
     $Environment.TMP = $Directory
     $Arguments = ('--deqp-case={0} --deqp-log-filename=Case.qpa ' +
@@ -960,7 +898,7 @@ foreach ($Name in $Cases)
         Invoke-ToolProcess -Executable $Executable -Arguments $Arguments `
             -WorkingDirectory $Directory -LogPrefix $Prefix `
             -Environment $Environment -TimeoutSeconds $TimeoutSeconds `
-            -MinimumFreeBytes 2GB | Out-Null
+            -MinimumFreeBytes 2GB 6>$null | Out-Null
     }
     catch
     {
@@ -989,6 +927,12 @@ foreach ($Name in $Cases)
     try
     {
         Confirm-Execution $Case $Log
+        # WARP provides optional CS4. A fallback cannot cover its CS job.
+        if ($Backend -eq 'warp' -and $Driver -eq 'Yukari11' -and
+            $Case.PointCompute -ne $DisableDirectCompute)
+        {
+            throw 'Wrong compute path for the requested WARP mode.'
+        }
     }
     catch
     {
@@ -1020,37 +964,49 @@ foreach ($Name in $Cases)
     {
         $Case.Status = 'Pass'
     }
-    $Case.Files = @(foreach ($Path in @("$Prefix.json", "$Prefix.stdout.txt",
-        "$Prefix.stderr.txt", $Qpa))
-    {
-        if (Test-Path -LiteralPath $Path)
-        {
-            New-ToolFileRecord $Path $Root 'Run'
-        }
+    $Reason = @($Case.AbortReason, $Case.Fatal) + $Case.Errors
+    if ($Case.Qpa) { $Reason += $Case.Qpa.Message }
+    $Context.Results.Enqueue([PSCustomObject]@{
+        Name = $Name
+        Status = $Case.Status
+        ExitCode = $Case.ExitCode
+        Detail = ($Reason | Where-Object { $_ }) -join '; '
     })
-    $Report.Cases += $Case
-    $Report | ConvertTo-Json -Depth 8 |
-        Set-Content -LiteralPath $ReportPath -Encoding UTF8
-    Write-Host "$Name : $($Case.Status) (exit $($Case.ExitCode))"
 }
-foreach ($File in $Report.Inputs)
+
+$Driver = $Context.Mode.Driver
+$FeatureLevel = $Context.Mode.FeatureLevel
+$DisableDirectCompute = $Context.Mode.DisableDirectCompute
+$Backend = $env:YUKARI_TEST_BACKEND.ToLowerInvariant()
+[ValidateRange(15,600)][int]$TimeoutSeconds = $env:YUKARI_TEST_TIMEOUT
+$Index = ''
+if ($Backend -eq 'hardware')
 {
-    $Path = Join-Path $Repository $File.Path
-    if ((Get-FileHash -LiteralPath $Path).Hash -ne $File.Sha256)
+    $Index = ([uint32]$env:YUKARI_TEST_ADAPTER).ToString(
+        [Globalization.CultureInfo]::InvariantCulture)
+}
+$Cts = $YukariPaths.Cts
+$Executable = Join-Path $Cts 'deqp-vk.exe'
+$Loader = Get-TestLoader
+$DriverFiles = Get-YukariDriverFiles $Driver
+$Library = $DriverFiles.Library
+$ExpectedModules = @($Executable, $Loader, $Library)
+$Environment = Get-IcdEnvironment -Manifest $DriverFiles.Manifest `
+    -Backend $Backend -FeatureLevel $FeatureLevel -AdapterIndex $Index
+if ($DisableDirectCompute) { $Environment.YUKARI_DISABLE_DIRECTCOMPUTE = '1' }
+$Environment.VK_LOADER_DEBUG = 'all'
+$Name = ''
+while ($Context.Pending.TryDequeue([ref]$Name))
+{
+    $Run = "MSBuild-$Driver-" + [Guid]::NewGuid().ToString('N')
+    $Directory = Join-Path $YukariPaths.Runs $Run
+    New-Item -ItemType Directory -Path $Directory | Out-Null
+    try
     {
-        $Report.Status = 'InputsChanged'
-        $Report | ConvertTo-Json -Depth 8 |
-            Set-Content -LiteralPath $ReportPath -Encoding UTF8
-        throw "Input changed during execution: $($File.Path)"
+        Invoke-CtsCase
+    }
+    finally
+    {
+        Remove-CtsDirectory $Directory
     }
 }
-$Other = @($Report.Cases | Where-Object { $_.Status -cne 'Pass' })
-$Report.Status = if ($Other.Count) { 'NotAllPassed' }
-    else { 'Passed' }
-$Report | ConvertTo-Json -Depth 8 |
-    Set-Content -LiteralPath $ReportPath -Encoding UTF8
-if ($Other.Count)
-{
-    throw "CTS cases not passed: $($Other.Count); review $ReportPath"
-}
-Write-Host "$($Report.Status): $ReportPath"
