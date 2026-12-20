@@ -7,6 +7,7 @@
  */
 
 #include "Graphics.h"
+#include <Mile.Project.Version.h>
 #include <cstring>
 
 namespace
@@ -209,6 +210,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
     {
         { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION },
         {
+            VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME,
+            VK_KHR_DRIVER_PROPERTIES_SPEC_VERSION
+        },
+        {
             VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME,
             VK_EXT_HOST_QUERY_RESET_SPEC_VERSION
         },
@@ -256,7 +261,13 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
     DXGI_ADAPTER_DESC1 const& Description = physicalDevice->Description;
     *pProperties = {};
     pProperties->apiVersion = Yukari::ApiVersion;
-    pProperties->driverVersion = VK_MAKE_API_VERSION(0, 0, 0, 1);
+    // The core field has three components. The driver properties query
+    // also exposes the revision and optional release tag.
+    static_assert(MILE_PROJECT_VERSION_BUILD <= 0xfff);
+    pProperties->driverVersion = VK_MAKE_API_VERSION(0,
+        MILE_PROJECT_VERSION_MAJOR,
+        MILE_PROJECT_VERSION_MINOR,
+        MILE_PROJECT_VERSION_BUILD);
     pProperties->vendorID = Description.VendorId;
     pProperties->deviceID = Description.DeviceId;
     constexpr uint8_t CacheId[VK_UUID_SIZE] = {

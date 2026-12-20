@@ -7,6 +7,7 @@
  */
 
 #include "YukariCore.h"
+#include <Mile.Project.Version.h>
 #include <cstring>
 
 namespace
@@ -37,16 +38,28 @@ namespace
         static_assert(sizeof(Identity) == VK_UUID_SIZE);
         ::memcpy(Id.deviceUUID, Identity, sizeof(Identity));
         // The two native drivers cannot exchange device objects.
-        constexpr uint8_t Driver[] = { 0xb9, 0x50, 0x6c, 0x0a, 0xc0, 0x83,
-            0x4b, 0x0f, 0x8e, 0xb2, 0xd8, 0x0e, 0x3f, 0x47, 0xef, 0x28 };
+        uint8_t const Driver[] = { 0xb9, 0x50, 0x6c, 0x0a, 0xc0, 0x83,
+            0x4b, 0x0f, 0x8e, 0xb2, 0xd8, 0x0e, 0x3f, 0x47, 0xef,
+            Yukari::Backend.DriverUuidSuffix };
+        static_assert(sizeof(Driver) == VK_UUID_SIZE);
         ::memcpy(Id.driverUUID, Driver, VK_UUID_SIZE);
-        Id.driverUUID[15] ^= Yukari::Backend[7];
     }
 
     void SetProperties(VkPhysicalDevice Device, VkBaseOutStructure* Next)
     {
         switch (Next->sType)
         {
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES:
+        {
+            auto& Driver = ::ClearProperties<
+                VkPhysicalDeviceDriverProperties>(Next);
+            // Leave conformanceVersion zero until conformance is achieved.
+            Driver.driverID = Yukari::DriverId;
+            ::strcpy_s(Driver.driverName, "Yukari");
+            ::strcpy_s(Driver.driverInfo, MILE_PROJECT_DOT_VERSION_UTF8_STRING
+                MILE_PROJECT_VERSION_TAG_UTF8_STRING);
+            break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES:
             ::SetIdentity(Device,
                 ::ClearProperties<VkPhysicalDeviceIDProperties>(Next));

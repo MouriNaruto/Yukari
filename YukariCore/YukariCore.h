@@ -30,6 +30,8 @@ namespace Yukari
     using Microsoft::WRL::ComPtr;
 
     constexpr uint32_t ApiVersion = VK_API_VERSION_1_1;
+    // Unregistered "YKRI". Replace with the Khronos ID for all backends.
+    constexpr VkDriverId DriverId = static_cast<VkDriverId>(0x594b5249);
 
     enum class ComputeMode
     {
@@ -213,8 +215,14 @@ namespace Yukari
         ComputeMode Compute = ComputeMode::Unavailable;
     };
 
-    extern char const Backend[];
-    extern char const DeviceName[];
+    struct BackendInfo
+    {
+        char const* Name;
+        char const* DisplayName;
+        uint8_t DriverUuidSuffix;
+    };
+
+    extern BackendInfo const Backend;
 
     HRESULT CreateNativeDevice(
         _In_opt_ IDXGIAdapter1* Adapter,

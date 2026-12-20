@@ -118,12 +118,13 @@ function Get-YukariDeviceName
     )
 
     # Derive the expected name from D3D's adapter, not the client's output.
-    $Pattern = "(?m)^\[$Driver\] Adapter type=$Backend " +
+    $Api = 'D3D' + $Driver.Substring(6)
+    $Pattern = "(?m)^\[$Api\] Adapter type=$Backend " +
         'vendor=0x[0-9A-F]+ device=0x[0-9A-F]+ luid=[0-9A-F:]+ ' +
         'compute=[01] name=([^\r\n]+)(?=\r?$)'
     $Adapters = [regex]::Matches($Log, $Pattern)
     if (!$Adapters.Count -or $Adapters.Count -ne [regex]::Matches(
-            $Log, '(?m)^\[Yukari1[01]\] Adapter type=').Count)
+            $Log, '(?m)^\[D3D1[01]\] Adapter type=').Count)
     {
         throw 'Missing or inconsistent DXGI adapter description.'
     }

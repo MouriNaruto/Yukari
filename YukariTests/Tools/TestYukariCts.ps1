@@ -106,6 +106,13 @@ function Read-Result
     if ($QpaResult.Status -ceq 'Pass' -and $Name -ceq
         'dEQP-VK.info.device_properties')
     {
+        $Version = [Diagnostics.FileVersionInfo]::GetVersionInfo($Library)
+        $Packed = ($Version.FileMajorPart -shl 22) -bor
+            ($Version.FileMinorPart -shl 12) -bor $Version.FileBuildPart
+        if ($Node.InnerText -cnotmatch "(?m)^\s*driverVersion = $Packed\r?$")
+        {
+            throw 'Vulkan driver version does not match the DLL version.'
+        }
         $QpaResult.LimitFields = Confirm-YukariLimits $Node
     }
     if ($QpaResult.Status -ceq 'Pass' -and $Name -cmatch
@@ -428,16 +435,17 @@ function Confirm-Execution
     $Case.LayerObserved = $Text -match (
         'Loading layer library|Insert(?:ed)? (?:instance|device) layer')
     $Case.Fatal = [regex]::Match($Text, '(?m)^FATAL ERROR: [^\r\n]+').Value
+    $Api = 'D3D' + $Driver.Substring(6)
+    $Prefix = "(?m)^\[$Api\] "
     $Case.InstanceModules = @([regex]::Matches($Text,
-        "(?m)^\[$Driver\] Module instance ([^\r\n]+)") |
+        $Prefix + 'Module instance ([^\r\n]+)') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     $Case.DeviceModules = @([regex]::Matches($Text,
-        "(?m)^\[$Driver\] Module device ([^\r\n]+)") |
+        $Prefix + 'Module device ([^\r\n]+)') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     $Case.CompilerModules = @([regex]::Matches($Text,
-        "(?m)^\[$Driver\] Module compiler ([^\r\n]+)") |
+        $Prefix + 'Module compiler ([^\r\n]+)') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-    $Prefix = "(?m)^\[$Driver\] "
     $Adapters = [regex]::Matches($Text, $Prefix + 'Adapter (type=[^\r\n]+)')
     $Case.AdapterErrors = @([regex]::Matches($Text,
         $Prefix + 'Adapter selection failed: (0x[\dA-Fa-f]+)') |
@@ -449,21 +457,20 @@ function Confirm-Execution
     $Case.Properties2Instances = [regex]::Matches($Text,
         $Instance + 'properties2=1').Count
     $Case.Features2Queries = [regex]::Matches($Text,
-        "\[$Driver\] vkGetPhysicalDeviceFeatures2KHR").Count
+        $Prefix + 'vkGetPhysicalDeviceFeatures2KHR').Count
     $Case.CoreFeatures2 = [regex]::Matches($Text,
         $Prefix + 'vkGetPhysicalDeviceFeatures2 core\r?$').Count
     $Case.CoreProperties2 = [regex]::Matches($Text,
         $Prefix + 'vkGetPhysicalDeviceProperties2 core api=1\.1\.0\r?$').Count
-    $Group = "\[$Driver\] vkEnumeratePhysicalDeviceGroupsKHR groups=1 devices=1"
+    $Group = $Prefix + 'vkEnumeratePhysicalDeviceGroupsKHR groups=1 devices=1'
     $Case.DeviceGroups = [regex]::Matches($Text, $Group).Count
     $Case.Devices = [regex]::Matches($Text,
-        "\[$Driver\] vkCreateDevice queues=").Count
+        $Prefix + 'vkCreateDevice queues=').Count
     $Case.Enumerations = [regex]::Matches($Text,
-        "\[$Driver\] vkEnumeratePhysicalDevices count=1").Count
+        $Prefix + 'vkEnumeratePhysicalDevices count=1').Count
     $Case.Native = @([regex]::Matches($Text,
-        "(?m)^\[$Driver\] D3D1[01]CreateDevice[^\r\n]+") |
+        $Prefix + 'D3D1[01]CreateDevice[^\r\n]+') |
         ForEach-Object { $_.Value })
-    $Api = 'D3D' + $Driver.Substring(6)
     $Mode = if ($Driver -eq 'Yukari10') { 'independent-vertices' }
         else { 'direct-compute' }
     $Modes = [regex]::Matches($Text, $Prefix + 'Compute mode=([^\r\n]+)')
@@ -579,9 +586,9 @@ function Confirm-Execution
         $Case.ReadbackBytes += [long]$Read.Groups[1].Value
     }
     $Entry = $Api + 'CreateDevice'
-    $Expected = "[$Driver] $Entry requested=0xA000 actual=0xA000"
+    $Expected = "[$Api] $Entry requested=0xA000 actual=0xA000"
     $Selection = if ($Index.Length) { "hardware index=$Index" } else { 'warp' }
-    $Selected = "(?m)^\[$Driver\] Selected $Selection\r?$"
+    $Selected = $Prefix + "Selected $Selection\r?$"
     $AdapterPattern = "^type=$Backend vendor=0x.+ luid=.+ compute=[01] name=.+"
     if (!$Case.InstanceChain -or $Case.LayerObserved -or !$Case.Instances -or
         !$Case.Enumerations -or $Case.AdapterErrors.Count -or
@@ -816,7 +823,7 @@ function Confirm-Execution
         {
             throw 'Missing transfer route, completion or staging readback.'
         }
-        $LastEvent = $Text.LastIndexOf("[$Driver] ${Api}_QUERY_EVENT complete")
+        $LastEvent = $Text.LastIndexOf("[$Api] ${Api}_QUERY_EVENT complete")
         for ($N = 0; $N -lt $Transfers.Count; ++$N)
         {
             $Start = $Transfers[$N].Index
@@ -832,9 +839,9 @@ function Confirm-Execution
             }
             $Body = $Text.Substring($Start, $Route.Index - $Start)
             if (($Source -cne 'local' -and
-                !$Body.Contains("[$Driver] $Api UpdateSubresource bytes=")) -or
+                !$Body.Contains("[$Api] $Api UpdateSubresource bytes=")) -or
                 ($IsCopy -and
-                    !$Body.Contains("[$Driver] $Api CopySubresourceRegion bytes=")))
+                    !$Body.Contains("[$Api] $Api CopySubresourceRegion bytes=")))
             {
                 throw 'Missing native upload or copy.'
             }

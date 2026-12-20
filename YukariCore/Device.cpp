@@ -98,6 +98,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         {
             Swapchain = true;
         }
+        else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME))
+        {
+            // Physical device queries only; no device commands to enable.
+            continue;
+        }
         else if (!::strcmp(Name,
             VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME))
         {

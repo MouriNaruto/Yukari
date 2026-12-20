@@ -40,7 +40,7 @@ void Yukari::Trace(
     va_start(Arguments, Format);
     ::_vsnprintf_s(Message, _TRUNCATE, Format, Arguments);
     va_end(Arguments);
-    ::fprintf(stderr, "[%s] %s\n", Backend, Message);
+    ::fprintf(stderr, "[%s] %s\n", Backend.Name, Message);
 }
 
 void Yukari::TraceModule(

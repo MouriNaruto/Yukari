@@ -9,8 +9,10 @@
 #include "Graphics.h"
 #include <d3d11.h>
 
-char const Yukari::Backend[] = "Yukari11";
-char const Yukari::DeviceName[] = "Yukari for Direct3D 11";
+Yukari::BackendInfo const Yukari::Backend =
+{
+    "D3D11", "Yukari for Direct3D 11", 0x19
+};
 
 HRESULT Yukari::CreateNativeDevice(
     _In_opt_ IDXGIAdapter1* Adapter,

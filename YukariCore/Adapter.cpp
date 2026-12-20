@@ -141,13 +141,13 @@ VkResult Yukari::OpenAdapter(
     if (!PhysicalDevice->Name[0])
     {
         constexpr char Suffix[] = ", NOT CONFORMANT)";
-        size_t Limit = sizeof(PhysicalDevice->Name) - ::strlen(DeviceName) -
-            2 - sizeof(Suffix);
+        size_t Limit = sizeof(PhysicalDevice->Name) -
+            ::strlen(Backend.DisplayName) - 2 - sizeof(Suffix);
         while (Limit && (Name[Limit] & 0xc0) == 0x80)
         {
             --Limit;
         }
-        ::sprintf_s(PhysicalDevice->Name, "%s (%.*s%s", DeviceName,
+        ::sprintf_s(PhysicalDevice->Name, "%s (%.*s%s", Backend.DisplayName,
             static_cast<int>(Limit), Name, Suffix);
     }
     Trace(
