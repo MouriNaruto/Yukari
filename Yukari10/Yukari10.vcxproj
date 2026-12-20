@@ -12,7 +12,7 @@
     <MileProjectLegalCopyright>© 2026 Yukari contributors</MileProjectLegalCopyright>
     <MileProjectOriginalFilename>Yukari10.dll</MileProjectOriginalFilename>
     <MileProjectProductName>Yukari</MileProjectProductName>
-    <MileProjectVersion>0.0.0.0</MileProjectVersion>
+    <MileProjectVersion>1.0.$([System.DateTime]::Today.Subtract($([System.DateTime]::Parse('2026-11-27'))).TotalDays).0</MileProjectVersion>
     <MileUniCrtDisableRuntimeDebuggingFeature>true</MileUniCrtDisableRuntimeDebuggingFeature>
   </PropertyGroup>
   <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x86.props" />
