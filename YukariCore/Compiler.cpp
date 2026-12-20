@@ -1,16 +1,125 @@
 ﻿/*
  * PROJECT:    Yukari
  * FILE:       Compiler.cpp
- * PURPOSE:    Strict SM4.0 compilation and DXBC reflection
+ * PURPOSE:    Compiler loading, strict SM4.0 compilation and DXBC reflection
  *
  * LICENSE:    The MIT License
  */
 
 #include "Graphics.h"
-#include "CompilerLoader.h"
+#include <Mile.Helpers.Base.h>
+#include <d3dcompiler.h>
+#include <d3d11shader.h>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <string>
+#include <strsafe.h>
+
+namespace
+{
+    struct CompilerModule
+    {
+        HMODULE ModuleHandle = nullptr;
+        decltype(&::D3DCompile) Compile = nullptr;
+        decltype(&::D3DReflect) Reflect = nullptr;
+        IID ReflectionId = {};
+    };
+
+    HMODULE LoadCompilerLibrary(_In_z_ LPCWSTR Name, bool System)
+    {
+        constexpr DWORD Capacity = 32767;
+        std::unique_ptr<wchar_t[]> Path(new (std::nothrow) wchar_t[Capacity]);
+        if (!Path)
+        {
+            return nullptr;
+        }
+        DWORD Offset = 0;
+        if (System)
+        {
+            Offset = ::GetSystemDirectoryW(Path.get(), Capacity);
+            if (!Offset || Offset >= Capacity - 1)
+            {
+                return nullptr;
+            }
+            Path[Offset++] = L'\\';
+        }
+        else
+        {
+            auto Instance = Yukari::GetModuleInstance();
+            if (!Instance)
+            {
+                return nullptr;
+            }
+            DWORD Length = ::GetModuleFileNameW(Instance, Path.get(), Capacity);
+            if (!Length || Length >= Capacity)
+            {
+                return nullptr;
+            }
+            auto Separator = ::wcsrchr(Path.get(), L'\\');
+            if (!Separator)
+            {
+                return nullptr;
+            }
+            Offset = static_cast<DWORD>(Separator + 1 - Path.get());
+        }
+        if (FAILED(::StringCchCopyW(Path.get() + Offset, Capacity - Offset,
+            Name)))
+        {
+            return nullptr;
+        }
+        // Both candidates are absolute. Only dependencies use the search path.
+        return ::MileLoadLibraryFromSystem32(Path.get());
+    }
+
+    CompilerModule LoadCompilerModule(_In_z_ LPCWSTR Name, REFIID ReflectionId)
+    {
+        for (bool System : { true, false })
+        {
+            HMODULE Module = ::LoadCompilerLibrary(Name, System);
+            if (!Module)
+            {
+                continue;
+            }
+            CompilerModule Result;
+            Result.ModuleHandle = Module;
+            Result.Compile = reinterpret_cast<decltype(Result.Compile)>(
+                ::GetProcAddress(Module, "D3DCompile"));
+            Result.Reflect = reinterpret_cast<decltype(Result.Reflect)>(
+                ::GetProcAddress(Module, "D3DReflect"));
+            if (Result.Compile && Result.Reflect)
+            {
+                Result.ReflectionId = ReflectionId;
+                Yukari::TraceModule("compiler", Module);
+                return Result;
+            }
+            ::FreeLibrary(Module);
+        }
+        return {};
+    }
+
+    CompilerModule const& GetD3DCompilerModule()
+    {
+        // Never switch compiler or reflection ABI after a shader diagnostic.
+        static CompilerModule const Cached = []() -> CompilerModule
+        {
+            auto Result = ::LoadCompilerModule(L"D3DCompiler_47.dll",
+                __uuidof(ID3D11ShaderReflection));
+#if defined(_M_IX86) || (defined(_M_X64) && !defined(_M_ARM64EC))
+            if (!Result.ModuleHandle)
+            {
+                // Use only the reflection methods common to both ABIs.
+                struct __declspec(uuid("0a233719-3960-4578-9d7c-203b8b1d9cc1"))
+                    ID3D11ShaderReflection43;
+                Result = ::LoadCompilerModule(L"D3DCompiler_43.dll",
+                    __uuidof(ID3D11ShaderReflection43));
+            }
+#endif
+            return Result;
+        }();
+        return Cached;
+    }
+}
 
 // An equality inside a dynamic loop can make FXC propagate a constant
 // outside a private array's bounds even for an unreachable iteration.
@@ -238,19 +347,29 @@ static VkResult Compile(
     bool Geometry = Stage == VK_SHADER_STAGE_GEOMETRY_BIT;
     char const* Target = Vertex ? "vs_4_0" : Pixel ? "ps_4_0" :
         Geometry ? "gs_4_0" : "cs_4_0";
+    auto const& Compiler = ::GetD3DCompilerModule();
+    if (!Compiler.ModuleHandle)
+    {
+        Yukari::Trace("D3DCompile %s failed: no compatible compiler", Target);
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
     Yukari::ComPtr<ID3DBlob> Errors;
     // The only populated input is a full-source, same-device cache hit.
     HRESULT Result = S_OK;
     std::string Annotated;
     for (uint32_t Attempt = 0; !Code; ++Attempt)
     {
-        Result = ::YukariD3DCompile(
+        Result = Compiler.Compile(
             Source,
             Length,
+            nullptr,
+            nullptr,
+            nullptr,
             Independent ? "YukariInvoke" : "main",
             Target,
             D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_WARNINGS_ARE_ERRORS |
                 D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
             Code.ReleaseAndGetAddressOf(),
             Errors.ReleaseAndGetAddressOf());
         if (SUCCEEDED(Result) || !Errors || Attempt >= 8)
@@ -287,10 +406,11 @@ static VkResult Compile(
 
     // D3DCompiler's DXBC reflection interface needs no D3D11 device.
     Yukari::ComPtr<ID3D11ShaderReflection> Reflection;
-    Result = ::YukariD3DReflect(
+    Result = Compiler.Reflect(
         Code->GetBufferPointer(),
         Code->GetBufferSize(),
-        Reflection.GetAddressOf());
+        Compiler.ReflectionId,
+        reinterpret_cast<void**>(Reflection.GetAddressOf()));
     D3D11_SHADER_DESC Description = {};
     UINT Type = Vertex ? D3D11_SHVER_VERTEX_SHADER :
         Pixel ? D3D11_SHVER_PIXEL_SHADER : Geometry ?

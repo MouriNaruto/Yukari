@@ -17,7 +17,6 @@
 #include "PhaseLoops.h"
 #include "OrderedGroups.h"
 #include "WorkgroupMemory.h"
-#include "ComputeEntry.h"
 #include "ComputeSelections.h"
 #include "VectorComponents.h"
 #include "BFloatStorage.h"

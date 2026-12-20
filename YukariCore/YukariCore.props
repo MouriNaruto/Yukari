@@ -64,7 +64,6 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)Resumable.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Subgroups.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)WorkgroupMemory.h" />
-    <ClInclude Include="$(MSBuildThisFileDirectory)ComputeEntry.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ComputeSelections.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)VectorComponents.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)BFloatStorage.h" />
@@ -81,9 +80,6 @@
   <ItemGroup>
     <ClCompile Include="$(MSBuildThisFileDirectory)Commands.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Compiler.cpp" />
-    <ClInclude Include="$(MSBuildThisFileDirectory)CompilerLoader.h" />
-    <ClCompile Include="$(MSBuildThisFileDirectory)CompilerLoader.cpp" />
-    <ClCompile Include="$(MSBuildThisFileDirectory)Fence.cpp" />
     <ClInclude Include="$(YukariHeaders)\vulkan\*.h;$(YukariHeaders)\vk_video\*.h" />
     <ClInclude Include="$(YukariCross)*.h;$(YukariCross)*.hpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Shader.cpp">
