@@ -1,0 +1,85 @@
+﻿/*
+ * PROJECT:    Yukari
+ * FILE:       Yukari11.cpp
+ * PURPOSE:    Direct3D 11 backend
+ *
+ * LICENSE:    The MIT License
+ */
+
+#include "Graphics.h"
+#include <d3d11.h>
+
+char const Yukari::Backend[] = "Yukari11";
+char const Yukari::DeviceName[] = "Yukari for Direct3D 11";
+
+HRESULT Yukari::CreateNativeDevice(
+    _In_opt_ IDXGIAdapter1* Adapter,
+    NativeDevice& Native)
+{
+    D3D_FEATURE_LEVEL const Requested = D3D_FEATURE_LEVEL_10_0;
+    D3D_FEATURE_LEVEL Actual = {};
+    ComPtr<ID3D11Device> Device;
+    HRESULT Result = ::D3D11CreateDevice(
+        Adapter,
+        Adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP,
+        nullptr,
+        0,
+        &Requested,
+        1,
+        D3D11_SDK_VERSION,
+        Device.GetAddressOf(),
+        &Actual,
+        nullptr);
+    if (FAILED(Result))
+    {
+        return Result;
+    }
+    Trace("D3D11CreateDevice requested=0xA000 actual=0x%04X", Actual);
+    if (Actual != Requested || Device->GetFeatureLevel() != Requested)
+    {
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+
+    UINT Flags = 0;
+    constexpr UINT Required = D3D11_FORMAT_SUPPORT_TEXTURE2D |
+        D3D11_FORMAT_SUPPORT_RENDER_TARGET | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+    Native.Bgra = SUCCEEDED(Device->CheckFormatSupport(
+        DXGI_FORMAT_B8G8R8A8_UNORM, &Flags)) && (Flags & Required) == Required;
+    ProbeSamples(Device.Get(), Native, D3D11_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
+    ComPtr<ID3D11DeviceContext> Context;
+    Device->GetImmediateContext(Context.GetAddressOf());
+    Native.Commands = Context;
+    D3D11_QUERY_DESC Description = {};
+    Description.Query = D3D11_QUERY_EVENT;
+    ComPtr<ID3D11Query> Event;
+    Result = Device->CreateQuery(&Description, Event.GetAddressOf());
+    if (FAILED(Result))
+    {
+        return Result;
+    }
+    Native.Event = Event;
+    Description.Query = D3D11_QUERY_OCCLUSION;
+    ComPtr<ID3D11Query> Occlusion;
+    Result = Device->CreateQuery(&Description, Occlusion.GetAddressOf());
+    if (FAILED(Result))
+    {
+        return Result;
+    }
+    Native.Occlusion = Occlusion;
+
+    D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS Options = {};
+    Result = Device->CheckFeatureSupport(
+        D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS,
+        &Options,
+        sizeof(Options));
+    if (FAILED(Result) && Result != E_INVALIDARG)
+    {
+        return Result;
+    }
+    if (SUCCEEDED(Result) &&
+        Options.ComputeShaders_Plus_RawAndStructuredBuffers_Via_Shader_4_x)
+    {
+        Native.Compute = ComputeMode::DirectCompute;
+    }
+    return Device.As(&Native.Device);
+}

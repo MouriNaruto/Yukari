@@ -5,4 +5,5 @@
     <Platform Name="x86" />
   </Configurations>
   <Project Path="Yukari10/Yukari10.vcxproj" Id="944da1c2-15d5-4654-a631-dbae092a26dc" />
+  <Project Path="Yukari11/Yukari11.vcxproj" Id="581ccf4b-7d2a-49b3-a7c9-43f5cf03281a" />
 </Solution>

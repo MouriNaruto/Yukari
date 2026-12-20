@@ -1,0 +1,41 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{581CCF4B-7D2A-49B3-A7C9-43F5CF03281A}</ProjectGuid>
+    <RootNamespace>Yukari11</RootNamespace>
+    <MileProjectType>DynamicLibrary</MileProjectType>
+    <MileProjectManifestFile>YukariCore.manifest</MileProjectManifestFile>
+    <MileProjectUseProjectProperties>true</MileProjectUseProjectProperties>
+    <MileProjectCompanyName>Yukari contributors</MileProjectCompanyName>
+    <MileProjectFileDescription>Yukari Vulkan ICD for Direct3D 11</MileProjectFileDescription>
+    <MileProjectInternalName>Yukari11</MileProjectInternalName>
+    <MileProjectLegalCopyright>© 2026 Yukari contributors</MileProjectLegalCopyright>
+    <MileProjectOriginalFilename>Yukari11.dll</MileProjectOriginalFilename>
+    <MileProjectProductName>Yukari</MileProjectProductName>
+    <MileProjectVersion>0.0.0.0</MileProjectVersion>
+    <MileUniCrtDisableRuntimeDebuggingFeature>true</MileUniCrtDisableRuntimeDebuggingFeature>
+  </PropertyGroup>
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x86.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x64.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.ARM64.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.Default.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.props" />
+  <Import Project="..\YukariCore\YukariCore.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <RuntimeLibrary Condition="'$(Configuration)' == 'Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)' == 'Release'">MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="Yukari11.cpp" />
+    <ClCompile Include="Compute.cpp" />
+    <ClCompile Include="Buffer.cpp" />
+    <ClCompile Include="Graphics.cpp" />
+    <None Include="Yukari11.json" />
+  </ItemGroup>
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.targets" />
+</Project>
