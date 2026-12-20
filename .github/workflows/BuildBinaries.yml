@@ -89,12 +89,22 @@ jobs:
             Output/Tests/Toolchain/Python-*/*.txt
             Output/Tests/Loader-*/BuildLoader.*.txt
             Output/Tests/Cts-*/Logs/*.txt
-      - name: Test Release x64 with Vulkan CTS on WARP
+      - name: Run the Vulkan CTS regression suite on WARP
         shell: powershell
+        timeout-minutes: 90
         run: |
           $MSBuild = (Get-Command MSBuild.exe).Source
           $Arguments = @('BuildAllTargets.proj', '-t:Test', '-nr:false',
-              '-p:TestBackend=warp', '-p:TestBuildDrivers=false')
+              '-p:TestSuite=Regression', '-p:TestBackend=warp',
+              '-p:TestBuildDrivers=false')
+          $Modes = [ordered]@{
+              Yukari10 = @('-p:TestDriver=Yukari10')
+              Yukari11 = @('-p:TestDriver=Yukari11')
+              Yukari11Points = @('-p:TestDriver=Yukari11',
+                  '-p:TestDisableDirectCompute=true')
+              Yukari11SM5 = @('-p:TestDriver=Yukari11',
+                  '-p:TestFeatureLevel=11_0')
+          }
           # The Vulkan loader ignores VK_DRIVER_FILES at high integrity.
           # Use a standard account on the disposable hosted runner.
           $Name = 'YukariTests'
@@ -110,14 +120,26 @@ jobs:
               if ($LASTEXITCODE) { throw 'Cannot grant workspace access.' }
               icacls $Runs.FullName /grant "${Name}:(OI)(CI)M"
               if ($LASTEXITCODE) { throw 'Cannot grant test output access.' }
-              $Process = Start-Process -FilePath $MSBuild -ArgumentList $Arguments `
-                  -WorkingDirectory $PWD.Path -Credential $Credential `
-                  -LoadUserProfile -Wait -PassThru `
-                  -RedirectStandardOutput 'Output\Tests\Test.stdout.txt' `
-                  -RedirectStandardError 'Output\Tests\Test.stderr.txt'
-              Get-Content -LiteralPath 'Output\Tests\Test.stdout.txt'
-              Get-Content -LiteralPath 'Output\Tests\Test.stderr.txt'
-              if ($Process.ExitCode) { throw 'Vulkan CTS failed.' }
+              $Failed = @()
+              foreach ($Mode in $Modes.Keys)
+              {
+                  Write-Host "::group::Vulkan CTS: $Mode"
+                  $Log = "Output\Tests\$Mode"
+                  $Process = Start-Process -FilePath $MSBuild `
+                      -ArgumentList ($Arguments + $Modes[$Mode]) `
+                      -WorkingDirectory $PWD.Path -Credential $Credential `
+                      -LoadUserProfile -Wait -PassThru `
+                      -RedirectStandardOutput "$Log.stdout.txt" `
+                      -RedirectStandardError "$Log.stderr.txt"
+                  Get-Content -LiteralPath "$Log.stdout.txt"
+                  Get-Content -LiteralPath "$Log.stderr.txt"
+                  Write-Host '::endgroup::'
+                  if ($Process.ExitCode -ne 0) { $Failed += $Mode }
+              }
+              if ($Failed.Count)
+              {
+                  throw "Vulkan CTS failed: $($Failed -join ', ')"
+              }
           }
           finally
           {

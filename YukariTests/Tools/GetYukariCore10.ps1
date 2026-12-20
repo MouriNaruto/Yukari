@@ -3,6 +3,7 @@ param(
     [ValidatePattern('^dEQP-VK(?:\.[A-Za-z0-9_-]+)*$')]
     [string]$Prefix = 'dEQP-VK',
     [switch]$List,
+    [switch]$Regression,
     [switch]$Review
 )
 
@@ -20,6 +21,10 @@ $Options = @('-B', $Script, $YukariPaths.Cts, '--prefix', $Prefix)
 if ($List)
 {
     $Options += '--list'
+}
+if ($Regression)
+{
+    $Options += '--regression'
 }
 if ($Review)
 {

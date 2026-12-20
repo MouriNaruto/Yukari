@@ -82,6 +82,7 @@ function Invoke-CtsBatch
             ConvertFrom-Json
         if ($Report.EntryMode -cne 'Direct' -or $Report.Driver -cne $Driver -or
             $Report.Backend -ne $Options.Backend -or
+            $Report.FeatureLevel -cne $Options.FeatureLevel -or
             $Report.DisableDirectCompute -ne $Options.DisableDirectCompute -or
             $Report.Tag -cne $YukariPaths.CtsTag -or
             $Report.Revision -cne $YukariPaths.CtsRevision -or
@@ -114,6 +115,7 @@ function Invoke-CtsBatch
 
 $Options = @{
     Backend = $env:YUKARI_TEST_BACKEND
+    FeatureLevel = $env:YUKARI_TEST_FEATURE_LEVEL
     DisableDirectCompute = $env:YUKARI_TEST_DISABLE_DIRECTCOMPUTE -eq 'true'
     TimeoutSeconds = [int]$env:YUKARI_TEST_TIMEOUT
 }
@@ -129,7 +131,16 @@ else
 {
     'Yukari' + $env:YUKARI_TEST_DRIVER.Substring(6)
 }
-$Cases = if ($env:YUKARI_TEST_PREFIX)
+$Cases = if ($env:YUKARI_TEST_SUITE -eq 'Regression')
+{
+    $Selected = @(& (Join-Path $Tools 'GetYukariCore10.ps1') -List -Regression)
+    foreach ($Name in $env:YUKARI_TEST_SMOKE.Split('|'))
+    {
+        if ($Name -cnotin $Selected) { throw "Missing smoke case: $Name" }
+    }
+    $Selected
+}
+elseif ($env:YUKARI_TEST_PREFIX)
 {
     if (!(Test-Path -LiteralPath $YukariPaths.PythonExe))
     {
@@ -155,8 +166,8 @@ $Inputs = foreach ($Driver in $Drivers)
     $Pair = Get-YukariDriverFiles $Driver
     Get-FileHash -LiteralPath $Pair.Library, $Pair.Manifest
 }
-Write-Host ("{0} Direct FL10_0: {1} cases per driver on {2}" -f
-    $YukariPaths.CtsTag, $Cases.Count, $Options.Backend)
+Write-Host ("{0} Direct FL{1}: {2} cases per driver on {3}" -f
+    $YukariPaths.CtsTag, $Options.FeatureLevel, $Cases.Count, $Options.Backend)
 if ($Options.DisableDirectCompute) { Write-Host 'DirectCompute disabled.' }
 $Total = 0
 foreach ($Driver in $Drivers)

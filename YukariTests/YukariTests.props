@@ -2,7 +2,9 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <TestDriver Condition="'$(TestDriver)' == ''">Both</TestDriver>
+    <TestSuite Condition="'$(TestSuite)' == ''">Smoke</TestSuite>
     <TestBackend Condition="'$(TestBackend)' == ''">hardware</TestBackend>
+    <TestFeatureLevel Condition="'$(TestFeatureLevel)' == ''">10_0</TestFeatureLevel>
     <TestDisableDirectCompute Condition="'$(TestDisableDirectCompute)' == ''">false</TestDisableDirectCompute>
     <TestTimeoutSeconds Condition="'$(TestTimeoutSeconds)' == ''">120</TestTimeoutSeconds>
     <TestDownload Condition="'$(TestDownload)' == ''">false</TestDownload>
