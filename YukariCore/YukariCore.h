@@ -202,7 +202,13 @@ namespace Yukari
 
     struct DeviceOptions
     {
+        D3D_FEATURE_LEVEL Level = D3D_FEATURE_LEVEL_10_0;
         bool DisableDirectCompute = false;
+
+        uint32_t ShaderModel() const
+        {
+            return this->Level == D3D_FEATURE_LEVEL_11_0 ? 50u : 40u;
+        }
     };
 
     struct NativeDevice
@@ -712,8 +718,8 @@ namespace Yukari
     VkResult SignalSemaphore(VkSemaphore Semaphore);
 
     VkResult CompileShader(
+        NativeDevice const& Native,
         VkShaderStageFlagBits Stage,
-        ComputeMode Mode,
         VkPipeline_T const& Pipeline,
         _In_reads_bytes_(Length) char const* Source,
         _In_ size_t Length,

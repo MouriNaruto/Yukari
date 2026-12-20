@@ -5,13 +5,23 @@
 . (Join-Path $PSScriptRoot 'YukariLaneEvidence.ps1')
 . (Join-Path $PSScriptRoot 'YukariReplayEvidence.ps1')
 
-function Get-ComputeMode($Case, $Text, $Prefix, $Api, [bool]$Disabled)
+function Get-ComputeMode($Case, $Text, $Prefix, $Api, [bool]$Disabled,
+    $FeatureLevel)
 {
     # Derive the expected path from the capability probe and the requested
     # override, not from the command or shader being checked.
     $Case.PointCompute = $Api -ceq 'D3D10'
     $Case.ShaderModel = '4_0'
-    if ($Api -ceq 'D3D11')
+    if ($FeatureLevel -ceq '11_0')
+    {
+        if ($Case.PointCompute -or $Disabled -or
+            $Text -cmatch ($Prefix + 'DirectCompute 4\.x '))
+        {
+            throw 'Unexpected downlevel path at FL11_0.'
+        }
+        $Case.ShaderModel = '5_0'
+    }
+    elseif ($Api -ceq 'D3D11')
     {
         $Probe = $Prefix + 'DirectCompute 4\.x supported=([01]) disabled=' +
             [int]$Disabled + '\r?$'

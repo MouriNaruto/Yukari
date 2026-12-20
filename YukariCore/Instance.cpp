@@ -274,6 +274,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
         0x25, 0x86, 0x9e, 0xcb, 0x10, 0xf1, 0x48, 0x31,
         0x82, 0xc7, 0x28, 0x7a, 0x0a, 0xd3, 0x32, 0xb1 };
     ::memcpy(pProperties->pipelineCacheUUID, CacheId, sizeof(CacheId));
+    // Native shader profiles are fixed per device. Do not advertise
+    // interchangeable pipeline cache data between SM4 and SM5.
+    if (physicalDevice->Options.Level == D3D_FEATURE_LEVEL_11_0)
+    {
+        pProperties->pipelineCacheUUID[VK_UUID_SIZE - 1] = 0xb2;
+    }
     pProperties->deviceType = physicalDevice->Adapter ?
         VK_PHYSICAL_DEVICE_TYPE_OTHER : VK_PHYSICAL_DEVICE_TYPE_CPU;
     ::memcpy(pProperties->deviceName, physicalDevice->Name,

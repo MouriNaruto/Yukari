@@ -1,7 +1,7 @@
 ﻿/*
  * PROJECT:    Yukari
  * FILE:       Compiler.cpp
- * PURPOSE:    Compiler loading, strict SM4.0 compilation and DXBC reflection
+ * PURPOSE:    Compiler loading, strict FXC compilation and DXBC reflection
  *
  * LICENSE:    The MIT License
  */
@@ -335,18 +335,23 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
 }
 
 static VkResult Compile(
+    Yukari::NativeDevice const& Native,
     _In_ VkShaderStageFlagBits Stage,
-    _In_ bool Independent,
     VkPipeline_T const* Pipeline,
     _In_reads_bytes_(Length) char const* Source,
     _In_ size_t Length,
     Yukari::ComPtr<ID3DBlob>& Code)
 {
+    bool Independent = Stage == VK_SHADER_STAGE_COMPUTE_BIT &&
+        Native.Compute == Yukari::ComputeMode::IndependentVertices;
     bool Vertex = Independent || Stage == VK_SHADER_STAGE_VERTEX_BIT;
     bool Pixel = Stage == VK_SHADER_STAGE_FRAGMENT_BIT;
     bool Geometry = Stage == VK_SHADER_STAGE_GEOMETRY_BIT;
-    char const* Target = Vertex ? "vs_4_0" : Pixel ? "ps_4_0" :
-        Geometry ? "gs_4_0" : "cs_4_0";
+    UINT Major = Native.Options.ShaderModel() / 10;
+    char const* Target = Vertex ? (Major == 5 ? "vs_5_0" : "vs_4_0") :
+        Pixel ? (Major == 5 ? "ps_5_0" : "ps_4_0") :
+        Geometry ? (Major == 5 ? "gs_5_0" : "gs_4_0") :
+        (Major == 5 ? "cs_5_0" : "cs_4_0");
     auto const& Compiler = ::GetD3DCompilerModule();
     if (!Compiler.ModuleHandle)
     {
@@ -418,7 +423,7 @@ static VkResult Compile(
     if (FAILED(Result) || !Reflection ||
         FAILED(Reflection->GetDesc(&Description)) ||
         D3D11_SHVER_GET_TYPE(Description.Version) != Type ||
-        D3D11_SHVER_GET_MAJOR(Description.Version) != 4 ||
+        D3D11_SHVER_GET_MAJOR(Description.Version) != Major ||
         D3D11_SHVER_GET_MINOR(Description.Version) != 0)
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -586,27 +591,26 @@ static VkResult Compile(
 }
 
 VkResult Yukari::CompileShader(
+    NativeDevice const& Native,
     VkShaderStageFlagBits Stage,
-    ComputeMode Mode,
     VkPipeline_T const& Pipeline,
     _In_reads_bytes_(Length) char const* Source,
     _In_ size_t Length,
     ComPtr<ID3DBlob>& Code)
 {
-    if (Mode == ComputeMode::Unavailable)
+    if (Native.Compute == ComputeMode::Unavailable)
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    return ::Compile(Stage, Stage == VK_SHADER_STAGE_COMPUTE_BIT &&
-        Mode == ComputeMode::IndependentVertices, &Pipeline, Source,
-        Length, Code);
+    return ::Compile(Native, Stage, &Pipeline, Source, Length, Code);
 }
 
 VkResult Yukari::CompileGraphicsShader(
+    NativeDevice const& Native,
     VkShaderStageFlagBits Stage,
     _In_reads_bytes_(Length) char const* Source,
     _In_ size_t Length,
     ComPtr<ID3DBlob>& Code)
 {
-    return ::Compile(Stage, false, nullptr, Source, Length, Code);
+    return ::Compile(Native, Stage, nullptr, Source, Length, Code);
 }

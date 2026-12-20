@@ -18,6 +18,10 @@ HRESULT Yukari::CreateNativeDevice(
     _In_opt_ IDXGIAdapter* Adapter,
     NativeDevice& Native)
 {
+    if (Native.Options.Level != D3D_FEATURE_LEVEL_10_0)
+    {
+        return DXGI_ERROR_UNSUPPORTED;
+    }
     ComPtr<ID3D10Device> Device;
     HRESULT Result = ::D3D10CreateDevice(
         Adapter,

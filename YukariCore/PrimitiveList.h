@@ -34,8 +34,8 @@ namespace Yukari
 
     // Each VS invocation streams exactly one list primitive. Keep the
     // Vulkan provoking vertex first, even for odd triangles in a strip.
-    inline VkResult ListProgram(uint32_t Kind, bool Indexed,
-        ComPtr<ID3DBlob>& Code)
+    inline VkResult ListProgram(NativeDevice const& Native, uint32_t Kind,
+        bool Indexed, ComPtr<ID3DBlob>& Code)
     {
         constexpr char Program[] = R"(
 cbuffer Batch : register(b0) { uint origin; uint skip; };
@@ -57,8 +57,8 @@ uint%u main(uint i : SV_VertexID) : TEXCOORD0
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
-        return CompileGraphicsShader(VK_SHADER_STAGE_VERTEX_BIT, Text,
-            Size, Code);
+        return CompileGraphicsShader(Native, VK_SHADER_STAGE_VERTEX_BIT,
+            Text, Size, Code);
     }
 
     template<class Submit>
@@ -73,7 +73,8 @@ uint%u main(uint i : SV_VertexID) : TEXCOORD0
         auto& Code = Device->ListVertex[Kind][Command.Indexed];
         if (!Code)
         {
-            auto Result = ListProgram(Kind, Command.Indexed, Code);
+            auto Result = ListProgram(Device->Native, Kind, Command.Indexed,
+                Code);
             if (Result != VK_SUCCESS)
             {
                 Code.Reset();

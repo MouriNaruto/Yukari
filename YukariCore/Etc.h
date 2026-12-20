@@ -16,7 +16,8 @@ namespace Yukari
     // The raw texture stores two or four little-endian words per 4x4
     // block. ETC bit numbering starts at the right of a big-endian block.
     // Decode to encoded RGB bytes; only the sampled SRV applies sRGB.
-    inline VkResult CompileEtc(uint32_t Kind, ComPtr<ID3DBlob>& Code)
+    inline VkResult CompileEtc(NativeDevice const& Native, uint32_t Kind,
+        ComPtr<ID3DBlob>& Code)
     {
         constexpr char Program[] = R"(
 Texture2D<uint4> blocks : register(t0);
@@ -145,7 +146,7 @@ float4 main(float4 position : SV_Position) : SV_Target
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
-        return CompileGraphicsShader(VK_SHADER_STAGE_FRAGMENT_BIT, Text,
-            Length, Code);
+        return CompileGraphicsShader(Native, VK_SHADER_STAGE_FRAGMENT_BIT,
+            Text, Length, Code);
     }
 }

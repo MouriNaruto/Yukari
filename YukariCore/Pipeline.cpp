@@ -88,8 +88,8 @@ VkResult Yukari::IndexInput::Prepare(Draw const& Command)
     auto& Code = State.Indices->Device->IndexVertex;
     if (!Code)
     {
-        VkResult Result = CompileGraphicsShader(VK_SHADER_STAGE_VERTEX_BIT,
-            Source, sizeof(Source) - 1, Code);
+        VkResult Result = CompileGraphicsShader(State.Indices->Device->Native,
+            VK_SHADER_STAGE_VERTEX_BIT, Source, sizeof(Source) - 1, Code);
         if (Result != VK_SUCCESS)
         {
             Code.Reset();
@@ -345,9 +345,10 @@ VkResult Yukari::ComputeCompiler::Compile(
     // Even hits must pass reflection for the current layout and group size.
     VkResult Result = (Stage == VK_SHADER_STAGE_COMPUTE_BIT ||
         Stage == VK_SHADER_STAGE_GEOMETRY_BIT) ?
-        CompileShader(Stage, this->Device->Native.Compute, Pipeline,
+        CompileShader(this->Device->Native, Stage, Pipeline,
             Source, Length, Code) :
-        CompileGraphicsShader(Stage, Source, Length, Code);
+        CompileGraphicsShader(this->Device->Native, Stage, Source,
+            Length, Code);
     if (Result != VK_SUCCESS)
     {
         return Result;
@@ -370,6 +371,7 @@ VkResult Yukari::ComputeCompiler::Compile(
 }
 
 VkResult Yukari::CompileCached(
+    NativeDevice const& Native,
     VkPipelineCache Cache,
     bool CachedOnly,
     VkShaderStageFlagBits Stage,
@@ -380,7 +382,7 @@ VkResult Yukari::CompileCached(
     if (!Cache)
     {
         return CachedOnly ? VK_PIPELINE_COMPILE_REQUIRED :
-            CompileGraphicsShader(Stage, Source, Length, Code);
+            CompileGraphicsShader(Native, Stage, Source, Length, Code);
     }
     auto Object = FromHandle<VkPipelineCache_T>(Cache);
     std::lock_guard<std::mutex> Lock(Object->Mutex);
@@ -398,7 +400,8 @@ VkResult Yukari::CompileCached(
     {
         return VK_PIPELINE_COMPILE_REQUIRED;
     }
-    VkResult Result = CompileGraphicsShader(Stage, Source, Length, Code);
+    VkResult Result = CompileGraphicsShader(Native, Stage, Source, Length,
+        Code);
     if (Result == VK_SUCCESS && Length <= 1024 * 1024 &&
         Code->GetBufferSize() <= 1024 * 1024 - Length)
     {
@@ -691,7 +694,7 @@ namespace
             {
                 std::swap(Map, Pipeline.VertexMap);
             }
-            VkResult Result = Yukari::TranslateGraphics(
+            VkResult Result = Yukari::TranslateGraphics(Device->Native,
                 Stage, *Layout, Pipeline, Cache, Code);
             if (IsVertex)
             {

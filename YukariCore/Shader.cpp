@@ -348,6 +348,7 @@ namespace Yukari
     }
 
     VkResult TranslateGraphics(
+        NativeDevice const& Native,
         VkPipelineShaderStageCreateInfo const& Stage,
         VkPipelineLayout_T const& Layout,
         VkPipeline_T& Pipeline,
@@ -673,7 +674,7 @@ namespace Yukari
             Common.force_zero_initialized_variables = true;
             Compiler.set_common_options(Common);
             auto Options = Compiler.get_hlsl_options();
-            Options.shader_model = 40;
+            Options.shader_model = Native.Options.ShaderModel();
             Options.force_storage_buffer_as_uav = true;
             // PointSize has no rasterization effect for triangle primitives.
             Options.point_size_compat = true;
@@ -743,15 +744,15 @@ namespace Yukari
             }
             // Coarse derivatives may use one adjacent pair for the quad.
             // Do not substitute this for an explicitly fine derivative.
-            if (!Vertex)
+            if (!Vertex && Options.shader_model == 40)
             {
                 ReplaceAccess(Source, "ddx_coarse(", "ddx(");
                 ReplaceAccess(Source, "ddy_coarse(", "ddy(");
             }
             ExtendArithmetic(Source);
             ScaleBinary(Source);
-            return CompileCached(Cache, Pipeline.CachedOnly, Stage.stage,
-                Source.data(), Source.size(), Code);
+            return CompileCached(Native, Cache, Pipeline.CachedOnly,
+                Stage.stage, Source.data(), Source.size(), Code);
         }
         catch (std::bad_alloc const&)
         {
@@ -1501,7 +1502,7 @@ namespace
             Common.force_zero_initialized_variables = true;
             Compiler.set_common_options(Common);
             auto Options = Compiler.get_hlsl_options();
-            Options.shader_model = 40;
+            Options.shader_model = Device->Native.Options.ShaderModel();
             Options.force_storage_buffer_as_uav = true;
             Compiler.set_hlsl_options(Options);
             std::string Source;

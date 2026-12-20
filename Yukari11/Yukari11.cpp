@@ -18,7 +18,7 @@ HRESULT Yukari::CreateNativeDevice(
     _In_opt_ IDXGIAdapter* Adapter,
     NativeDevice& Native)
 {
-    D3D_FEATURE_LEVEL const Requested = D3D_FEATURE_LEVEL_10_0;
+    D3D_FEATURE_LEVEL const Requested = Native.Options.Level;
     D3D_FEATURE_LEVEL Actual = {};
     ComPtr<ID3D11Device> Device;
     HRESULT Result = ::D3D11CreateDevice(
@@ -36,7 +36,8 @@ HRESULT Yukari::CreateNativeDevice(
     {
         return Result;
     }
-    Trace("D3D11CreateDevice requested=0xA000 actual=0x%04X", Actual);
+    Trace("D3D11CreateDevice requested=0x%04X actual=0x%04X",
+        Requested, Actual);
     if (Actual != Requested || Device->GetFeatureLevel() != Requested)
     {
         return DXGI_ERROR_UNSUPPORTED;
@@ -69,6 +70,13 @@ HRESULT Yukari::CreateNativeDevice(
     }
     Native.Occlusion = Occlusion;
 
+    // Compute shaders and raw buffers are mandatory at FL11_0. The 4.x
+    // capability query applies only to downlevel devices.
+    if (Actual == D3D_FEATURE_LEVEL_11_0)
+    {
+        Native.Compute = ComputeMode::DirectCompute;
+        return Device.As(&Native.Device);
+    }
     D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS Options = {};
     Result = Device->CheckFeatureSupport(
         D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS,

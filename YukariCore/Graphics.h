@@ -840,12 +840,14 @@ namespace Yukari
         VkClearValue const& Value,
         VkImageAspectFlags Aspects);
     VkResult TranslateGraphics(
+        NativeDevice const& Native,
         VkPipelineShaderStageCreateInfo const& Stage,
         VkPipelineLayout_T const& Layout,
         VkPipeline_T& Pipeline,
         VkPipelineCache Cache,
         ComPtr<ID3DBlob>& Code);
     VkResult CompileCached(
+        NativeDevice const& Native,
         VkPipelineCache Cache,
         bool CachedOnly,
         VkShaderStageFlagBits Stage,
@@ -853,6 +855,7 @@ namespace Yukari
         size_t Length,
         ComPtr<ID3DBlob>& Code);
     VkResult CompileGraphicsShader(
+        NativeDevice const& Native,
         VkShaderStageFlagBits Stage,
         _In_reads_bytes_(Length) char const* Source,
         _In_ size_t Length,

@@ -4,6 +4,7 @@ param(
     [ValidateSet('Yukari10','Yukari11')][string]$Driver,
     [ValidateSet('hardware','warp')][string]$Backend = 'hardware',
     [uint32]$AdapterIndex = 0,
+    [ValidateSet('10_0','11_0')][string]$FeatureLevel = '10_0',
     [switch]$DisableDirectCompute,
     [string[]]$Cases = @('dEQP-VK.info.physical_devices'),
     [ValidateRange(15,600)][int]$TimeoutSeconds = 120,
@@ -472,7 +473,8 @@ function Confirm-Execution
     $Case.Native = @([regex]::Matches($Text,
         $Prefix + 'D3D1[01]CreateDevice[^\r\n]+') |
         ForEach-Object { $_.Value })
-    $Mode = Get-ComputeMode $Case $Text $Prefix $Api $DisableDirectCompute
+    $Mode = Get-ComputeMode $Case $Text $Prefix $Api `
+        $DisableDirectCompute $FeatureLevel
     $Modes = [regex]::Matches($Text, $Prefix + 'Compute mode=([^\r\n]+)')
     $Case.ComputeModes = @($Modes | ForEach-Object {
         $_.Groups[1].Value } | Sort-Object -Unique)
@@ -492,9 +494,9 @@ function Confirm-Execution
     $Case.Completions = [regex]::Matches($Text,
         $Prefix + "${Api}_QUERY_EVENT complete").Count
     $Case.VertexShaders = [regex]::Matches($Text,
-        $Prefix + 'Graphics profile=vs_4_0 verified').Count
+        $Prefix + "Graphics profile=vs_$($Case.ShaderModel) verified").Count
     $Case.PixelShaders = [regex]::Matches($Text,
-        $Prefix + 'Graphics profile=ps_4_0 verified').Count
+        $Prefix + "Graphics profile=ps_$($Case.ShaderModel) verified").Count
     $Case.ImageBlits = [regex]::Matches($Text,
         $Prefix + 'Image blit complete srcMip=').Count
     $Case.Blits = [regex]::Matches($Text,
@@ -586,7 +588,8 @@ function Confirm-Execution
         $Case.ReadbackBytes += [long]$Read.Groups[1].Value
     }
     $Entry = $Api + 'CreateDevice'
-    $Expected = "[$Api] $Entry requested=0xA000 actual=0xA000"
+    $Level = if ($FeatureLevel -ceq '11_0') { '0xB000' } else { '0xA000' }
+    $Expected = "[$Api] $Entry requested=$Level actual=$Level"
     $Selection = if ($Index.Length) { "hardware index=$Index" } else { 'warp' }
     $Selected = $Prefix + "Selected $Selection\r?$"
     $AdapterPattern = "^type=$Backend vendor=0x.+ luid=.+ compute=[01] name=.+"
@@ -858,6 +861,11 @@ if (!$Cases.Count -or @($Cases | Sort-Object -Unique).Count -ne $Cases.Count)
 {
     throw 'Specify distinct CTS cases.'
 }
+if ($FeatureLevel -ceq '11_0' -and
+    ($Driver -ne 'Yukari11' -or $DisableDirectCompute))
+{
+    throw 'FL11_0 requires Yukari11 with DirectCompute.'
+}
 $Backend = $Backend.ToLowerInvariant()
 $Driver = 'Yukari' + $Driver.Substring(6)
 $Index = ''
@@ -913,7 +921,7 @@ $Report = [ordered]@{
     Driver = $Driver
     Backend = $Backend
     AdapterIndex = $Index
-    FeatureLevel = '10_0'
+    FeatureLevel = $FeatureLevel
     DisableDirectCompute = [bool]$DisableDirectCompute
     EntryMode = 'Direct'
     DeviceApi = $DriverFiles.ApiVersion
@@ -939,7 +947,7 @@ foreach ($Name in $Cases)
         DeviceVerified = $false
     }
     $Environment = Get-IcdEnvironment -Manifest $Manifest -Backend $Backend `
-        -FeatureLevel '10_0' -AdapterIndex $Index
+        -FeatureLevel $FeatureLevel -AdapterIndex $Index
     if ($DisableDirectCompute) { $Environment.YUKARI_DISABLE_DIRECTCOMPUTE = '1' }
     $Environment.VK_LOADER_DEBUG = 'all'
     $Environment.TEMP = $Directory

@@ -157,7 +157,7 @@ function Get-IcdEnvironment
     param(
         [Parameter(Mandatory=$true)][string]$Manifest,
         [ValidateSet('hardware','warp')][string]$Backend = 'hardware',
-        [ValidateSet('10_0')][string]$FeatureLevel = '10_0',
+        [ValidateSet('10_0','11_0')][string]$FeatureLevel = '10_0',
         [string]$AdapterIndex = '',
         [string]$TraceDirectory = ''
     )

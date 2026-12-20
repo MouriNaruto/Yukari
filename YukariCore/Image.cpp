@@ -244,6 +244,7 @@ namespace
         bool Signed = Yukari::SignedStorage(Target.Format);
         bool Integer = Yukari::IntegerStorage(Target.Format);
         auto Device = Source.Device;
+        auto const& Native = Device->Native;
         auto& Vs = Device->TransferVertex;
         bool Multisample = Source.Samples == VK_SAMPLE_COUNT_4_BIT;
         auto Kind = Signed ? 2 : Integer ? 1 : 0;
@@ -279,16 +280,17 @@ namespace
         VkResult Result = VK_SUCCESS;
         if (!Vs)
         {
-            Result = Yukari::CompileGraphicsShader(
+            Result = Yukari::CompileGraphicsShader(Native,
                 VK_SHADER_STAGE_VERTEX_BIT, Vertex, sizeof(Vertex) - 1, Vs);
         }
         if (Result == VK_SUCCESS && !Ps && Decode)
         {
-            Result = Yukari::CompileEtc(Yukari::EtcKind(Target.Format), Ps);
+            Result = Yukari::CompileEtc(Native, Yukari::EtcKind(Target.Format),
+                Ps);
         }
         else if (Result == VK_SUCCESS && !Ps && Layout)
         {
-            Result = Yukari::CompileColorPass(Layout, Operation, Ps);
+            Result = Yukari::CompileColorPass(Native, Layout, Operation, Ps);
         }
         else if (Result == VK_SUCCESS && !Ps)
         {
@@ -341,7 +343,7 @@ namespace
                 }
                 Pixel = Shader;
             }
-            Result = Yukari::CompileGraphicsShader(
+            Result = Yukari::CompileGraphicsShader(Native,
                 VK_SHADER_STAGE_FRAGMENT_BIT, Pixel, ::strlen(Pixel), Ps);
         }
         if (Result != VK_SUCCESS)
@@ -351,7 +353,6 @@ namespace
             Ps.Reset();
             return Result;
         }
-        auto const& Native = Device->Native;
         VkPipeline_T Pipeline;
         Pipeline.RasterSamples = Target.Samples;
         if (Clone)

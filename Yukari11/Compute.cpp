@@ -390,7 +390,8 @@ VkResult Yukari::CreateComputeShader(
         }
     }
     Pipeline.Shader = Shader;
-    Trace("Compute profile=cs_4_0 verified local=%u,%u,%u storage=%u phases=%u",
+    Trace("Compute profile=cs_%u_0 verified local=%u,%u,%u storage=%u "
+        "phases=%u", Compiler.Device->Native.Options.ShaderModel() / 10,
         Pipeline.LocalSizeX, Pipeline.LocalSizeY, Pipeline.LocalSizeZ,
         Pipeline.Storage ? 1u : 0u, Pipeline.GroupPhases ? 1u : 0u);
     return VK_SUCCESS;

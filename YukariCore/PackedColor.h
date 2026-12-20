@@ -27,8 +27,8 @@ namespace Yukari
         Resolve
     };
 
-    inline VkResult CompileColorPass(uint32_t Layout, ColorPass Pass,
-        ComPtr<ID3DBlob>& Code)
+    inline VkResult CompileColorPass(NativeDevice const& Native,
+        uint32_t Layout, ColorPass Pass, ComPtr<ID3DBlob>& Code)
     {
         constexpr char Header[] = R"(
 static const uint4 Bits = uint4(%s);
@@ -111,8 +111,8 @@ SamplerState state : register(s0);
         }
         Trace("SM4 packed layout=%u operation=%u", Layout,
             static_cast<uint32_t>(Pass));
-        return CompileGraphicsShader(VK_SHADER_STAGE_FRAGMENT_BIT, Text,
-            Length, Code);
+        return CompileGraphicsShader(Native, VK_SHADER_STAGE_FRAGMENT_BIT,
+            Text, Length, Code);
     }
 
     // R9G9B9E5 is a sampled format with no native render target. Generate
