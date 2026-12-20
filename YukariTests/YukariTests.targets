@@ -1,0 +1,57 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <_TestShell>$(SystemRoot)\System32</_TestShell>
+    <_TestShell Condition="Exists('$(SystemRoot)\Sysnative\WindowsPowerShell\v1.0\powershell.exe')">$(SystemRoot)\Sysnative</_TestShell>
+    <_TestCommand>&quot;$(_TestShell)\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File</_TestCommand>
+    <_TestBuild>Configuration=Release;Platform=x64;PreferredToolArchitecture=x64</_TestBuild>
+  </PropertyGroup>
+  <Target Name="PrepareTests">
+    <Error Condition="'$(TestDownload)' != 'true' and '$(TestDownload)' != 'false'"
+           Text="TestDownload must be true or false." />
+    <PropertyGroup>
+      <_DownloadSwitch Condition="'$(TestDownload)' == 'true'">-Download</_DownloadSwitch>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
+          Command="$(_TestCommand) Prepare.ps1 $(_DownloadSwitch)" />
+  </Target>
+  <Target Name="_ValidateYukariTest">
+    <Error Condition="'$(TestBuildDrivers)' != 'true' and '$(TestBuildDrivers)' != 'false'"
+           Text="TestBuildDrivers must be true or false." />
+    <Error Condition="('$(Configuration)' != '' and '$(Configuration)' != 'Release') or ('$(Platform)' != '' and '$(Platform)' != 'x64')"
+           Text="The Vulkan CTS runner tests Release|x64 only." />
+    <Error Condition="'$(TestDriver)' != 'Both' and '$(TestDriver)' != 'Yukari10' and '$(TestDriver)' != 'Yukari11'"
+           Text="TestDriver must be Both, Yukari10 or Yukari11." />
+    <Error Condition="'$(TestBackend)' != 'hardware' and '$(TestBackend)' != 'warp'"
+           Text="TestBackend must be hardware or warp." />
+    <Error Condition="'$(TestBackend)' == 'warp' and '$(TestAdapterIndex)' != ''"
+           Text="TestAdapterIndex applies only to hardware." />
+    <Error Condition="'$(TestCase)' != '' and '$(TestPrefix)' != ''"
+           Text="Specify either TestCase or TestPrefix, not both." />
+  </Target>
+  <!-- Do not depend on the six-configuration Build or Restore targets.
+       Evaluate the solution again after NuGet has written its imports. -->
+  <Target Name="_BuildTestDrivers" Condition="'$(TestBuildDrivers)' == 'true'">
+    <MSBuild Projects="$(SolutionPath)" Targets="Restore"
+             Properties="$(_TestBuild);YukariTestRestore=true"
+             BuildInParallel="false" />
+    <MSBuild Projects="$(SolutionPath)" Targets="Build"
+             Properties="$(_TestBuild)" BuildInParallel="false" />
+  </Target>
+  <Target Name="Test"
+          DependsOnTargets="_ValidateYukariTest;PrepareTests;_BuildTestDrivers">
+    <!-- Keep case selection out of the shell command line. -->
+    <PropertyGroup>
+      <_TestSmoke>@(VulkanCtsCase, '|')</_TestSmoke>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
+          Command="$(_TestCommand) Test.ps1"
+          EnvironmentVariables="YUKARI_TEST_DRIVER=$(TestDriver);
+            YUKARI_TEST_BACKEND=$(TestBackend);
+            YUKARI_TEST_ADAPTER=$(TestAdapterIndex);
+            YUKARI_TEST_TIMEOUT=$(TestTimeoutSeconds);
+            YUKARI_TEST_CASE=$(TestCase);
+            YUKARI_TEST_PREFIX=$(TestPrefix);
+            YUKARI_TEST_SMOKE=$(_TestSmoke)" />
+  </Target>
+</Project>

@@ -5,6 +5,7 @@
   <PropertyGroup>
     <SolutionPath>$(MSBuildThisFileDirectory)Yukari.slnx</SolutionPath>
   </PropertyGroup>
+  <Import Project="YukariTests\YukariTests.props" />
   <ItemGroup>
     <ProjectReference Include="$(SolutionPath)">
       <AdditionalProperties>Configuration=Debug;Platform=x86</AdditionalProperties>
@@ -48,4 +49,5 @@
       StopOnFirstFailure="True"
       Properties="PreferredToolArchitecture=x64" />
   </Target>
+  <Import Project="YukariTests\YukariTests.targets" />
 </Project>
