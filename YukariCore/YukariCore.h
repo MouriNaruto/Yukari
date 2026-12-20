@@ -1,0 +1,823 @@
+﻿/*
+ * PROJECT:    Yukari
+ * FILE:       YukariCore.h
+ * PURPOSE:    Internal ICD objects and native device interface
+ *
+ * LICENSE:    The MIT License
+ */
+
+#pragma once
+
+#include <Windows.h>
+#include <dxgi1_2.h>
+#include <d3dcommon.h>
+#include <wrl/client.h>
+#include <vulkan/vk_icd.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <malloc.h>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <type_traits>
+
+struct VkDescriptorSet_T;
+
+namespace Yukari
+{
+    using Microsoft::WRL::ComPtr;
+
+    constexpr uint32_t ApiVersion = VK_API_VERSION_1_1;
+
+    enum class ComputeMode
+    {
+        Unavailable,
+        IndependentVertices,
+        DirectCompute
+    };
+
+    struct CachedShader;
+    constexpr uint32_t CacheEntries = 64;
+    constexpr uint32_t RecentEntries = 512;
+    constexpr uint32_t MaxQueues = 2;
+    constexpr uint32_t QueuePriorities = 2;
+
+    class Submission
+    {
+    private:
+        VkDevice Device;
+
+    public:
+        explicit Submission(VkQueue Queue);
+        ~Submission();
+        Submission(Submission const&) = delete;
+        Submission& operator=(Submission const&) = delete;
+    };
+    constexpr size_t RecentBytes = 64 * 1024 * 1024;
+
+    // One Windows reservation per allocation. The device budget can span
+    // many resources; it is not the FL10_0 single-resource size guarantee.
+    constexpr uint32_t AllocationLimit = 4096;
+    constexpr uint32_t ReservationUnit = 64u * 1024;
+    constexpr uint32_t PartBytes = 128u * 1024 * 1024;
+    constexpr uint32_t MaxStorageBytes = 256u * 1024 * 1024;
+    constexpr uint32_t MaxResourceBytes = 1u << 31;
+    constexpr uint32_t BufferParts = MaxResourceBytes / PartBytes;
+    static_assert(MaxResourceBytes % PartBytes == 0);
+    static_assert(MaxResourceBytes >= AllocationLimit * ReservationUnit);
+    constexpr uint32_t MapAlignment = 64;
+    constexpr uint32_t TransferBytes = 1024 * 1024;
+    constexpr uint32_t LocalMemory = 0;
+    constexpr uint32_t VisibleMemory = 1;
+    constexpr uint32_t MemoryTypeCount = 2;
+    constexpr uint32_t MaxGroupCountX = 1u << 20;
+    constexpr uint32_t MaxGroupCountY = 65535;
+    constexpr uint32_t MaxGroupCountZ = 65535;
+    constexpr uint32_t DispatchWidth = 65535;
+
+    constexpr uint32_t BindingCount = 12;
+    constexpr uint32_t ArrayTextures = 32;
+    // Layout slots are independent of per-stage native register indices.
+    constexpr uint32_t DescriptorSlots = 1024;
+    constexpr uint32_t DynamicSlots = 8 + 4;
+    constexpr uint32_t SamplerSlots = 16;
+    constexpr uint32_t StorageImages = 12;
+    constexpr uint32_t ColorSlots = 4;
+    constexpr uint32_t InputAttachments = 4;
+    constexpr uint32_t FirstAttachment = 64;
+    constexpr uint32_t StorageSlots = BindingCount + StorageImages;
+    constexpr uint32_t FirstTexture = StorageSlots;
+    constexpr uint32_t PointSlot = 60;
+    constexpr uint32_t CheckpointSlot = 61;
+    constexpr uint32_t SetCount = 4;
+    constexpr uint32_t PushBytes = 128;
+    constexpr uint32_t PushSlot = 13;
+    // All dispatch metadata shares b0. b1..b12 are UBOs, b13 is push.
+    constexpr uint32_t FirstUniform = 1;
+    constexpr uint32_t ComputeUniforms = PushSlot - FirstUniform;
+    static_assert(ComputeUniforms == BindingCount);
+    static_assert(StorageSlots <= 32 && StorageSlots % 4 == 0);
+
+    struct StorageSpan
+    {
+        uint8_t* Data = nullptr;
+        uint32_t Bytes = 0;
+        uint32_t Extent[4] = {};
+        bool Discard = false;
+        VkBuffer Buffer = VK_NULL_HANDLE;
+    };
+
+    struct DispatchOrigin
+    {
+        uint32_t X = 0;
+        uint32_t Y = 0;
+        uint32_t Z = 0;
+    };
+
+    constexpr VkDescriptorType BufferType(VkDescriptorType Type)
+    {
+        return Type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ?
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER :
+            Type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ?
+            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : Type;
+    }
+
+    struct ComputeState
+    {
+        DispatchOrigin Base;
+        uint32_t Dynamic[SetCount][DynamicSlots] = {};
+        VkDescriptorSet_T* Sets[SetCount] = {};
+        uint8_t Push[PushBytes] = {};
+    };
+
+    struct ScalarConstants
+    {
+        uint32_t Words[32] = {};
+    };
+
+    struct DispatchInfo
+    {
+        uint32_t Groups[3] = {};
+        uint32_t OutputMask = 0;
+        uint32_t Bytes[StorageSlots] = {};
+        ScalarConstants Scalars;
+        uint32_t Images[StorageImages][4] = {};
+        uint32_t Extent[3] = {};
+        uint32_t Writable = 0;
+    };
+
+    static_assert(offsetof(DispatchInfo, Scalars) == 7 * 16);
+    static_assert(offsetof(DispatchInfo, Images) == 15 * 16);
+    static_assert(offsetof(DispatchInfo, Writable) == 28 * 16 - 4);
+    static_assert(sizeof(DispatchInfo) == 28 * 16);
+    static_assert(sizeof(ScalarConstants) == 8 * 16);
+
+    struct ComputeBindings
+    {
+        DispatchOrigin Base;
+        DispatchInfo Info;
+        ComPtr<IUnknown> Uniforms[ComputeUniforms];
+        ComPtr<IUnknown> Textures[SamplerSlots];
+        ComPtr<IUnknown> Samplers[SamplerSlots];
+        ComPtr<IUnknown> PointStates;
+        StorageSpan Inputs[StorageSlots];
+        StorageSpan Output;
+        StorageSpan Additional[StorageSlots - 1];
+        // Private sinks for views without a complete typed element.
+        uint32_t Partial[2 * StorageSlots] = {};
+        uint32_t Masks[StorageSlots] = {};
+        uint32_t Passes = 1;
+        uint8_t const* Push = nullptr;
+        std::unique_ptr<uint8_t[]> Snapshot[StorageSlots];
+    };
+
+    constexpr uint32_t MaxInvocations = 768;
+    constexpr uint32_t SubgroupWidth = 32;
+    constexpr uint32_t SharedBytes = 32 * 1024;
+    // Target batch size, not a Vulkan limit. Keep whole workgroups on
+    // D3D10 and whole logical XY planes on D3D11.
+    constexpr uint32_t BatchInvocations = 1u << 20;
+
+    struct NativeBuffer
+    {
+        ComPtr<IUnknown> Resource;
+    };
+
+    struct SampleSupport
+    {
+        bool Four[VK_FORMAT_D32_SFLOAT_S8_UINT + 1] = {};
+        bool Color = false;
+        bool Depth = false;
+        bool Integer = false;
+        bool Stencil = false;
+    };
+
+    struct NativeDevice
+    {
+        SampleSupport Samples;
+        ComPtr<IDXGIDevice> Device;
+        ComPtr<IUnknown> Commands;
+        ComPtr<IUnknown> Event;
+        ComPtr<IUnknown> Occlusion;
+        ComPtr<IUnknown> Statistics;
+        NativeBuffer Scratch;
+        NativeBuffer Staging;
+        uint32_t StagingBytes = TransferBytes;
+        bool Bgra = false;
+        ComputeMode Compute = ComputeMode::Unavailable;
+    };
+
+    extern char const Backend[];
+    extern char const DeviceName[];
+
+    HRESULT CreateNativeDevice(
+        _In_opt_ IDXGIAdapter1* Adapter,
+        NativeDevice& Native);
+
+    VkResult DiscoverAdapter(VkPhysicalDevice PhysicalDevice);
+    VkResult OpenAdapter(
+        VkPhysicalDevice PhysicalDevice,
+        NativeDevice& Native);
+
+    HINSTANCE GetModuleInstance();
+    void Trace(
+        char const* Format,
+        ...);
+    void TraceModule(
+        char const* Stage,
+        HMODULE Module);
+    void TraceModules(char const* Stage);
+
+    template<
+        typename Handle,
+        typename T>
+    Handle ToHandle(T* Object)
+    {
+#if VK_USE_64_BIT_PTR_DEFINES
+        return Object;
+#else
+        return reinterpret_cast<uintptr_t>(Object);
+#endif
+    }
+
+    template<
+        typename T,
+        typename Handle>
+    T* FromHandle(Handle Value)
+    {
+#if VK_USE_64_BIT_PTR_DEFINES
+        return Value;
+#else
+        return reinterpret_cast<T*>(static_cast<uintptr_t>(Value));
+#endif
+    }
+
+    template<typename T>
+    T* Allocate(
+        VkAllocationCallbacks const* Allocator,
+        VkSystemAllocationScope Scope = VK_SYSTEM_ALLOCATION_SCOPE_OBJECT,
+        size_t ExtraBytes = 0)
+    {
+        if (ExtraBytes > SIZE_MAX - sizeof(T))
+        {
+            return nullptr;
+        }
+        size_t Bytes = sizeof(T) + ExtraBytes;
+        void* Storage = Allocator ? Allocator->pfnAllocation(
+            Allocator->pUserData,
+            Bytes,
+            alignof(T),
+            Scope) :
+            ::_aligned_malloc(Bytes, alignof(T));
+        return Storage ? ::new (Storage) T() : nullptr;
+    }
+
+    template<typename T>
+    void Free(
+        T* Object,
+        VkAllocationCallbacks const* Allocator)
+    {
+        if (!Object)
+        {
+            return;
+        }
+        Object->~T();
+        if (Allocator)
+        {
+            Allocator->pfnFree(Allocator->pUserData, Object);
+        }
+        else
+        {
+            ::_aligned_free(Object);
+        }
+    }
+}
+
+struct VkPhysicalDevice_T
+{
+    VK_LOADER_DATA Dispatch = {};
+    Yukari::ComPtr<IDXGIAdapter1> Adapter;
+    DXGI_ADAPTER_DESC1 Description = {};
+    VkDeviceSize HeapBytes = Yukari::MaxResourceBytes;
+    Yukari::SampleSupport Samples;
+    char Name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = {};
+    bool IdentityKnown = false;
+    bool Bgra = false;
+    Yukari::ComputeMode Compute = Yukari::ComputeMode::Unavailable;
+};
+
+struct VkInstance_T
+{
+    VK_LOADER_DATA Dispatch = {};
+    VkPhysicalDevice_T PhysicalDevice;
+    bool Properties2 = false;
+    bool DeviceGroups = false;
+    bool Surface = false;
+    bool Win32 = false;
+};
+
+namespace Yukari
+{
+    struct QueueWork;
+    VkResult Resume(VkDevice Device);
+    void DropWork(VkDevice Device);
+}
+
+struct VkQueue_T
+{
+    VK_LOADER_DATA Dispatch = {};
+    VkDevice Device = nullptr;
+    uint32_t Index = 0;
+    uint32_t Priority = 0;
+    Yukari::QueueWork* First = nullptr;
+    Yukari::QueueWork* Last = nullptr;
+    std::atomic<bool> Pending = false;
+};
+
+struct VkDevice_T
+{
+    VK_LOADER_DATA Dispatch = {};
+    VkQueue_T Queues[Yukari::MaxQueues];
+    uint32_t QueueCount = 0;
+    // Separate queue handles share one synchronous immediate context.
+    std::mutex SubmissionMutex;
+    std::mutex CommandMutex;
+    std::condition_variable Available;
+    uint32_t Waiting[Yukari::QueuePriorities] = {};
+    bool Busy = false;
+    bool YieldToLow = false;
+    VkPhysicalDevice PhysicalDevice = nullptr;
+    Yukari::NativeDevice Native;
+    // Coalesce same-source compilations before the cache lookup. Do not
+    // hold the submission gate while creating pipelines.
+    std::mutex ComputeMutex;
+    std::mutex CacheMutex;
+    uint64_t FirstTicket = 1;
+    uint64_t NextTicket = 0;
+    size_t CachedBytes = 0;
+    std::shared_ptr<Yukari::CachedShader> Recent[Yukari::RecentEntries];
+    // Internal transfer shaders are protected by the submission gate.
+    Yukari::ComPtr<ID3DBlob> TransferVertex;
+    Yukari::ComPtr<ID3DBlob> TransferColor[2][3];
+    Yukari::ComPtr<ID3DBlob> TransferDepth;
+    Yukari::ComPtr<ID3DBlob> TransferSwizzle;
+    Yukari::ComPtr<ID3DBlob> TransferClear[4];
+    Yukari::ComPtr<ID3DBlob> ExponentClear;
+    Yukari::ComPtr<ID3DBlob> PackedColors[3][8];
+    Yukari::ComPtr<ID3DBlob> DecodeEtc[10];
+    Yukari::ComPtr<ID3DBlob> TransferResolve[3];
+    Yukari::ComPtr<ID3DBlob> TransferSamples[3];
+    Yukari::ComPtr<ID3DBlob> StencilRead[2];
+    Yukari::ComPtr<ID3DBlob> DepthSamples;
+    Yukari::ComPtr<ID3DBlob> StencilWrite;
+    Yukari::ComPtr<ID3DBlob> IndexVertex;
+    Yukari::ComPtr<ID3DBlob> ListVertex[3][2];
+    bool Swapchain = false;
+    bool MirrorClamp = false;
+    bool HostResetExtension = false;
+    bool HostQueryReset = false;
+    bool Robust = false;
+    bool CacheControl = false;
+    std::atomic<bool> Lost = false;
+    std::atomic<uint32_t> AllocationCount = 0;
+    std::atomic<VkDeviceSize> AllocatedBytes = 0;
+};
+
+struct VkDeviceMemory_T
+{
+    VkDevice Device = nullptr;
+    Yukari::NativeBuffer Parts[Yukari::BufferParts];
+    uint8_t* Host = nullptr;
+    uint32_t Size = 0;
+    uint32_t Reserved = 0;
+    uint32_t MapBegin = 0;
+    uint32_t MapEnd = 0;
+    bool HostVisible = false;
+
+    // With serialized execution only one side can be newer. The range
+    // includes any unchanged bytes between consecutive partial writes.
+    enum class Owner
+    {
+        Current,
+        Native,
+        Mirror
+    };
+    Owner Latest = Owner::Current;
+    uint32_t First = 0;
+    uint32_t End = 0;
+
+    void MarkWritten(
+        Owner Side,
+        uint32_t Offset,
+        uint32_t Bytes);
+    VkResult AccessMirror(
+        uint32_t Offset = 0,
+        uint32_t WriteBytes = 0);
+    void AccessNative(
+        uint32_t Offset = 0,
+        uint32_t OverwriteBytes = 0);
+    ~VkDeviceMemory_T();
+};
+
+struct VkBuffer_T
+{
+    VkDevice Device = nullptr;
+    VkDeviceMemory_T* Memory = nullptr;
+    VkBufferUsageFlags Usage = 0;
+    uint32_t Offset = 0;
+    uint32_t Size = 0;
+
+    bool Contains(VkDeviceSize Begin, VkDeviceSize Bytes) const
+    {
+        return this->Memory && Begin < this->Size && Bytes &&
+            Bytes <= this->Size - Begin;
+    }
+};
+
+struct VkFence_T
+{
+    std::atomic<bool> Signaled = false;
+};
+
+struct VkEvent_T
+{
+    std::atomic<bool> Set = false;
+};
+
+struct VkSemaphore_T
+{
+    std::atomic<bool> Signaled = false;
+};
+
+namespace Yukari
+{
+    constexpr uint32_t VertexSlots = 16;
+
+    struct ResourceSlot
+    {
+        uint32_t Set = 0;
+        // Index in the sorted layout, not the sparse API binding number.
+        uint32_t Binding = 0;
+        uint32_t Element = 0;
+        // One-based index into the compute pipeline's word image formats.
+        uint32_t Image = 0;
+        // Address a scalar SSBO as individual 16-bit elements.
+        bool Half = false;
+    };
+}
+
+// Pipeline layouts have inline storage. A descriptor set instead snapshots
+// just the populated layout into its own allocation, independent of the
+// lifetime of the original layout and the caller's immutable sampler array.
+template<bool Packed>
+struct YukariDescriptorLayout
+{
+    template<typename T>
+    using Fields = std::conditional_t<Packed, T*, T[Yukari::DescriptorSlots]>;
+
+    Fields<VkDescriptorSetLayoutBinding> Bindings = {};
+    Fields<VkSampler> Immutable = {};
+    Fields<uint32_t> FirstSlot = {};
+    Fields<uint32_t> DynamicBase = {};
+    uint32_t Count = 0;
+
+    uint32_t Offset(uint32_t Binding, uint32_t Element,
+        uint32_t const* Offsets) const
+    {
+        auto Type = this->Bindings[Binding].descriptorType;
+        return Type == Yukari::BufferType(Type) ? 0 :
+            Offsets[this->DynamicBase[Binding] + Element];
+    }
+
+    uint32_t Index(uint32_t Binding) const
+    {
+        for (uint32_t N = 0; N < this->Count; ++N)
+        {
+            if (this->Bindings[N].binding == Binding)
+            {
+                return N;
+            }
+        }
+        return Yukari::DescriptorSlots;
+    }
+
+    // Return the next populated descriptor, skipping empty bindings.
+    bool Next(uint32_t& Binding, uint32_t& Element, uint32_t& Slot,
+        VkDescriptorType* Type = nullptr) const
+    {
+        auto N = this->Index(Binding);
+        if (N >= this->Count || Element >= this->Bindings[N].descriptorCount)
+        {
+            return false;
+        }
+        Slot = this->FirstSlot[N] + Element;
+        if (Type)
+        {
+            *Type = this->Bindings[N].descriptorType;
+        }
+        if (++Element == this->Bindings[N].descriptorCount)
+        {
+            Element = 0;
+            Binding = N + 1 < this->Count ? this->Bindings[N + 1].binding :
+                UINT32_MAX;
+        }
+        return true;
+    }
+};
+
+struct VkDescriptorSetLayout_T : YukariDescriptorLayout<false>
+{
+};
+
+struct VkPipelineLayout_T
+{
+    VkDevice Device = nullptr;
+    VkDescriptorSetLayout_T Sets[Yukari::SetCount];
+    VkShaderStageFlags PushStages = 0;
+    VkShaderStageFlags Visibility[Yukari::PushBytes / 4] = {};
+};
+
+namespace Yukari
+{
+    // Descriptor sets are shared, native registers are stage-local.
+    struct StageMap
+    {
+        uint32_t UniformCount = 0;
+        uint32_t SampleCount = 0;
+        ResourceSlot Uniforms[BindingCount];
+        ResourceSlot Samples[SamplerSlots];
+        VkImageViewType Dimensions[SamplerSlots] = {};
+        VkFormat SampleFormats[SamplerSlots] = {};
+        uint32_t PointMask = 0;
+        uint32_t CoordinateMask = 0;
+        bool ViewTable = false;
+        uint32_t Multisampled = 0;
+        uint32_t PairedEnd = 0;
+        uint32_t SamplerCount = 0;
+        ResourceSlot Samplers[SamplerSlots];
+        uint32_t ArrayBase[SamplerSlots] = {};
+        uint32_t ArrayLength[SamplerSlots] = {};
+        uint32_t ArrayCount = 0;
+    };
+}
+
+struct VkPipeline_T : Yukari::StageMap
+{
+    Yukari::StageMap VertexMap;
+    Yukari::ComPtr<IUnknown> PixelShader;
+    Yukari::ComPtr<IUnknown> InputLayout;
+    Yukari::ComPtr<IUnknown> Rasterizer;
+    Yukari::ComPtr<IUnknown> FaceRasterizers[2];
+    Yukari::ComPtr<IUnknown> DepthState;
+    Yukari::ComPtr<IUnknown> BlendState;
+    VkPipelineColorBlendAttachmentState Blend = {};
+    float BlendConstants[4] = {};
+    bool DynamicBlend = false;
+    bool ReplicateAlpha = false;
+    bool SeparateAlpha = false;
+    VkViewport Viewport = {};
+    VkRect2D Scissor = {};
+    uint32_t Stride[Yukari::VertexSlots] = {};
+    bool InstanceRate[Yukari::VertexSlots] = {};
+    uint32_t AttributeEnd[Yukari::VertexSlots] = {};
+    uint32_t AttributeMask = 0;
+    uint32_t AttributeBinding[Yukari::VertexSlots] = {};
+    uint32_t AttributeOffset[Yukari::VertexSlots] = {};
+    uint32_t BgraInputs = 0;
+    uint32_t Subpass = 0;
+    uint32_t LoadCount = 0;
+    bool Coverage = false;
+    Yukari::ResourceSlot Loads[Yukari::InputAttachments];
+    bool Strip = false;
+    bool PrimitiveRestart = false;
+    bool VertexBase = false;
+    bool DynamicPolygonMode = false;
+    bool Discard = false;
+    bool CachedOnly = false;
+    VkPrimitiveTopology Topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    uint32_t SampleMask = UINT32_MAX;
+    VkSampleCountFlagBits RasterSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkStencilOpState Stencil[2] = {};
+    bool StencilTest = false;
+    bool DynamicReference = false;
+    bool DynamicReadMask = false;
+    bool DynamicWriteMask = false;
+    bool DynamicBias = false;
+    bool DepthDirection = false;
+    bool DynamicViewport = false;
+    bool DynamicScissor = false;
+    Yukari::ComPtr<IUnknown> Shader;
+    Yukari::ComPtr<IUnknown> Parameters;
+    uint32_t CaptureIndex = UINT32_MAX;
+    uint32_t LocalSizeX = 0;
+    uint32_t LocalSizeY = 0;
+    uint32_t LocalSizeZ = 1;
+    bool DispatchBase = false;
+    bool GlobalId = false;
+    bool GroupId = false;
+    bool LocalId = false;
+    bool LocalIndex = false;
+    bool Storage = false;
+    bool ImageOutput = false;
+    uint32_t WordImages = 0;
+    VkFormat ImageFormats[Yukari::StorageImages] = {};
+    VkImageViewType ImageTypes[Yukari::StorageImages] = {};
+    Yukari::ResourceSlot Queries[Yukari::StorageImages];
+    bool PackedColorOutput = false;
+    bool VolumeOutput = false;
+    bool TexelOutput = false;
+    bool RowOutput = false;
+    Yukari::ResourceSlot Output;
+    uint32_t InputCount = 0;
+    Yukari::ResourceSlot Inputs[Yukari::StorageSlots];
+    bool ComputePush = false;
+    bool GroupCount = false;
+    bool GroupPhases = false;
+    uint32_t SharedRows = 0;
+    uint32_t CheckpointWords = 0;
+    uint32_t PrivateWords = 0;
+    bool HalfPairs = false;
+    bool Ordered = false;
+    uint32_t OrderedBatch = 0;
+    uint32_t JournalBytes = 0;
+    bool SparseJournal = false;
+    bool CanStripe = false;
+    uint32_t Workers = 0;
+    bool BufferInfo = false;
+    Yukari::ScalarConstants Scalars;
+    bool MaskedStores = false;
+    uint32_t ProducerMask = 0;
+    uint32_t SnapshotWriters[Yukari::StorageSlots] = {};
+    struct StoreGuard
+    {
+        uint32_t Offset = 0;
+        uint32_t Values = 0;
+    };
+    StoreGuard Guards[Yukari::StorageSlots] = {};
+    uint32_t AliasCount = 0;
+    Yukari::ResourceSlot Aliases[Yukari::StorageSlots];
+    uint32_t Lanes = 1;
+    uint32_t ScatterLimit = 0;
+    Yukari::ComPtr<IUnknown> Geometry;
+    Yukari::ComPtr<IUnknown> Expand;
+    Yukari::ComPtr<IUnknown> Pack;
+};
+
+namespace Yukari
+{
+    constexpr VkPipelineCreateFlags ControlFlags =
+        VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT |
+        VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+
+    VkResult ConsumeSemaphores(
+        uint32_t Count,
+        VkSemaphore const* Semaphores);
+
+    VkResult SignalSemaphore(VkSemaphore Semaphore);
+
+    VkResult CompileShader(
+        VkShaderStageFlagBits Stage,
+        ComputeMode Mode,
+        VkPipeline_T const& Pipeline,
+        _In_reads_bytes_(Length) char const* Source,
+        _In_ size_t Length,
+        ComPtr<ID3DBlob>& Code);
+
+    // Creation-time context only. The cache can be destroyed immediately
+    // after pipeline creation, so never store its handle on the pipeline.
+    struct ComputeCompiler
+    {
+        VkDevice Device;
+        VkPipelineCache Cache;
+        bool CachedOnly;
+
+        VkResult Compile(
+            VkShaderStageFlagBits Stage,
+            VkPipeline_T const& Pipeline,
+            char const* Source,
+            size_t Length,
+            ComPtr<ID3DBlob>& Code) const;
+    };
+
+    VkResult CreateComputeShader(
+        ComputeCompiler const& Compiler,
+        _In_reads_bytes_(Length) char const* Source,
+        _In_ size_t Length,
+        VkPipeline_T& Pipeline);
+
+    VkResult Dispatch(
+        NativeDevice const& Native,
+        VkPipeline_T const& Pipeline,
+        ComputeBindings const& Bindings,
+        _In_ uint32_t X,
+        _In_ uint32_t Y,
+        _In_ uint32_t Z);
+
+    // A DMA often finishes well before a Windows scheduler tick. For longer
+    // waits DXGI can wake the caller without changing the timer resolution.
+    // Always recheck the actual D3D query before reporting completion.
+    class CompletionWait
+    {
+    private:
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point m_Start = Clock::now();
+        bool m_Queued = false;
+
+    public:
+        bool Continue(_In_ IUnknown* Device)
+        {
+            using std::chrono::milliseconds;
+            auto Elapsed = Clock::now() - this->m_Start;
+            if (Elapsed < std::chrono::microseconds(750))
+            {
+                ::SwitchToThread();
+                return true;
+            }
+            if (!this->m_Queued)
+            {
+                this->m_Queued = true;
+                ComPtr<IDXGIDevice2> Queue;
+                if (SUCCEEDED(Device->QueryInterface(IID_PPV_ARGS(&Queue))))
+                {
+                    HANDLE Event = ::CreateEventW(
+                        nullptr, FALSE, FALSE, nullptr);
+                    if (Event)
+                    {
+                        HRESULT Result = Queue->EnqueueSetEvent(Event);
+                        if (SUCCEEDED(Result))
+                        {
+                            auto Left = std::chrono::duration_cast<milliseconds>(
+                                this->m_Start + std::chrono::seconds(10) -
+                                Clock::now());
+                            bool Ready = Left.count() > 0 &&
+                                ::WaitForSingleObject(Event,
+                                    static_cast<DWORD>(Left.count())) ==
+                                WAIT_OBJECT_0;
+                            ::CloseHandle(Event);
+                            return Ready;
+                        }
+                        ::CloseHandle(Event);
+                    }
+                }
+            }
+            if (Elapsed < milliseconds(2))
+            {
+                ::SwitchToThread();
+            }
+            else
+            {
+                ::Sleep(1);
+            }
+            return Clock::now() - this->m_Start < std::chrono::seconds(10);
+        }
+    };
+
+    VkResult Complete(NativeDevice const& Native);
+
+    VkResult CreateBuffer(
+        NativeDevice const& Native,
+        _In_ uint32_t Bytes,
+        _In_ bool Staging,
+        NativeBuffer& Buffer,
+        _In_ bool Geometry = false);
+
+    void Upload(
+        NativeDevice const& Native,
+        NativeBuffer const& Destination,
+        _In_ uint32_t Offset,
+        _In_ uint32_t Bytes,
+        _In_reads_bytes_(Bytes) void const* Data);
+
+    void Copy(
+        NativeDevice const& Native,
+        NativeBuffer const& Source,
+        _In_ uint32_t SourceOffset,
+        NativeBuffer const& Destination,
+        _In_ uint32_t DestinationOffset,
+        _In_ uint32_t Bytes);
+
+    VkResult ReadStaging(
+        NativeDevice const& Native,
+        _In_ uint32_t Bytes,
+        _Out_writes_bytes_(Bytes) void* Data);
+
+    struct Transfer
+    {
+        VkDeviceMemory_T* Source = nullptr;
+        VkDeviceMemory_T* Destination = nullptr;
+        uint32_t SourceOffset = 0;
+        uint32_t DestinationOffset = 0;
+        uint32_t Bytes = 0;
+        uint32_t Pattern = 0;
+        void const* Update = nullptr;
+
+        VkResult Execute(NativeDevice const& Native) const;
+    };
+}
+
+static_assert(offsetof(VkInstance_T, Dispatch) == 0);
+static_assert(offsetof(VkPhysicalDevice_T, Dispatch) == 0);
+static_assert(offsetof(VkDevice_T, Dispatch) == 0);
+static_assert(offsetof(VkQueue_T, Dispatch) == 0);

@@ -1,0 +1,270 @@
+﻿/*
+ * PROJECT:    Yukari
+ * FILE:       ViewMapping.h
+ * PURPOSE:    Dynamic image-view channels and unnormalized coordinates
+ *
+ * LICENSE:    The MIT License
+ */
+
+#pragma once
+
+#include "Graphics.h"
+#include <cctype>
+#include <cstdlib>
+#include <string>
+
+namespace Yukari
+{
+    // Apply the view permutation to the typed result, after filtering and
+    // border selection. The table is indexed by SRV, not by sampler. In
+    // particular the same sampler can serve differently mapped images.
+    class ViewMapping
+    {
+    private:
+        using String = std::string;
+        static constexpr auto None = String::npos;
+
+        static size_t Delimiter(String const& Source, size_t Start,
+            bool Comma = false)
+        {
+            uint32_t Depth = 0;
+            for (auto I = Start; I < Source.size(); ++I)
+            {
+                auto C = Source[I];
+                if (C == '(' || C == '[')
+                {
+                    ++Depth;
+                }
+                else if (C == ')' || C == ']')
+                {
+                    if (!Depth)
+                    {
+                        return I;
+                    }
+                    --Depth;
+                }
+                else if (Comma && C == ',' && !Depth)
+                {
+                    return I;
+                }
+                else if (C == ';')
+                {
+                    break;
+                }
+            }
+            return None;
+        }
+
+        static bool Register(String const& Source, size_t Start,
+            uint32_t& Slot)
+        {
+            auto First = Source.c_str() + Start;
+            char* Last = nullptr;
+            Slot = ::strtoul(First, &Last, 10);
+            return First != Last && *Last == ')';
+        }
+
+        static void Coordinates(String& Source, size_t Open,
+            String const& Index, StageMap& Pipeline)
+        {
+            auto Start = Open + 1;
+            auto First = Delimiter(Source, Start, true);
+            if (First == None || Source[First] != ',')
+            {
+                return;
+            }
+            auto Sampler = Source.substr(Start, First - Start);
+            auto Declaration = "SamplerState " + Sampler + " : register(s";
+            auto At = Source.find(Declaration);
+            uint32_t Slot;
+            if (At == None || !Register(Source, At + Declaration.size(),
+                Slot) || Slot >= SamplerSlots)
+            {
+                return;
+            }
+            auto End = Delimiter(Source, First + 1, true);
+            if (End != None)
+            {
+                Pipeline.CoordinateMask |= 1u << Slot;
+                Source.insert(End, ", " + Index + ", " +
+                    std::to_string(Slot) + "u)");
+                Source.insert(First + 1, " YukariCoords(");
+            }
+        }
+
+        static bool Access(String& Source, StageMap& Pipeline,
+            String const& Name, uint32_t Slot, bool Normalize)
+        {
+            size_t At = 0;
+            while ((At = Source.find(Name, At)) != None)
+            {
+                auto Start = At;
+                At += Name.size();
+                if (Start && (Source[Start - 1] == '_' ||
+                    ::isalnum(static_cast<unsigned char>(Source[Start - 1]))))
+                {
+                    continue;
+                }
+                auto Index = std::to_string(SamplerSlots + Slot) + "u";
+                if (Source[At] == '[')
+                {
+                    auto End = Delimiter(Source, At + 1);
+                    if (End == None)
+                    {
+                        continue;
+                    }
+                    Index += " + uint(" + Source.substr(At + 1, End - At - 1) +
+                        ")";
+                    At = End + 1;
+                }
+                // Integer point calls have already been lowered to helpers
+                // by SampleCompiler. Map their border returns as well.
+                bool Point = Name.find("YukariInteger") == 0 &&
+                    Source.compare(At, 6, "Sample") == 0;
+                if (!Point && Source[At] != '.')
+                {
+                    continue;
+                }
+                auto Begin = Point ? At : At + 1;
+                auto Open = Source.find_first_of("(;\n", Begin);
+                if (Open == None || Source[Open] != '(' || (Point &&
+                    Source.compare(Open + 1, Name.size(), Name)))
+                {
+                    continue;
+                }
+                auto Method = Source.substr(Begin, Open - Begin);
+                if (Method != "Sample" && Method != "SampleLevel" &&
+                    Method != "SampleBias" && Method != "SampleGrad" &&
+                    Method != "Load")
+                {
+                    continue;
+                }
+                if (Normalize && Method != "Load" && !Point)
+                {
+                    Coordinates(Source, Open, Index, Pipeline);
+                }
+                auto Close = Delimiter(Source, Open + 1);
+                if (Close == None)
+                {
+                    return false;
+                }
+                String Prefix = "YukariChannels(";
+                Source.insert(Close + 1, ", " + Index + ")");
+                Source.insert(Start, Prefix);
+                At = Open + Prefix.size() + 1;
+                Pipeline.ViewTable = true;
+            }
+            return true;
+        }
+
+    public:
+        static bool Apply(String& Source, StageMap& Pipeline, bool Compute)
+        {
+            auto First = Compute ? FirstTexture : 0u;
+            auto Count = Compute ? SamplerSlots : FirstRead;
+            String const Marker = " : register(t";
+            size_t At = 0;
+            while ((At = Source.find(Marker, At)) != None)
+            {
+                auto NameEnd = At;
+                At += Marker.size();
+                uint32_t Slot;
+                if (!Register(Source, At, Slot) || Slot < First ||
+                    Slot >= First + Count)
+                {
+                    continue;
+                }
+                auto Line = Source.rfind('\n', NameEnd) + 1;
+                auto Start = Source.rfind(' ', NameEnd - 1) + 1;
+                bool Texels = !Source.compare(Line, 7, "Buffer<");
+                if (Start <= Line || (!Texels && Source.compare(Line, 7,
+                    "Texture")))
+                {
+                    continue;
+                }
+                auto Type = Source.substr(Line, Start - Line);
+                auto Name = Source.substr(Start, NameEnd - Start);
+                Name.resize(Name.find('[') == None ? Name.size() :
+                    Name.find('['));
+                if (Texels)
+                {
+                    // Buffer.GetDimensions requires SM5. Use the exact
+                    // descriptor range, not the containing allocation.
+                    auto Find = "spvTextureSize(" + Name + ", ";
+                    auto Call = "YukariTexels(" +
+                        std::to_string(SamplerSlots + Slot - First) + "u, ";
+                    size_t Pos = At;
+                    while ((Pos = Source.find(Find, Pos)) != None)
+                    {
+                        Source.replace(Pos, Find.size(), Call);
+                        Pos += Call.size();
+                        Pipeline.ViewTable = true;
+                    }
+                    continue;
+                }
+                bool Normalize = Type.find("Texture1D<") == 0 ||
+                    Type.find("Texture2D<") == 0;
+                if (!Name.empty() && !Access(Source, Pipeline, Name,
+                    Slot - First, Normalize))
+                {
+                    return false;
+                }
+            }
+            if (!Pipeline.ViewTable)
+            {
+                return true;
+            }
+            String Body;
+            if (!Pipeline.PointMask)
+            {
+                Body = "Buffer<uint4> YukariPointStates : register(t" +
+                    std::to_string(PointSlot) + ");\n";
+            }
+            else
+            {
+                // Declare the shared table before both sets of helpers.
+                auto Begin = Source.find("Buffer<uint4> YukariPointStates");
+                auto End = Source.find(';', Begin);
+                if (End == None)
+                {
+                    return false;
+                }
+                Body = Source.substr(Begin, End + 1 - Begin) + "\n";
+                Source.erase(Begin, End + 1 - Begin);
+            }
+            for (String Type : { "float4", "uint4", "int4" })
+            {
+                Body += Type + " YukariChannels(" + Type + " V, uint I)\n{\n"
+                    "    uint4 View = YukariPointStates[I];\n"
+                    "    uint M = View.x;\n"
+                    "    if (View.w == 1u) V.y = 0;\n"
+                    "    if (View.w <= 2u) V.z = 0;\n"
+                    "    if (View.w <= 3u) V.w = 1;\n"
+                    "    uint4 C = (M.xxxx >> uint4(0, 3, 6, 9)) & 7u;\n"
+                    "    return C == 0u ? V : C == 1u ? (" + Type + ")0 :\n"
+                    "        C == 2u ? (" + Type + ")1 : C == 3u ? V.xxxx :\n"
+                    "        C == 4u ? V.yyyy : C == 5u ? V.zzzz : V.wwww;\n"
+                    "}\n";
+            }
+            Body += R"(
+uint YukariTexels(uint I, uint Level, out uint Param)
+{
+    Param = 0u;
+    return YukariPointStates[I].y;
+}
+float YukariCoords(float U, uint I, uint S)
+{
+    return (YukariPointStates[S].x & 512u) ?
+        U / float(YukariPointStates[I].y) : U;
+}
+float2 YukariCoords(float2 UV, uint I, uint S)
+{
+    return (YukariPointStates[S].x & 512u) ?
+        UV / float2(YukariPointStates[I].yz) : UV;
+}
+)";
+            Source.insert(0, Body);
+            return true;
+        }
+    };
+}

@@ -1,0 +1,314 @@
+﻿/*
+ * PROJECT:    Yukari
+ * FILE:       Device.cpp
+ * PURPOSE:    Logical devices and their ordered submission queues
+ *
+ * LICENSE:    The MIT License
+ */
+
+#include "YukariCore.h"
+#include <cstring>
+
+// Only the selected queue uses the native context until its work, staging
+// reads and completion checks finish. If both priorities are waiting, the
+// high class may bypass a waiting low class once, never indefinitely.
+Yukari::Submission::Submission(VkQueue Queue) : Device(Queue->Device)
+{
+    static_assert(QueuePriorities == 2);
+    auto& State = *this->Device;
+    std::unique_lock<std::mutex> Lock(State.SubmissionMutex);
+    auto Level = Queue->Priority;
+    ++State.Waiting[Level];
+    State.Available.wait(Lock, [&]()
+    {
+        auto First = State.YieldToLow ? 0u : 1u;
+        return !State.Busy && (Level == First || !State.Waiting[First]);
+    });
+    --State.Waiting[Level];
+    State.YieldToLow = Level && State.Waiting[0];
+    State.Busy = true;
+}
+
+Yukari::Submission::~Submission()
+{
+    auto& State = *this->Device;
+    std::lock_guard<std::mutex> Lock(State.SubmissionMutex);
+    State.Busy = false;
+    State.Available.notify_all();
+}
+
+static bool UnsupportedFeatures(VkBaseInStructure const* Next)
+{
+    switch (Next->sType)
+    {
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES:
+    {
+        auto Info = reinterpret_cast<VkPhysicalDevice16BitStorageFeatures const*>(
+            Next);
+        return Info->storageBuffer16BitAccess ||
+            Info->uniformAndStorageBuffer16BitAccess ||
+            Info->storagePushConstant16 || Info->storageInputOutput16;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES:
+    {
+        auto Info = reinterpret_cast<VkPhysicalDeviceMultiviewFeatures const*>(
+            Next);
+        return Info->multiview || Info->multiviewGeometryShader ||
+            Info->multiviewTessellationShader;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES:
+    {
+        using Features = VkPhysicalDeviceVariablePointersFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->variablePointers || Info->variablePointersStorageBuffer;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES:
+        return reinterpret_cast<VkPhysicalDeviceProtectedMemoryFeatures const*>(
+            Next)->protectedMemory != VK_FALSE;
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES:
+        return reinterpret_cast<
+            VkPhysicalDeviceSamplerYcbcrConversionFeatures const*>(
+                Next)->samplerYcbcrConversion != VK_FALSE;
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES:
+        return reinterpret_cast<
+            VkPhysicalDeviceShaderDrawParametersFeatures const*>(
+                Next)->shaderDrawParameters != VK_FALSE;
+    default:
+        return false;
+    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
+    VkPhysicalDevice physicalDevice,
+    VkDeviceCreateInfo const* pCreateInfo,
+    VkAllocationCallbacks const* pAllocator,
+    VkDevice* pDevice)
+{
+    *pDevice = VK_NULL_HANDLE;
+    bool Swapchain = false;
+    bool ControlExtension = false;
+    bool CacheControl = false;
+    bool MirrorClamp = false;
+    bool HostResetExtension = false;
+    bool HostQueryReset = false;
+    for (uint32_t N = 0; N < pCreateInfo->enabledExtensionCount; ++N)
+    {
+        auto Name = pCreateInfo->ppEnabledExtensionNames[N];
+        if (!::strcmp(Name, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+        {
+            Swapchain = true;
+        }
+        else if (!::strcmp(Name,
+            VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME))
+        {
+            MirrorClamp = true;
+        }
+        else if (!::strcmp(Name, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME))
+        {
+            HostResetExtension = true;
+        }
+        else if (!::strcmp(Name,
+            VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME))
+        {
+            ControlExtension = true;
+        }
+        else
+        {
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        }
+    }
+    if (pCreateInfo->flags || pCreateInfo->queueCreateInfoCount != 1)
+    {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkDeviceQueueCreateInfo const& Queue = pCreateInfo->pQueueCreateInfos[0];
+    if (Queue.flags || Queue.queueFamilyIndex || !Queue.queueCount ||
+        Queue.queueCount > Yukari::MaxQueues || !Queue.pQueuePriorities)
+    {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    VkPhysicalDeviceFeatures const* Requested = pCreateInfo->pEnabledFeatures;
+    for (auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
+        Next; Next = Next->pNext)
+    {
+        if (::UnsupportedFeatures(Next))
+        {
+            Yukari::Trace("Unsupported feature structure %u", Next->sType);
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        if (Next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+        {
+            Requested = &reinterpret_cast<VkPhysicalDeviceFeatures2 const*>(
+                Next)->features;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES)
+        {
+            using Reset = VkPhysicalDeviceHostQueryResetFeatures;
+            HostQueryReset = reinterpret_cast<Reset const*>(Next)->
+                hostQueryReset != VK_FALSE;
+            if (HostQueryReset && !HostResetExtension)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+        }
+        else if (ControlExtension && Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES)
+        {
+            using Control = VkPhysicalDevicePipelineCreationCacheControlFeatures;
+            auto Features = reinterpret_cast<Control const*>(Next);
+            CacheControl = Features->pipelineCreationCacheControl != 0;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO)
+        {
+            auto Group = reinterpret_cast<VkDeviceGroupDeviceCreateInfo const*>(
+                Next);
+            if (Group->physicalDeviceCount > 1 ||
+                (Group->physicalDeviceCount &&
+                    Group->pPhysicalDevices[0] != physicalDevice))
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+        }
+    }
+    VkPhysicalDeviceFeatures Enabled = {};
+    if (Requested && Requested->robustBufferAccess)
+    {
+        Enabled.robustBufferAccess = VK_TRUE;
+    }
+    if (Requested && Requested->depthBiasClamp)
+    {
+        Enabled.depthBiasClamp = VK_TRUE;
+    }
+    if (Requested && Requested->shaderInt16)
+    {
+        Enabled.shaderInt16 = VK_TRUE;
+    }
+    if (Requested && Requested->textureCompressionETC2)
+    {
+        Enabled.textureCompressionETC2 = VK_TRUE;
+    }
+    if (Requested && ::memcmp(Requested, &Enabled, sizeof(Enabled)))
+    {
+        Yukari::Trace("vkCreateDevice rejected unsupported feature");
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+
+    VkDevice Device = Yukari::Allocate<VkDevice_T>(
+        pAllocator,
+        VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+    if (!Device)
+    {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    ::set_loader_magic_value(Device);
+    Device->QueueCount = Queue.queueCount;
+    for (uint32_t N = 0; N < Device->QueueCount; ++N)
+    {
+        auto& Handle = Device->Queues[N];
+        ::set_loader_magic_value(&Handle);
+        Handle.Device = Device;
+        Handle.Index = N;
+        Handle.Priority = Queue.pQueuePriorities[N] >= 0.5f ? 1u : 0u;
+        Yukari::Trace("Queue create index=%u priority=%u", N,
+            Handle.Priority);
+    }
+    Device->PhysicalDevice = physicalDevice;
+    Device->Swapchain = Swapchain;
+    Device->MirrorClamp = MirrorClamp;
+    Device->HostResetExtension = HostResetExtension;
+    Device->HostQueryReset = HostQueryReset;
+    Device->CacheControl = CacheControl;
+    Device->Robust = Enabled.robustBufferAccess != VK_FALSE;
+    VkResult Result = Yukari::OpenAdapter(physicalDevice, Device->Native);
+    if (Result != VK_SUCCESS || Device->Native.Bgra != physicalDevice->Bgra ||
+        Device->Native.Compute != physicalDevice->Compute)
+    {
+        Yukari::Free(Device, pAllocator);
+        return Result != VK_SUCCESS ? Result : VK_ERROR_INITIALIZATION_FAILED;
+    }
+    Result = Yukari::CreateBuffer(
+        Device->Native,
+        Yukari::TransferBytes,
+        false,
+        Device->Native.Scratch);
+    if (Result == VK_SUCCESS)
+    {
+        Result = Yukari::CreateBuffer(
+            Device->Native,
+            Yukari::TransferBytes,
+            true,
+            Device->Native.Staging);
+    }
+    if (Result != VK_SUCCESS)
+    {
+        Yukari::Free(Device, pAllocator);
+        return Result;
+    }
+    Yukari::TraceModules("device");
+    Yukari::Trace("Device robustBufferAccess=%u", Device->Robust ? 1u : 0u);
+    Yukari::Trace(
+        "vkCreateDevice queues=%u compute=%u swapchain=%u cacheControl=%u",
+        Device->QueueCount,
+        Device->Native.Compute != Yukari::ComputeMode::Unavailable ? 1u : 0u,
+        Swapchain ? 1u : 0u, CacheControl ? 1u : 0u);
+    *pDevice = Device;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
+    VkDevice device,
+    VkAllocationCallbacks const* pAllocator)
+{
+    if (device)
+    {
+        Yukari::DropWork(device);
+        Yukari::Free(device, pAllocator);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(
+    VkDevice device,
+    uint32_t queueFamilyIndex,
+    uint32_t queueIndex,
+    VkQueue* pQueue)
+{
+    *pQueue = !queueFamilyIndex && queueIndex < device->QueueCount ?
+        &device->Queues[queueIndex] : nullptr;
+    Yukari::Trace("vkGetDeviceQueue family=%u index=%u valid=%u",
+        queueFamilyIndex, queueIndex, *pQueue ? 1u : 0u);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue)
+{
+    auto Device = queue->Device;
+    std::unique_lock<std::mutex> Lock(Device->SubmissionMutex);
+    Device->Available.wait(Lock, [queue]()
+    {
+        return !queue->Pending || queue->Device->Lost;
+    });
+    return Device->Lost ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice device)
+{
+    std::unique_lock<std::mutex> Lock(device->SubmissionMutex);
+    device->Available.wait(Lock, [device]()
+    {
+        if (device->Busy || device->Waiting[0] || device->Waiting[1])
+        {
+            return false;
+        }
+        for (uint32_t I = 0; I < device->QueueCount; ++I)
+        {
+            if (device->Queues[I].Pending && !device->Lost)
+            {
+                return false;
+            }
+        }
+        return true;
+    });
+    return device->Lost ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}

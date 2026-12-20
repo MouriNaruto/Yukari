@@ -1,0 +1,107 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <MileWindowsHelpersNoCppWinRTHelpers>true</MileWindowsHelpersNoCppWinRTHelpers>
+    <YukariHeaders>$(MSBuildThisFileDirectory)Vulkan-Headers\include</YukariHeaders>
+    <YukariCross>$(MSBuildThisFileDirectory)SPIRV-Cross\</YukariCross>
+    <IncludePath>$(MSBuildThisFileDirectory);$(IncludePath)</IncludePath>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <!-- Track the header root on the CL command line, not just in INCLUDE. -->
+      <AdditionalIncludeDirectories>$(YukariHeaders);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ProcessorNumber>4</ProcessorNumber>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;VK_USE_PLATFORM_WIN32_KHR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Link>
+      <ModuleDefinitionFile>$(MSBuildThisFileDirectory)YukariCore.def</ModuleDefinitionFile>
+      <AdditionalDependencies>dxgi.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="$(MSBuildThisFileDirectory)YukariCore.h" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)YukariCore.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Adapter.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Dispatch.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Instance.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Properties2.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Vulkan11.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Device.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Memory.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Transfer.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Sync.cpp" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Queries.h" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Queries.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Surface.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Image.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)RenderPass.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Descriptors.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Pipeline.cpp" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Graphics.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)AttachmentViews.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)GraphicsReads.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)SampleArray.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Etc.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PrimitiveList.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PackedColor.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PointSampling.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ViewMapping.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)IntegerDivision.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Integer16.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ComputeStorage.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Coverage.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)GroupPhases.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)BufferArrays.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)AtomicOrder.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)OrderedGroups.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)LaneState.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PhaseStorage.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Checkpoints.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Resumable.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Subgroups.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)WorkgroupMemory.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ComputeEntry.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ComputeSelections.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)VectorComponents.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)BFloatStorage.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ComputeCalls.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)BlockCopies.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PhaseLoops.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)TileExchange.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)StorageAccess.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ScalarMath.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)StorageWrites.h" />
+    <None Include="$(MSBuildThisFileDirectory)YukariCore.def" />
+    <Manifest Include="$(MSBuildThisFileDirectory)$(MileProjectManifestFile)" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="$(MSBuildThisFileDirectory)Commands.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Compiler.cpp" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)CompilerLoader.h" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)CompilerLoader.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Fence.cpp" />
+    <ClInclude Include="$(YukariHeaders)\vulkan\*.h;$(YukariHeaders)\vk_video\*.h" />
+    <ClInclude Include="$(YukariCross)*.h;$(YukariCross)*.hpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Shader.cpp">
+      <AdditionalIncludeDirectories>$(YukariCross);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="$(YukariCross)spirv_cfg.cpp;$(YukariCross)spirv_cross.cpp;$(YukariCross)spirv_cross_parsed_ir.cpp;$(YukariCross)spirv_glsl.cpp;$(YukariCross)spirv_hlsl.cpp;$(YukariCross)spirv_parser.cpp">
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+  </ItemGroup>
+  <Target Name="YukariCopyDriverManifest" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)$(TargetName).json" DestinationFiles="$(OutDir)$(TargetName).json" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
+    <PackageReference Include="Mile.Windows.Helpers">
+      <Version>1.0.1485</Version>
+    </PackageReference>
+    <PackageReference Include="Mile.Windows.UniCrt">
+      <Version>1.2.410</Version>
+    </PackageReference>
+  </ItemGroup>
+</Project>

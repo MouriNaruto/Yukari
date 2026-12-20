@@ -1,0 +1,219 @@
+﻿/*
+ * PROJECT:    Yukari
+ * FILE:       Adapter.cpp
+ * PURPOSE:    Select and verify one DXGI adapter for an ICD instance
+ *
+ * LICENSE:    The MIT License
+ */
+
+#include "YukariCore.h"
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+namespace
+{
+    template<DWORD Capacity>
+    bool ReadSetting(
+        _In_z_ wchar_t const* Name,
+        wchar_t (&Value)[Capacity])
+    {
+        ::SetLastError(ERROR_SUCCESS);
+        DWORD Length = ::GetEnvironmentVariableW(Name, Value, Capacity);
+        if (!Length)
+        {
+            DWORD Error = ::GetLastError();
+            return Error == ERROR_SUCCESS || Error == ERROR_ENVVAR_NOT_FOUND;
+        }
+        return Length < Capacity;
+    }
+
+    HRESULT SelectAdapter(Yukari::ComPtr<IDXGIAdapter1>& Adapter)
+    {
+        wchar_t Level[8] = {};
+        wchar_t Backend[16] = {};
+        wchar_t Index[16] = {};
+        if (!::ReadSetting(L"YUKARI_FEATURE_LEVEL", Level) ||
+            (Level[0] && ::wcscmp(Level, L"10_0")) ||
+            !::ReadSetting(L"YUKARI_BACKEND", Backend) ||
+            !::ReadSetting(L"YUKARI_ADAPTER_INDEX", Index))
+        {
+            return E_INVALIDARG;
+        }
+        if (!::wcscmp(Backend, L"warp"))
+        {
+            if (Index[0])
+            {
+                return E_INVALIDARG;
+            }
+            Yukari::Trace("Selected warp");
+            return S_OK;
+        }
+        if (Backend[0] && ::wcscmp(Backend, L"hardware"))
+        {
+            return E_INVALIDARG;
+        }
+
+        UINT Ordinal = 0;
+        for (wchar_t const* Digit = Index; *Digit; ++Digit)
+        {
+            if (*Digit < L'0' || *Digit > L'9')
+            {
+                return E_INVALIDARG;
+            }
+            UINT Value = *Digit - L'0';
+            if (Ordinal > (UINT_MAX - Value) / 10)
+            {
+                return E_INVALIDARG;
+            }
+            Ordinal = Ordinal * 10 + Value;
+        }
+        Yukari::ComPtr<IDXGIFactory1> Factory;
+        HRESULT Result = ::CreateDXGIFactory1(IID_PPV_ARGS(&Factory));
+        if (FAILED(Result))
+        {
+            return Result;
+        }
+        Yukari::Trace("Selected hardware index=%u", Ordinal);
+        return Factory->EnumAdapters1(Ordinal, Adapter.GetAddressOf());
+    }
+
+    HRESULT GetDescription(
+        _In_ IDXGIDevice* Device,
+        _Out_ DXGI_ADAPTER_DESC1* Description)
+    {
+        Yukari::ComPtr<IDXGIAdapter> Adapter;
+        HRESULT Result = Device->GetAdapter(Adapter.GetAddressOf());
+        if (FAILED(Result))
+        {
+            return Result;
+        }
+        Yukari::ComPtr<IDXGIAdapter1> Actual;
+        Result = Adapter.As(&Actual);
+        return FAILED(Result) ? Result : Actual->GetDesc1(Description);
+    }
+}
+
+VkResult Yukari::OpenAdapter(
+    VkPhysicalDevice PhysicalDevice,
+    NativeDevice& Native)
+{
+    HRESULT Result = CreateNativeDevice(PhysicalDevice->Adapter.Get(), Native);
+    DXGI_ADAPTER_DESC1 Actual = {};
+    if (SUCCEEDED(Result))
+    {
+        Result = ::GetDescription(Native.Device.Get(), &Actual);
+    }
+    if (FAILED(Result))
+    {
+        Trace("Native device creation failed: 0x%08lX", Result);
+        return Result == E_OUTOFMEMORY ? VK_ERROR_OUT_OF_HOST_MEMORY :
+            VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    bool Software = (Actual.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+    LUID Expected = PhysicalDevice->Description.AdapterLuid;
+    bool SameAdapter = Expected.LowPart == Actual.AdapterLuid.LowPart &&
+        Expected.HighPart == Actual.AdapterLuid.HighPart;
+    if (Software != !PhysicalDevice->Adapter ||
+        (PhysicalDevice->IdentityKnown && !SameAdapter))
+    {
+        Trace("Unexpected adapter; no fallback");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (!PhysicalDevice->IdentityKnown)
+    {
+        PhysicalDevice->Description = Actual;
+        PhysicalDevice->IdentityKnown = true;
+    }
+    // Use the adapter of the actual D3D device, including the one chosen
+    // by WARP. Reserve space for the Vulkan name's suffix and terminator.
+    char Name[3 * ARRAYSIZE(Actual.Description) + 1] = {};
+    Actual.Description[ARRAYSIZE(Actual.Description) - 1] = L'\0';
+    if (!::WideCharToMultiByte(CP_UTF8, 0, Actual.Description, -1, Name,
+            sizeof(Name), nullptr, nullptr) || !Name[0])
+    {
+        ::strcpy_s(Name, "Unknown adapter");
+    }
+    // The discovery probe runs before publication. Subsequent logical
+    // devices never rewrite the name. Log the full DXGI description even
+    // if a shorter UTF-8 prefix is needed for VkPhysicalDeviceProperties.
+    if (!PhysicalDevice->Name[0])
+    {
+        constexpr char Suffix[] = ", NOT CONFORMANT)";
+        size_t Limit = sizeof(PhysicalDevice->Name) - ::strlen(DeviceName) -
+            2 - sizeof(Suffix);
+        while (Limit && (Name[Limit] & 0xc0) == 0x80)
+        {
+            --Limit;
+        }
+        ::sprintf_s(PhysicalDevice->Name, "%s (%.*s%s", DeviceName,
+            static_cast<int>(Limit), Name, Suffix);
+    }
+    Trace(
+        "Adapter type=%s vendor=0x%04X device=0x%04X "
+        "luid=%08lX:%08lX compute=%u name=%s",
+        Software ? "warp" : "hardware",
+        Actual.VendorId,
+        Actual.DeviceId,
+        Actual.AdapterLuid.HighPart,
+        Actual.AdapterLuid.LowPart,
+        Native.Compute != ComputeMode::Unavailable ? 1u : 0u,
+        Name);
+    char const* Mode = "unavailable";
+    if (Native.Compute == ComputeMode::IndependentVertices)
+    {
+        Mode = "independent-vertices";
+    }
+    else if (Native.Compute == ComputeMode::DirectCompute)
+    {
+        Mode = "direct-compute";
+    }
+    Trace("Compute mode=%s", Mode);
+    Trace("BGRA storage=%s", Native.Bgra ? "native" : "rgba-swizzle");
+    return VK_SUCCESS;
+}
+
+VkResult Yukari::DiscoverAdapter(VkPhysicalDevice PhysicalDevice)
+{
+    HRESULT Result = ::SelectAdapter(PhysicalDevice->Adapter);
+    if (SUCCEEDED(Result) && PhysicalDevice->Adapter)
+    {
+        DXGI_ADAPTER_DESC1& Description = PhysicalDevice->Description;
+        Result = PhysicalDevice->Adapter->GetDesc1(&Description);
+        PhysicalDevice->IdentityKnown = SUCCEEDED(Result);
+        if (Description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+        {
+            Result = DXGI_ERROR_UNSUPPORTED;
+        }
+    }
+    if (FAILED(Result))
+    {
+        Trace("Adapter selection failed: 0x%08lX", Result);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    NativeDevice Probe;
+    VkResult Status = OpenAdapter(PhysicalDevice, Probe);
+    if (Status == VK_SUCCESS)
+    {
+        PhysicalDevice->Compute = Probe.Compute;
+        PhysicalDevice->Bgra = Probe.Bgra;
+        PhysicalDevice->Samples = Probe.Samples;
+        // Bound the shared allocation budget independently of free VRAM.
+        // Leave room for the contiguous mirror, native backing and views.
+        MEMORYSTATUSEX Memory = {};
+        Memory.dwLength = sizeof(Memory);
+        auto& Bytes = PhysicalDevice->HeapBytes;
+        if (sizeof(void*) == 8 && ::GlobalMemoryStatusEx(&Memory))
+        {
+            while (Bytes < 8ull * 1024 * 1024 * 1024 &&
+                2 * Bytes <= Memory.ullTotalPhys / 3)
+            {
+                Bytes *= 2;
+            }
+        }
+        Trace("Heap bytes=%llu allocation=%u part=%u", Bytes,
+            MaxResourceBytes, PartBytes);
+    }
+    return Status;
+}
