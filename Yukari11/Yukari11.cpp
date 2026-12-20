@@ -15,7 +15,7 @@ Yukari::BackendInfo const Yukari::Backend =
 };
 
 HRESULT Yukari::CreateNativeDevice(
-    _In_opt_ IDXGIAdapter1* Adapter,
+    _In_opt_ IDXGIAdapter* Adapter,
     NativeDevice& Native)
 {
     D3D_FEATURE_LEVEL const Requested = D3D_FEATURE_LEVEL_10_0;

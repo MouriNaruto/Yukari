@@ -258,7 +258,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
     VkPhysicalDevice physicalDevice,
     VkPhysicalDeviceProperties* pProperties)
 {
-    DXGI_ADAPTER_DESC1 const& Description = physicalDevice->Description;
+    DXGI_ADAPTER_DESC const& Description = physicalDevice->Description;
     *pProperties = {};
     pProperties->apiVersion = Yukari::ApiVersion;
     // The core field has three components. The driver properties query

@@ -15,7 +15,7 @@ Yukari::BackendInfo const Yukari::Backend =
 };
 
 HRESULT Yukari::CreateNativeDevice(
-    _In_opt_ IDXGIAdapter1* Adapter,
+    _In_opt_ IDXGIAdapter* Adapter,
     NativeDevice& Native)
 {
     ComPtr<ID3D10Device> Device;
@@ -33,11 +33,20 @@ HRESULT Yukari::CreateNativeDevice(
 
     ComPtr<ID3D10Device1> Extended;
     Result = Device.As(&Extended);
-    if (FAILED(Result))
+    D3D10_FEATURE_LEVEL1 Level = D3D10_FEATURE_LEVEL_10_0;
+    if (Result == E_NOINTERFACE)
+    {
+        // The original D3D10CreateDevice contract is exactly 10.0.
+        Trace("D3D10.0 runtime without ID3D10Device1");
+    }
+    else if (FAILED(Result))
     {
         return Result;
     }
-    D3D10_FEATURE_LEVEL1 Level = Extended->GetFeatureLevel();
+    else
+    {
+        Level = Extended->GetFeatureLevel();
+    }
     Trace("D3D10CreateDevice requested=0xA000 actual=0x%04X", Level);
     if (Level != D3D10_FEATURE_LEVEL_10_0)
     {

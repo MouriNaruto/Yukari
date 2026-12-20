@@ -28,7 +28,7 @@ namespace
         return Length < Capacity;
     }
 
-    HRESULT SelectAdapter(Yukari::ComPtr<IDXGIAdapter1>& Adapter)
+    HRESULT SelectAdapter(Yukari::ComPtr<IDXGIAdapter>& Adapter)
     {
         wchar_t Level[8] = {};
         wchar_t Backend[16] = {};
@@ -68,29 +68,57 @@ namespace
             }
             Ordinal = Ordinal * 10 + Value;
         }
-        Yukari::ComPtr<IDXGIFactory1> Factory;
-        HRESULT Result = ::CreateDXGIFactory1(IID_PPV_ARGS(&Factory));
-        if (FAILED(Result))
+        // DXGI 1.0 has no CreateDXGIFactory1 export. Keep the 1.1
+        // enumeration order where available, without importing that symbol.
+        auto Module = ::GetModuleHandleW(L"dxgi.dll");
+        auto Create = reinterpret_cast<decltype(&::CreateDXGIFactory1)>(
+            ::GetProcAddress(Module, "CreateDXGIFactory1"));
+        Yukari::Trace("Selected hardware index=%u", Ordinal);
+        if (Create)
         {
+            Yukari::ComPtr<IDXGIFactory1> Factory;
+            HRESULT Result = Create(IID_PPV_ARGS(&Factory));
+            if (FAILED(Result))
+            {
+                return Result;
+            }
+            Yukari::ComPtr<IDXGIAdapter1> Selected;
+            Result = Factory->EnumAdapters1(Ordinal, Selected.GetAddressOf());
+            Adapter = Selected;
             return Result;
         }
-        Yukari::Trace("Selected hardware index=%u", Ordinal);
-        return Factory->EnumAdapters1(Ordinal, Adapter.GetAddressOf());
+        Yukari::ComPtr<IDXGIFactory> Factory;
+        HRESULT Result = ::CreateDXGIFactory(IID_PPV_ARGS(&Factory));
+        Yukari::Trace("DXGI 1.0 adapter enumeration");
+        return FAILED(Result) ? Result :
+            Factory->EnumAdapters(Ordinal, Adapter.GetAddressOf());
     }
 
     HRESULT GetDescription(
-        _In_ IDXGIDevice* Device,
-        _Out_ DXGI_ADAPTER_DESC1* Description)
+        _In_ IDXGIAdapter* Adapter,
+        _Out_ DXGI_ADAPTER_DESC& Description,
+        _Out_ bool& Software)
     {
-        Yukari::ComPtr<IDXGIAdapter> Adapter;
-        HRESULT Result = Device->GetAdapter(Adapter.GetAddressOf());
+        Software = false;
+        HRESULT Result = Adapter->GetDesc(&Description);
         if (FAILED(Result))
         {
             return Result;
         }
-        Yukari::ComPtr<IDXGIAdapter1> Actual;
-        Result = Adapter.As(&Actual);
-        return FAILED(Result) ? Result : Actual->GetDesc1(Description);
+        Yukari::ComPtr<IDXGIAdapter1> Extended;
+        Result = Adapter->QueryInterface(IID_PPV_ARGS(&Extended));
+        if (Result == E_NOINTERFACE)
+        {
+            // DXGI 1.0 enumerates hardware only and has no software flag.
+            return S_OK;
+        }
+        DXGI_ADAPTER_DESC1 Details = {};
+        if (SUCCEEDED(Result))
+        {
+            Result = Extended->GetDesc1(&Details);
+            Software = (Details.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+        }
+        return Result;
     }
 }
 
@@ -99,10 +127,16 @@ VkResult Yukari::OpenAdapter(
     NativeDevice& Native)
 {
     HRESULT Result = CreateNativeDevice(PhysicalDevice->Adapter.Get(), Native);
-    DXGI_ADAPTER_DESC1 Actual = {};
+    DXGI_ADAPTER_DESC Actual = {};
+    ComPtr<IDXGIAdapter> Adapter;
+    bool Software = false;
     if (SUCCEEDED(Result))
     {
-        Result = ::GetDescription(Native.Device.Get(), &Actual);
+        Result = Native.Device->GetAdapter(Adapter.GetAddressOf());
+    }
+    if (SUCCEEDED(Result))
+    {
+        Result = ::GetDescription(Adapter.Get(), Actual, Software);
     }
     if (FAILED(Result))
     {
@@ -111,7 +145,6 @@ VkResult Yukari::OpenAdapter(
             VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    bool Software = (Actual.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
     LUID Expected = PhysicalDevice->Description.AdapterLuid;
     bool SameAdapter = Expected.LowPart == Actual.AdapterLuid.LowPart &&
         Expected.HighPart == Actual.AdapterLuid.HighPart;
@@ -179,10 +212,11 @@ VkResult Yukari::DiscoverAdapter(VkPhysicalDevice PhysicalDevice)
     HRESULT Result = ::SelectAdapter(PhysicalDevice->Adapter);
     if (SUCCEEDED(Result) && PhysicalDevice->Adapter)
     {
-        DXGI_ADAPTER_DESC1& Description = PhysicalDevice->Description;
-        Result = PhysicalDevice->Adapter->GetDesc1(&Description);
+        bool Software = false;
+        Result = ::GetDescription(PhysicalDevice->Adapter.Get(),
+            PhysicalDevice->Description, Software);
         PhysicalDevice->IdentityKnown = SUCCEEDED(Result);
-        if (Description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+        if (SUCCEEDED(Result) && Software)
         {
             Result = DXGI_ERROR_UNSUPPORTED;
         }

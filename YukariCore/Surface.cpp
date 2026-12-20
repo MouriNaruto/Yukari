@@ -128,13 +128,30 @@ namespace
         Description.BufferCount = 2;
         Description.OutputWindow = Swapchain.Window;
         Description.Windowed = TRUE;
-        Description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        HRESULT Result = Factory->CreateSwapChain(
-            Device,
-            &Description,
-            &Swapchain.Chain);
+        // A downlevel platform update may expose IDXGIFactory2 without
+        // windowed flip support. The Vulkan images are not DXGI buffers:
+        // a single discard buffer suffices for the same FIFO copy path.
+        Yukari::ComPtr<IDXGIFactory2> Extended;
+        HRESULT Result = Factory.As(&Extended);
         if (SUCCEEDED(Result))
         {
+            Description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            Result = Factory->CreateSwapChain(Device, &Description,
+                &Swapchain.Chain);
+        }
+        if (Result == E_NOINTERFACE || Result == DXGI_ERROR_UNSUPPORTED ||
+            Result == DXGI_ERROR_INVALID_CALL || Result == E_INVALIDARG ||
+            Result == E_NOTIMPL)
+        {
+            Description.BufferCount = 1;
+            Description.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            Result = Factory->CreateSwapChain(Device, &Description,
+                &Swapchain.Chain);
+        }
+        if (SUCCEEDED(Result))
+        {
+            Yukari::Trace("DXGI swap effect=%u buffers=%u",
+                Description.SwapEffect, Description.BufferCount);
             Result = Factory->MakeWindowAssociation(
                 Swapchain.Window,
                 DXGI_MWA_NO_ALT_ENTER);

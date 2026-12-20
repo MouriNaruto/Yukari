@@ -225,7 +225,7 @@ namespace Yukari
     extern BackendInfo const Backend;
 
     HRESULT CreateNativeDevice(
-        _In_opt_ IDXGIAdapter1* Adapter,
+        _In_opt_ IDXGIAdapter* Adapter,
         NativeDevice& Native);
 
     VkResult DiscoverAdapter(VkPhysicalDevice PhysicalDevice);
@@ -325,8 +325,8 @@ namespace Yukari
 struct VkPhysicalDevice_T
 {
     VK_LOADER_DATA Dispatch = {};
-    Yukari::ComPtr<IDXGIAdapter1> Adapter;
-    DXGI_ADAPTER_DESC1 Description = {};
+    Yukari::ComPtr<IDXGIAdapter> Adapter;
+    DXGI_ADAPTER_DESC Description = {};
     VkDeviceSize HeapBytes = Yukari::MaxResourceBytes;
     Yukari::SampleSupport Samples;
     char Name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = {};
