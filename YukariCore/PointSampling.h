@@ -8,13 +8,12 @@
 
 #pragma once
 
-#include "Graphics.h"
+#include "UniformAccess.h"
 #include <cstdlib>
-#include <spirv_hlsl.hpp>
 
 namespace Yukari
 {
-    class SampleCompiler : public spirv_cross::CompilerHLSL
+    class SampleCompiler : public UniformCompiler
     {
     private:
         using Type = spirv_cross::SPIRType;
@@ -296,7 +295,7 @@ namespace Yukari
         }
 
     public:
-        using CompilerHLSL::CompilerHLSL;
+        using UniformCompiler::UniformCompiler;
 
         // Only the transient sampled-image expression needs to pass Cross's
         // float sampling check. Keep the actual image, pointer, SRV and
@@ -316,8 +315,7 @@ namespace Yukari
             }
             if (this->m_Textures.empty())
             {
-                Source = this->compile();
-                return true;
+                return this->CompileSource(Source);
             }
             uint32_t Float = 0;
             this->ir.for_each_typed_id<Type>([&](uint32_t Id, Type& Data)
@@ -342,7 +340,10 @@ namespace Yukari
                     }
                 }
             });
-            Source = this->compile();
+            if (!this->CompileSource(Source))
+            {
+                return false;
+            }
             bool Pixel = this->get_execution_model() ==
                 spv::ExecutionModelFragment;
             std::string Helpers;

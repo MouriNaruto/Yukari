@@ -677,6 +677,10 @@ namespace Yukari
                     }
                     Map.stage = Model;
                     Map.cbv.register_binding = Slot;
+                    if (!Kind && !Compiler.MapUniform(Resource, Map))
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
                     Map.srv.register_binding = Slot;
                     Map.sampler.register_binding = Slot;
                     if (Length > 1)
@@ -1429,6 +1433,10 @@ namespace
                 Map.stage = spv::ExecutionModelGLCompute;
                 Map.cbv.register_binding = Yukari::FirstUniform +
                     Pipeline.UniformCount++;
+                if (!Compiler.MapUniform(Block, Map))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
                 Compiler.add_hlsl_resource_binding(Map);
             }
             for (auto const& Block : Resources.push_constant_buffers)
