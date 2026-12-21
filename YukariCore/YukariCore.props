@@ -71,6 +71,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)BlockCopies.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PhaseLoops.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)TileExchange.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)LiteralStores.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)StorageAccess.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ScalarMath.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)StorageWrites.h" />

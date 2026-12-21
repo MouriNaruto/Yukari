@@ -9,6 +9,7 @@
 #pragma once
 
 #include "ComputeStorage.h"
+#include "LiteralStores.h"
 #include <algorithm>
 #include <string_view>
 
@@ -486,10 +487,14 @@ float YukariSelectLane(float4 Value, uint Index)
         for (uint32_t N = 0; N < Count; ++N)
         {
             auto Name = "YukariBinding" + std::to_string(N) + ".";
-            if (Source.find(Name) < Begin ||
-                Body.find(Name + "Load") == std::string::npos ||
-                Body.find(Name + "Store") == std::string::npos ||
-                !SplitLiteralVectors(Body, Name))
+            // A straight-line tail of writes after the last load cannot
+            // feed any later read. Keep the original vector stores intact.
+            auto FirstWrite = Body.find(Name + "Store");
+            auto LastRead = Body.rfind(Name + "Load");
+            if (FirstWrite == std::string::npos ||
+                LastRead == std::string::npos || Source.find(Name) < Begin ||
+                (LastRead < FirstWrite && Body.find('}', FirstWrite) ==
+                    std::string::npos) || !SplitLiteralVectors(Body, Name))
             {
                 continue;
             }
@@ -895,6 +900,13 @@ float YukariSelectLane(float4 Value, uint Index)
         {
             Pipeline.MaskedStores = MultipleWriters(Source, Count);
         }
+        // Leave room for the shader's own immediate constants. Each row
+        // uses at most two four-component immediate constant registers.
+        uint32_t LiteralBudget = !Graphics && !Pipeline.Ordered &&
+            !Pipeline.WordImages && (Independent || Pipeline.NativeGroups) &&
+            Source.find("YukariLocations") == std::string::npos &&
+            Source.find("YukariValues") == std::string::npos &&
+            Source.find("YukariRow") == std::string::npos ? 1536u : 0u;
         std::string Prefix;
         for (uint32_t Index = 0; Index < Count; ++Index)
         {
@@ -917,6 +929,10 @@ float YukariSelectLane(float4 Value, uint Index)
             Source.erase(Start, Declaration.size());
             bool Writer = Source.find(Name + ".Store") != std::string::npos ||
                 Source.find(Name + ".Interlocked") != std::string::npos;
+            if (Writer && LiteralBudget && !Slots[Index].Half)
+            {
+                FoldStoreRuns(Source, Name, LiteralBudget);
+            }
             if (Pipeline.NativeGroups && Writer)
             {
                 // A raw UAV is exactly the view, not the backing allocation.
