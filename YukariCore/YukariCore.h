@@ -748,6 +748,7 @@ struct VkPipeline_T : Yukari::StageMap
     Yukari::ResourceSlot Aliases[Yukari::StorageSlots];
     uint32_t Lanes = 1;
     uint32_t ScatterLimit = 0;
+    uint32_t StreamParts = 1;
     Yukari::ComPtr<IUnknown> Geometry;
     Yukari::ComPtr<IUnknown> Expand;
     Yukari::ComPtr<IUnknown> Pack;

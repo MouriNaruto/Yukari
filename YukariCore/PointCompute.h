@@ -364,7 +364,7 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
     }
     UINT Invocations = Grid.LocalWidth * Grid.LocalHeight * Pipeline.LocalSizeZ;
     UINT Threads = Pipeline.GroupPhases && !Pipeline.CheckpointWords ?
-        1 : Invocations;
+        1 : Invocations * Pipeline.StreamParts;
     ComPtr<ViewType> Inputs[StorageSlots];
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
@@ -401,7 +401,7 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
         }
     }
     UINT64 Groups = static_cast<UINT64>(X) * Y * Z;
-    UINT BatchSize = BatchInvocations / Invocations;
+    UINT BatchSize = BatchInvocations / (Invocations * Pipeline.StreamParts);
     Storage<Api> Target;
     if (Pipeline.Storage)
     {

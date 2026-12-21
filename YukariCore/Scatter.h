@@ -9,6 +9,7 @@
 #pragma once
 
 #include "StorageWrites.h"
+#include "StreamDomain.h"
 
 namespace Yukari
 {
@@ -16,7 +17,7 @@ namespace Yukari
     // Reserve one point outside the payload as a continuation flag. If a
     // loop emits more, replay the next window from the same input snapshot.
     inline bool MakeScatterEntry(
-        VkPipeline_T const& Pipeline,
+        VkPipeline_T& Pipeline,
         std::string& Source)
     {
         auto Entry = Source.find("[numthreads(");
@@ -31,6 +32,8 @@ namespace Yukari
         {
             return false;
         }
+        Points::StreamDomain().Split(Pipeline, Source, Start);
+        Start = Source.find(Main);
         Source.replace(Start, Main.size(),
             "void comp_main(inout PointStream<YukariPoint> Stream)");
         if (!LowerWrites(Pipeline, Source))
@@ -96,6 +99,10 @@ void main(point uint2 Location[1] : TEXCOORD0,
     uint3 Group = uint3(Index % YukariGroupsX, Row % YukariGroupsY,
         YukariFirstZ + Row / YukariGroupsY) + YukariOrigin;
 )";
+        if (Pipeline.StreamParts > 1)
+        {
+            Source += "    YukariIteration = Vertex;\n    Vertex = 0u;\n";
+        }
         Source += InvocationIds(Pipeline) + "    comp_main(Stream);\n}\n";
         return true;
     }

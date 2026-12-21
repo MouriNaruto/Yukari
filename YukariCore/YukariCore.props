@@ -84,6 +84,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)StageInterface.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)StorageWrites.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Scatter.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)StreamDomain.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PointCompute.h" />
     <None Include="$(MSBuildThisFileDirectory)YukariCore.def" />
     <Manifest Include="$(MSBuildThisFileDirectory)$(MileProjectManifestFile)" />
