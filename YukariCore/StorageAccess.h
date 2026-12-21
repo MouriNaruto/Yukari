@@ -573,11 +573,67 @@ float YukariSelectLane(float4 Value, uint Index)
         }
     }
 
+    // A replay reads the original snapshot, even when this invocation
+    // has already stored a texel. Remember a single unconditional write
+    // in the entry block. Compare byte addresses at run time and forward
+    // the packed words, so a read still performs the format conversion.
+    inline void ForwardImageStore(
+        std::string& Source,
+        std::string const& Name,
+        std::string const& Id,
+        std::string const& Width)
+    {
+        std::string Main = "void comp_main()\n{\n";
+        auto Begin = Source.find(Main);
+        auto Store = Name + ".Store" + Width + "(";
+        auto Load = Name + ".Load" + Width + "(";
+        auto Start = Source.find(Store);
+        if (Begin == std::string::npos || Start == std::string::npos ||
+            Start < Begin + Main.size() ||
+            Source.rfind('\n', Start) + 5 != Start ||
+            Source.find_first_of("{}", Begin + Main.size()) < Start ||
+            Source.find(Store, Start + 1) != std::string::npos)
+        {
+            return;
+        }
+        auto End = Source.find(';', Start);
+        auto Close = Source.find("\n}\n", Start);
+        auto Read = Source.find(Load, End);
+        if (Close == std::string::npos || Read >= Close ||
+            Source.find(Load, Close) != std::string::npos ||
+            Source.find(Load) < Begin)
+        {
+            return;
+        }
+        auto Address = "YukariStoredAt" + Id;
+        auto Value = "YukariStoredValue" + Id;
+        auto Set = "YukariRemember" + Id;
+        auto Get = "YukariRecall" + Id;
+        auto Args = Address + ", " + Value;
+        auto Type = "uint" + Width;
+        auto Call = Get + "(" + Args + ", ";
+        while (Read != std::string::npos)
+        {
+            Source.replace(Read, Load.size(), Call);
+            Read = Source.find(Load, Read + Call.size());
+        }
+        Source.insert(End + 1, "\n    " + Store + Args + ");");
+        Source.replace(Start, Store.size(), "uint " + Address + ";\n    " +
+            Type + " " + Value + ";\n    " + Set + "(" + Args + ", ");
+        Source.insert(Begin, "void " + Set + "(out uint At, out " + Type +
+            " V, uint Offset, " + Type + " Data)\n{\n    At = Offset;\n"
+            "    V = Data;\n}\n" + Type + " " + Get + "(uint At, " + Type +
+            " V, uint Offset)\n{\n    return At == Offset && At != "
+            "0xfffffff0u ? V : " + Load + "Offset);\n}\n");
+        Trace("Storage image private texel slot=%s", Id.c_str());
+    }
+
     // Keep scalar and vector 32-bit components in consecutive words;
     // convert normalized components only at the shader access. Both paths
     // participate in the same ordering and forwarding as raw SSBO words.
     inline bool LowerWordImage(std::string& Source, uint32_t Slot,
-        uint32_t Index, VkFormat Format, VkImageViewType View, bool& Query)
+        uint32_t Index, VkFormat Format, VkImageViewType View,
+        bool Independent, bool& Query)
     {
         auto Number = std::to_string(Slot);
         auto Id = std::to_string(Index);
@@ -592,7 +648,8 @@ float YukariSelectLane(float4 Value, uint Index)
             Format == VK_FORMAT_R8G8B8A8_UNORM;
         bool Float = FloatStorage(Format);
         bool Signed = SignedStorage(Format);
-        bool Narrow = Format == VK_FORMAT_R8G8B8A8_UINT ||
+        bool PackedInteger = Format == VK_FORMAT_A2B10G10R10_UINT_PACK32;
+        bool Narrow = PackedInteger || Format == VK_FORMAT_R8G8B8A8_UINT ||
             Format == VK_FORMAT_R8G8B8A8_SINT ||
             Format == VK_FORMAT_R16G16B16A16_UINT ||
             Format == VK_FORMAT_R16G16B16A16_SINT;
@@ -721,7 +778,21 @@ float YukariSelectLane(float4 Value, uint Index)
                 Source.replace(Start, End - Start, Load);
             }
         }
-        if (Narrow)
+        if (Independent && !Texel)
+        {
+            ForwardImageStore(Source, Name, Id, Width);
+        }
+        if (PackedInteger)
+        {
+            Source.insert(0, "uint4 YukariUnpack" + Id + "(uint Bits)\n{\n"
+                "    uint4 V = Bits >> uint4(0u, 10u, 20u, 30u);\n"
+                "    return V & uint4(1023u, 1023u, 1023u, 3u);\n}\n"
+                "uint YukariPack" + Id + "(uint4 V)\n{\n"
+                "    uint4 B = min(V, uint4(1023u, 1023u, 1023u, 3u));\n"
+                "    return B.x | (B.y << 10) | (B.z << 20) | (B.w << 30);\n"
+                "}\n");
+        }
+        else if (Narrow)
         {
             bool Half = Words == 2;
             auto Split = Half ?

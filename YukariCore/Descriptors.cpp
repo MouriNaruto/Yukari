@@ -523,6 +523,12 @@ VKAPI_ATTR void VKAPI_CALL vkDestroySampler(
     Yukari::Free(Yukari::FromHandle<VkSampler_T>(sampler), pAllocator);
 }
 
+static bool SameImageClass(VkFormat View, VkFormat Declared)
+{
+    return Yukari::IntegerStorage(View) == Yukari::IntegerStorage(Declared) &&
+        Yukari::SignedStorage(View) == Yukari::SignedStorage(Declared);
+}
+
 static VkResult TransferStorageImage(
     VkPipeline_T const& Pipeline,
     VkDescriptorSet_T const* Set,
@@ -553,7 +559,12 @@ static VkResult TransferStorageImage(
     auto Type = Slot.Image ? Pipeline.ImageTypes[Slot.Image - 1] :
         Pipeline.VolumeOutput ? VK_IMAGE_VIEW_TYPE_3D : Pipeline.RowOutput ?
         VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
-    if (!Image->Memory || View->Image->Format != Format || Type != View->Type ||
+    // Incompatible image formats yield poison texels, not device loss.
+    // Equal widths keep the same word addresses. Never use the declared
+    // stride to access a different-sized physical texel or another mip.
+    bool SameWidth = Image->Bytes() == Yukari::TexelBytes(Format);
+    if (!Image->Memory || !::SameImageClass(View->Image->Format, Format) ||
+        (!SameWidth && (!Read || !Slot.Image)) || Type != View->Type ||
         (Image->Volume && Type != VK_IMAGE_VIEW_TYPE_3D) ||
         !(Image->Usage & VK_IMAGE_USAGE_STORAGE_BIT))
     {
@@ -585,7 +596,7 @@ static VkResult TransferStorageImage(
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        if (Query)
+        if (Query || !SameWidth)
         {
             continue;
         }
@@ -599,6 +610,14 @@ static VkResult TransferStorageImage(
     }
     if (Query)
     {
+        return VK_SUCCESS;
+    }
+    if (!SameWidth)
+    {
+        Span.Data = nullptr;
+        Span.Bytes = 0;
+        Yukari::Trace("Storage image width mismatch format=%u declared=%u",
+            View->Image->Format, Format);
         return VK_SUCCESS;
     }
     Yukari::Trace("Compute image view type=%u first=%u layers=%u base=%u "
@@ -1067,6 +1086,19 @@ VkResult Yukari::GetComputeBindings(
                 }
                 auto Size = Bindings.Info.Images[Slot.Image - 1];
                 ::memcpy(Size, Image.Extent, sizeof(Image.Extent));
+                if (!Image.Bytes)
+                {
+                    // Keep the real query dimensions, but bind only a private
+                    // zero word for poison reads. A writer needs a full texel.
+                    if (Write || Texel || Partial >= 2 * StorageSlots)
+                    {
+                        return VK_ERROR_DEVICE_LOST;
+                    }
+                    Data.Data = reinterpret_cast<uint8_t*>(
+                        &Bindings.Partial[Partial++]);
+                    Data.Bytes = 4;
+                    return VK_SUCCESS;
+                }
                 if (!Texel)
                 {
                     bool Integer = IntegerStorage(Format);
@@ -1661,8 +1693,10 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 bool Storage = Type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 if (!Image || Image->Type != Pipeline->Dimensions[Slot] ||
                     !::ValidSample(*Image, Info.imageLayout) || (Storage &&
-                        (Image->Count != 1 || Image->Image->Format !=
-                            Pipeline->SampleFormats[Slot])))
+                        (Image->Count != 1 || !(Image->Source()->Usage &
+                            VK_IMAGE_USAGE_STORAGE_BIT) ||
+                            !::SameImageClass(Image->Image->Format,
+                                Pipeline->SampleFormats[Slot]))))
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }

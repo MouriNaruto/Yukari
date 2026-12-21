@@ -661,6 +661,7 @@ namespace Yukari
             bool Needed = false;
             bool Aliased = false;
             bool Called = false;
+            Ids ImageTypes;
             uint32_t Entry = 0;
             size_t First = 0;
             for (size_t I = 5; I < Input.size(); I += Input[I] >> 16)
@@ -675,6 +676,17 @@ namespace Yukari
                         return true;
                     }
                     Entry = Code[2];
+                }
+                // Word image lowering needs the actual descriptor for each
+                // read and write, not a helper's opaque texture parameter.
+                if (Op == spv::OpTypeImage && Length >= 9 && Code[7] == 2)
+                {
+                    ImageTypes.insert(Code[1]);
+                }
+                if (Op == spv::OpFunctionParameter && Length == 3 &&
+                    ImageTypes.count(Code[1]))
+                {
+                    Needed = true;
                 }
                 Called |= Op == spv::OpFunctionCall;
                 Aliased |= Op == spv::OpDecorate && Length >= 3 &&

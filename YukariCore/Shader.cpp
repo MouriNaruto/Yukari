@@ -1145,6 +1145,8 @@ namespace
             return VK_FORMAT_R8G8B8A8_UNORM;
         case spv::ImageFormatRgb10A2:
             return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        case spv::ImageFormatRgb10a2ui:
+            return VK_FORMAT_A2B10G10R10_UINT_PACK32;
         default:
             return VK_FORMAT_UNDEFINED;
         }
@@ -1702,7 +1704,8 @@ namespace
             {
                 bool Query = false;
                 if (!Yukari::LowerWordImage(Source, Buffers + N, N,
-                    Pipeline.ImageFormats[N], Pipeline.ImageTypes[N], Query))
+                    Pipeline.ImageFormats[N], Pipeline.ImageTypes[N],
+                    Independent && !Order.Required && !Order.Loop, Query))
                 {
                     Yukari::Trace("Unsupported word image access");
                     return VK_ERROR_FEATURE_NOT_PRESENT;
