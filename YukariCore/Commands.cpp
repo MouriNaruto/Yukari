@@ -1732,6 +1732,11 @@ namespace
             }
         }
         bool Ordered = Command.SplitFaces || Packed;
+        if (Command.Indexed && Program->PrimitiveRestart && !Program->Strip &&
+            Program->Topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
+        {
+            return Yukari::RestartList(Device, Command, IssueDraw);
+        }
         if (Program->Topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
             (Ordered && Program->Strip))
         {

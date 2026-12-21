@@ -32,6 +32,60 @@ namespace Yukari
         }
     }
 
+    // Native lists do not split on a restart token. Start a new list
+    // after each cut, omitting any partial primitive before it. Resolve
+    // the index range at submission just as for fans and ordered strips.
+    template<class Submit>
+    VkResult RestartList(VkDevice Device, Draw const& Command, Submit Issue)
+    {
+        auto const& State = Command.State;
+        auto Buffer = State.Indices;
+        auto Status = Buffer->Memory->AccessMirror();
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        auto Unit = State.IndexBytes;
+        auto Cut = Unit == 2 ? 65535u : UINT32_MAX;
+        auto Data = Buffer->Memory->Host + Buffer->Offset + State.IndexOffset +
+            Command.First * Unit;
+        auto Pipeline = *State.Pipeline;
+        Pipeline.PrimitiveRestart = false;
+        auto Width = Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ?
+            1u : Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 2u : 3u;
+        auto Batch = Command;
+        Batch.State.Pipeline = &Pipeline;
+        for (uint32_t I = 0; I < Command.Instances; ++I)
+        {
+            SelectInstance(Command, Batch, I);
+            for (uint32_t Start = 0; Start < Command.Count;)
+            {
+                uint32_t End = Start;
+                for (; End < Command.Count; ++End)
+                {
+                    uint32_t Value = 0;
+                    ::memcpy(&Value, Data + End * Unit, Unit);
+                    if (Value == Cut)
+                    {
+                        break;
+                    }
+                }
+                Batch.First = Command.First + Start;
+                Batch.Count = (End - Start) / Width * Width;
+                if (Batch.Count)
+                {
+                    Status = Issue(Device, Batch);
+                    if (Status != VK_SUCCESS)
+                    {
+                        return Status;
+                    }
+                }
+                Start = End + 1;
+            }
+        }
+        return VK_SUCCESS;
+    }
+
     // Each VS invocation streams exactly one list primitive. Keep the
     // Vulkan provoking vertex first, even for odd triangles in a strip.
     inline VkResult ListProgram(NativeDevice const& Native, uint32_t Kind,

@@ -526,7 +526,6 @@ namespace
         Pipeline.Strip =
             Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ||
             Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-        bool Fan = Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
         if (Raster.cullMode == VK_CULL_MODE_FRONT_AND_BACK &&
             Pipeline.Topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
         {
@@ -539,7 +538,6 @@ namespace
         if (Input.vertexAttributeDescriptionCount > Slots ||
             Input.vertexBindingDescriptionCount > Slots ||
             Pipeline.Topology > VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
-            (!Pipeline.Strip && !Fan && Pipeline.PrimitiveRestart) ||
             Raster.depthClampEnable ||
             !Info.stageCount || Info.stageCount > 2 ||
             (!Pipeline.Discard && Color && Info.stageCount != 2))
