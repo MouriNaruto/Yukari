@@ -3,6 +3,7 @@
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -46,6 +47,25 @@ namespace Yukari.Tests
             return Info;
         }
 
+        private const int ExitWaitMilliseconds = 5000;
+
+        private static void KillAndWait(Process Target)
+        {
+            try
+            {
+                Target.Kill();
+            }
+            catch (Exception Error) when ((Error is Win32Exception ||
+                Error is InvalidOperationException) &&
+                Target.WaitForExit(ExitWaitMilliseconds))
+            {
+                // The process exited between the wait and Kill.
+                return;
+            }
+            Files.Check(Target.WaitForExit(ExitWaitMilliseconds),
+                "Process " + Target.Id + " did not exit after termination.");
+        }
+
         private static void Stop(Process Child)
         {
             var Kill = new ProcessStartInfo(Path.Combine(
@@ -55,13 +75,24 @@ namespace Yukari.Tests
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            using (var Killer = Process.Start(Kill))
+            try
             {
-                Killer.WaitForExit();
+                using (var Killer = Process.Start(Kill))
+                {
+                    if (!Killer.WaitForExit(ExitWaitMilliseconds))
+                    {
+                        KillAndWait(Killer);
+                        throw new InvalidOperationException(
+                            "taskkill did not finish in time.");
+                    }
+                }
             }
-            if (!Child.HasExited)
+            finally
             {
-                Child.Kill();
+                if (!Child.WaitForExit(1000))
+                {
+                    KillAndWait(Child);
+                }
             }
         }
 
@@ -94,12 +125,24 @@ namespace Yukari.Tests
                     Errors = Error.GetAwaiter().GetResult();
                     return Child.ExitCode;
                 }
-                finally
+                catch (Exception Failure)
                 {
-                    if (!Child.HasExited)
+                    if (!Child.WaitForExit(0))
                     {
-                        Stop(Child);
+                        try
+                        {
+                            Stop(Child);
+                        }
+                        catch (Exception Error)
+                        {
+                            throw new AggregateException(
+                                Failure.Message + " Failed to stop process " +
+                                Child.Id + ": " + Error.Message,
+                                Failure,
+                                Error);
+                        }
                     }
+                    throw;
                 }
             }
         }

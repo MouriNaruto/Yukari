@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Yukari.Tests
@@ -138,8 +139,66 @@ namespace Yukari.Tests
             return Info;
         }
 
+        private static bool IsBusy(IOException Error)
+        {
+            const int SharingViolation = unchecked((int)0x80070020);
+            const int LockViolation = unchecked((int)0x80070021);
+            const int DirectoryNotEmpty = unchecked((int)0x80070091);
+            return Error.HResult == SharingViolation ||
+                Error.HResult == LockViolation ||
+                Error.HResult == DirectoryNotEmpty;
+        }
+
+        private void DeleteRun(string Work)
+        {
+            // Recheck the directory on each attempt. Earlier deletes may
+            // have succeeded, and another run may be active beside this one.
+            Files.CheckDirectory(Runs);
+            Files.CheckDirectory(Work);
+            foreach (var Entry in Directory.EnumerateFileSystemEntries(Work))
+            {
+                Files.CheckDirectory(Entry);
+                string Item = Path.GetFileName(Entry);
+                Files.Check(Item == "Case.qpa" || Item == "shadercache.bin",
+                    "Unexpected CTS file: " + Entry);
+                File.Delete(Entry);
+            }
+            Directory.Delete(Work);
+        }
+
+        private void CleanUp(
+            string Name,
+            string Work)
+        {
+            for (int DelayMilliseconds = 32; ; DelayMilliseconds *= 2)
+            {
+                try
+                {
+                    DeleteRun(Work);
+                    return;
+                }
+                catch (IOException Error) when (!Cancelled &&
+                    DelayMilliseconds <= 1024 && IsBusy(Error))
+                {
+                    Thread.Sleep(DelayMilliseconds);
+                }
+                catch (Exception Error) when (Error is IOException ||
+                    Error is UnauthorizedAccessException ||
+                    Error is InvalidDataException ||
+                    Error is System.Security.SecurityException)
+                {
+                    // Fail the task without replacing the original CTS result.
+                    Log.LogError(
+                        "{0} {1}: Failed to clean up {2} (0x{3:X8}): {4}",
+                        Mode, Name, Work, Error.HResult, Error.Message);
+                    return;
+                }
+            }
+        }
+
         private string Run(string Name)
         {
+            Files.CheckDirectory(Runs);
             var Work = Path.Combine(Runs, "MSBuild-" + Driver + "-" +
                 Guid.NewGuid().ToString("N"));
             Files.Check(!Directory.Exists(Work), "Existing CTS run: " + Work);
@@ -177,19 +236,7 @@ namespace Yukari.Tests
             }
             finally
             {
-                // Never scan or recursively remove another run's directory.
-                Files.CheckDirectory(Runs);
-                Files.CheckDirectory(Work);
-                foreach (var Entry in Directory.EnumerateFileSystemEntries(
-                    Work))
-                {
-                    Files.CheckDirectory(Entry);
-                    string Item = Path.GetFileName(Entry);
-                    Files.Check(Item == "Case.qpa" || Item == "shadercache.bin",
-                        "Unexpected CTS file: " + Entry);
-                    File.Delete(Entry);
-                }
-                Directory.Delete(Work);
+                CleanUp(Name, Work);
             }
         }
 
@@ -254,7 +301,7 @@ namespace Yukari.Tests
                 }
                 Files.Check(Failed == 0,
                     Mode + ": " + Failed + " CTS cases did not pass.");
-                return true;
+                return !Log.HasLoggedErrors;
             }
             catch (Exception Error)
             {
