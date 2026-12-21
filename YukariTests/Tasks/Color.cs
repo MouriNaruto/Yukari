@@ -117,14 +117,22 @@ namespace Yukari.Tests
                     "rect=0,0,32x32 draw=1",
                 $"SM4 packed layout={Layout} operation=0", Draw
             };
+            var Equations = Leaf.Split('-');
+            Check(Equations.Length == 4, "Expected four CTS blend equations.");
+            int Quad = 0;
             foreach (int Mask in new[] { 3, 6, 12, 15 })
             {
+                // Constant color and replicated constant alpha cannot share
+                // D3D's single blend factor. MIN and MAX ignore both factors.
+                bool Separate = Regex.IsMatch(Equations[Quad++],
+                    @"^color_((1m)?cc_(1m)?ca|(1m)?ca_(1m)?cc)_" +
+                    "(add|sub|rsub)_alpha_");
+                string Blend = $"{Api} blend mask={Mask} separate=" +
+                    (Separate ? 1 : 0);
                 Expected.Add("Packed split primitives=2 instances=1 width=3");
                 for (int I = 0; I < 2; ++I)
                 {
-                    Expected.AddRange(
-                        new[] { $"{Api} blend mask={Mask} separate=0",
-                        Draw, Event });
+                    Expected.AddRange(new[] { Blend, Draw, Event });
                     if (Mask == 3 && I == 0)
                     {
                         Expected.Add($"SM4 packed layout={Layout} operation=4");

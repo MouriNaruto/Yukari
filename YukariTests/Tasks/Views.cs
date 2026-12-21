@@ -43,17 +43,23 @@ namespace Yukari.Tests
                         2 : I;
                 int First = Set == 0 ? 1 : 0;
                 string Pair = $"SM4 descriptor set={Set} binding=";
+                bool Gap = Name.Contains(
+                    ".multiple_discontiguous_descriptors.");
                 if (Separate)
                 {
-                    Check(Line(Pair + First + " element=0 type=2"),
+                    // The sparse layout puts the image between the samplers.
+                    int Image = Gap ? First + 1 : First;
+                    Check(Line(Pair + Image + " element=0 type=2"),
                         "Missing independent image descriptor.");
-                    ++First;
+                    if (!Gap)
+                    {
+                        ++First;
+                    }
                 }
                 int[] Bindings =
                     Name.Contains(".multiple_arbitrary_descriptors.") ?
-                    new[] { 32766, 65534 } : new[] { First, First +
-                        (Name.Contains(".multiple_discontiguous_descriptors.") ?
-                            2 : Array ? 0 : 1) };
+                    new[] { 32766, 65534 } :
+                    new[] { First, First + (Gap ? 2 : Array ? 0 : 1) };
                 for (int N = 0; N < Each; ++N)
                 {
                     Check(Line(Pair + Bindings[N] +

@@ -207,7 +207,9 @@ namespace Yukari.Tests
                 for (int N = 0; N < Bindings.Count; ++N, ++I)
                 {
                     int Element = Array ? N : 0;
-                    int Bytes = 512 + 256 * (I % 2);
+                    // Graphics restarts the offset sequence for each set;
+                    // compute alternates across the complete buffer list.
+                    int Bytes = 512 + 256 * (Compute ? I % 2 : N);
                     Check(I < Offsets.Count &&
                         Offsets[I].Value.TrimEnd().EndsWith(
                         $"set={Set} binding={Bindings[N]} element={Element} bytes={Bytes}"),

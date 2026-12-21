@@ -39,9 +39,31 @@ namespace Yukari.Tests
                     Count("Stencil split triangles=2 instances=1" + End) == 4,
                     "Missing stencil-only face coverage.");
             }
+            bool DepthOnly = Is(Pipeline + @"depth\.nocolor\.format\.\w+\." +
+                @"(depth_test_disabled\.depth_write_enabled|" +
+                @"host_visible\.local_memory_depth_buffer)$");
+            if (DepthOnly)
+            {
+                int Format = Name.Split('.')[6] switch
+                {
+                    "d16_unorm" => 124,
+                    "d32_sfloat" => 126,
+                    "d32_sfloat_s8_uint" => 130,
+                    _ => throw new InvalidOperationException(
+                        "Unexpected depth-only format.")
+                };
+                int Size = Name.Contains(".host_visible.") ? 256 : 32;
+                Check(VertexShaders == 4 && PixelShaders == 0 &&
+                    Internal == 0 && Draws == 4 && Completions >= 2 &&
+                    Count(Api + " draw vertices=6 instances=1 depth=1 " +
+                        "indexed=0 discard=0" + End) == 4 &&
+                    ColorImage(Size, Size, Format, Format == 124 ? 2 : 4),
+                    "Missing depth-only quads or depth readback.");
+            }
             Check(Draws >= Discards && (Draws + Internal == 0 ||
                 (VertexShaders > 0 && Completions > 0)) &&
-                (Draws + Internal == Discards || PixelShaders > 0 || Stencil),
+                (Draws + Internal == Discards || PixelShaders > 0 ||
+                    Stencil || DepthOnly),
                 "Missing reflected graphics stages or completion.");
             if (Starts("wsi.win32.swapchain.render."))
             {
@@ -94,9 +116,18 @@ namespace Yukari.Tests
                 bool Large = Leaf.EndsWith("_2");
                 int Width = Large ? 512 : 128;
                 int Height = Large ? 256 : 128;
-                Check(Count(Api + " draw vertices=3 ") == 2 * Width * Height &&
-                    ColorImage(Width, Height, 41) && Completions > 0,
-                    "Missing recorded draws or color readback.");
+                // The integer attachment clear is a separate typed draw,
+                // not one of the two stencil-tested triangles per pixel.
+                int Triangles = 2 * Width * Height;
+                Check(Count(Api + " draw vertices=3 instances=1 depth=1 " +
+                    "indexed=0 discard=0" + End) == Triangles &&
+                    Count(Api + " draw vertices=3 " + Normal + End) == 1 &&
+                    Draws == Triangles + 1 &&
+                    Line(@"Clear format=41 mip=0 slice=\d+ aspect=1 " +
+                        $"rect=0,0,{Width}x{Height} draw=1") &&
+                    ColorImage(Width, Height, 41) &&
+                    ColorImage(Width, Height, 130, 1) && Completions > 0,
+                    "Missing recorded draws, color or stencil readback.");
             }
             if (Starts("pipeline.monolithic.sampler.exact_sampling."))
             {
