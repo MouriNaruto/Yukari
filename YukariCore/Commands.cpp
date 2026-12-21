@@ -1310,7 +1310,7 @@ namespace
         uint32_t Count,
         VkImageSubresourceRange const* Ranges)
     {
-        auto Image = Yukari::FromHandle<VkImage_T>(Handle);
+        auto Image = VkImage_T::Bound(Handle);
         for (uint32_t N = 0; N < Count; ++N)
         {
             auto const& Range = Ranges[N];
@@ -2078,7 +2078,7 @@ namespace
         VkBufferImageCopy const* Regions,
         bool Read)
     {
-        auto Image = Yukari::FromHandle<VkImage_T>(ImageHandle);
+        auto Image = VkImage_T::Bound(ImageHandle);
         auto Buffer = Yukari::FromHandle<VkBuffer_T>(BufferHandle);
         for (uint32_t Index = 0; Index < Count; ++Index)
         {
@@ -2148,8 +2148,8 @@ static void CopyImages(
     RegionType const* pRegions,
     bool Resolve)
 {
-    auto Source = Yukari::FromHandle<VkImage_T>(srcImage);
-    auto Target = Yukari::FromHandle<VkImage_T>(dstImage);
+    auto Source = VkImage_T::Bound(srcImage);
+    auto Target = VkImage_T::Bound(dstImage);
     for (uint32_t Index = 0; Index < regionCount; ++Index)
     {
         auto const& Region = pRegions[Index];
@@ -2270,8 +2270,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBlitImage(
     VkImageBlit const* pRegions,
     VkFilter filter)
 {
-    auto Source = Yukari::FromHandle<VkImage_T>(srcImage);
-    auto Target = Yukari::FromHandle<VkImage_T>(dstImage);
+    auto Source = VkImage_T::Bound(srcImage);
+    auto Target = VkImage_T::Bound(dstImage);
     bool Depth = Source->Depth() || Target->Depth();
     bool Integer = Yukari::IntegerStorage(Source->Format);
     if ((Depth && Source->Format != Target->Format) ||
@@ -2383,7 +2383,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
     for (uint32_t Index = 0; Index < imageMemoryBarrierCount; ++Index)
     {
         auto const& Barrier = pImageMemoryBarriers[Index];
-        auto Image = Yukari::FromHandle<VkImage_T>(Barrier.image);
+        auto Image = VkImage_T::Bound(Barrier.image);
         if (Barrier.srcQueueFamilyIndex != Barrier.dstQueueFamilyIndex ||
             Image->Device != commandBuffer->Pool->Device || !Image->Texture)
         {

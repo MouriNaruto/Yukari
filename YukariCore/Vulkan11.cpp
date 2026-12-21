@@ -166,6 +166,19 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory2(
         for (auto Next = static_cast<VkBaseInStructure const*>(Info.pNext);
             Next; Next = Next->pNext)
         {
+            if (Next->sType ==
+                VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_DEVICE_GROUP_INFO)
+            {
+                using Group = VkBindImageMemoryDeviceGroupInfo;
+                auto Binding = reinterpret_cast<Group const*>(Next);
+                if (Binding->splitInstanceBindRegionCount ||
+                    Binding->deviceIndexCount > 1 ||
+                    (Binding->deviceIndexCount && (!Binding->pDeviceIndices ||
+                        Binding->pDeviceIndices[0])))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+            }
             if (Next->sType == VK_STRUCTURE_TYPE_BIND_IMAGE_PLANE_MEMORY_INFO ||
                 Next->sType == VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR)
             {

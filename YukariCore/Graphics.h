@@ -196,6 +196,8 @@ struct VkImage_T
     VkFormat Format = VK_FORMAT_UNDEFINED;
     VkExtent2D Size = {};
     VkImageUsageFlags Usage = 0;
+    VkImageCreateFlags Flags = 0;
+    VkImageLayout Initial = VK_IMAGE_LAYOUT_UNDEFINED;
     VkSampleCountFlagBits Samples = VK_SAMPLE_COUNT_1_BIT;
     bool Linear = false;
     bool Volume = false;
@@ -207,6 +209,16 @@ struct VkImage_T
     uint32_t Levels = 1;
     uint32_t Layers = 1;
     VkImageLayout Layouts[13] = {};
+
+    // Alias handles own the backing together. All operations, including
+    // barriers and typed views, use the same layer objects and mip layouts.
+    std::shared_ptr<VkImage_T[]> Backing;
+
+    static VkImage_T* Bound(VkImage Handle)
+    {
+        auto Image = Yukari::FromHandle<VkImage_T>(Handle);
+        return Image && Image->Backing ? Image->Backing.get() : Image;
+    }
 
     // Each slice has a true Texture2D, so a non-array view can be
     // sampled with a Texture2D SM4 instruction even at a nonzero slice.

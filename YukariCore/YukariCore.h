@@ -22,8 +22,10 @@
 #include <mutex>
 #include <new>
 #include <type_traits>
+#include <vector>
 
 struct VkDescriptorSet_T;
+struct VkImage_T;
 
 namespace Yukari
 {
@@ -464,6 +466,8 @@ struct VkDeviceMemory_T
     uint32_t MapBegin = 0;
     uint32_t MapEnd = 0;
     bool HostVisible = false;
+    std::mutex ImageMutex;
+    std::vector<std::weak_ptr<VkImage_T[]>> ImageAliases;
 
     // With serialized execution only one side can be newer. The range
     // includes any unchanged bytes between consecutive partial writes.

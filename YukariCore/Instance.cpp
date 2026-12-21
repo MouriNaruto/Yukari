@@ -607,8 +607,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
     // views use typed peers within the uncompressed bit-size class.
     // Extended usage permits a subset on a particular view. Keep the
     // ordinary usage checks below for unsupported format classes.
+    // Identically created aliases use the same per-allocation backing.
     flags &= ~(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
-        VK_IMAGE_CREATE_EXTENDED_USAGE_BIT);
+        VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_ALIAS_BIT);
     if (type == VK_IMAGE_TYPE_3D)
     {
         flags &= ~VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;

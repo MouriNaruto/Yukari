@@ -1279,6 +1279,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
     Image->Format = pCreateInfo->format;
     Image->Size = { pCreateInfo->extent.width, pCreateInfo->extent.height };
     Image->Usage = pCreateInfo->usage;
+    Image->Flags = pCreateInfo->flags;
+    Image->Initial = pCreateInfo->initialLayout;
     Image->Samples = pCreateInfo->samples;
     Image->Linear = pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR;
     Image->Volume = pCreateInfo->imageType == VK_IMAGE_TYPE_3D;
@@ -1484,6 +1486,38 @@ VkResult Yukari::CopyTexture(TextureCopy const& Copy)
     }
     if (!Source->Depth())
     {
+        if (Source == Target && Region.srcSubresource.mipLevel ==
+            Region.dstSubresource.mipLevel)
+        {
+            // Even disjoint rectangles cannot use the same D3D subresource
+            // on both sides of CopySubresourceRegion. This includes distinct
+            // Vulkan handles resolving to the same alias backing.
+            VkImage_T Scratch;
+            Scratch.Device = Source->Device;
+            Scratch.Format = Source->Format;
+            Scratch.Size = { Size.width, Size.height };
+            Scratch.Usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            auto Status = CreateTexture(Scratch);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+            auto Part = Copy;
+            Part.Target = &Scratch;
+            Part.Region.dstOffset = {};
+            Part.Region.dstSubresource.mipLevel = 0;
+            Status = CopyRegion(Part);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+            Part = Copy;
+            Part.Source = &Scratch;
+            Part.Region.srcOffset = {};
+            Part.Region.srcSubresource.mipLevel = 0;
+            return CopyRegion(Part);
+        }
         return CopyRegion(Copy);
     }
     auto Aspects = Region.srcSubresource.aspectMask;
@@ -1522,6 +1556,25 @@ VkResult Yukari::CopyTexture(TextureCopy const& Copy)
     return VK_SUCCESS;
 }
 
+// Consistency requires identical creation parameters and the same start
+// of the allocation range, not just an overlapping span or a compatible
+// DXGI format. This ICD accepts exclusive sharing and one device index.
+static bool SameImageBinding(
+    VkImage_T const& Bound,
+    VkImage_T const& Image,
+    VkDeviceSize Offset)
+{
+    return Bound.Offset == Offset && Bound.Flags == Image.Flags &&
+        Bound.Format == Image.Format && Bound.Usage == Image.Usage &&
+        Bound.Linear == Image.Linear && Bound.Initial == Image.Initial &&
+        Bound.SingleRow == Image.SingleRow && Bound.Volume == Image.Volume &&
+        Bound.Size.width == Image.Size.width &&
+        Bound.Size.height == Image.Size.height &&
+        Bound.Slices == Image.Slices && Bound.Levels == Image.Levels &&
+        Bound.Layers == Image.Layers &&
+        Bound.Samples == Image.Samples;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
     VkDevice device,
     VkImage image,
@@ -1532,13 +1585,59 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
     auto Memory = Yukari::FromHandle<VkDeviceMemory_T>(memory);
     VkMemoryRequirements Requirements = {};
     ::vkGetImageMemoryRequirements(device, image, &Requirements);
-    if (Image->Device != device || Image->Texture || Memory->Device != device ||
+    if (Image->Device != device || Image->Texture || Image->Backing ||
+        Memory->Device != device ||
         (Image->Linear && !Memory->HostVisible) ||
         memoryOffset % Requirements.alignment ||
         memoryOffset >= Memory->Size ||
         Requirements.size > Memory->Size - memoryOffset)
     {
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    auto Handle = Image;
+    std::unique_lock<std::mutex> Lock;
+    std::shared_ptr<VkImage_T[]> Backing;
+    if (Image->Flags & VK_IMAGE_CREATE_ALIAS_BIT)
+    {
+        Lock = std::unique_lock<std::mutex>(Memory->ImageMutex);
+        auto& Aliases = Memory->ImageAliases;
+        for (size_t N = 0; N < Aliases.size();)
+        {
+            auto Existing = Aliases[N].lock();
+            if (!Existing)
+            {
+                if (N + 1 != Aliases.size())
+                {
+                    Aliases[N] = std::move(Aliases.back());
+                }
+                Aliases.pop_back();
+                continue;
+            }
+            if (::SameImageBinding(Existing[0], *Image, memoryOffset))
+            {
+                Image->Backing = std::move(Existing);
+                Yukari::Trace("Image alias shared offset=%llu bytes=%llu",
+                    memoryOffset, Requirements.size);
+                return VK_SUCCESS;
+            }
+            ++N;
+        }
+        try
+        {
+            // Do not depend on the lifetime or allocation callbacks of the
+            // first VkImage handle. Only live handles retain the textures.
+            Backing.reset(new VkImage_T[Image->Layers]);
+            for (uint32_t N = 0; N < Image->Layers; ++N)
+            {
+                Backing[N] = *Image->Layer(N);
+            }
+            Image = Backing.get();
+            Aliases.emplace_back(Backing);
+        }
+        catch (std::bad_alloc const&)
+        {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
     }
     // Each array slice owns a native mip chain. Never allocate an array's
     // full logical byte count in a single FL10_0 buffer or texture.
@@ -1571,6 +1670,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
     {
         Yukari::Trace("Image backing layers=%u stride=%llu end=%llu",
             Image->Layers, Stride, memoryOffset);
+    }
+    if (Backing)
+    {
+        Handle->Backing = std::move(Backing);
+        Yukari::Trace("Image alias created offset=%u bytes=%llu",
+            Image->Offset, Requirements.size);
     }
     Yukari::Trace("Bind image format=%u %ux%u offset=%u levels=%u layers=%u",
         Image->Format, Image->Size.width, Image->Size.height, Image->Offset,
@@ -1688,7 +1793,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
     VkImageView* pView)
 {
     *pView = VK_NULL_HANDLE;
-    auto Image = Yukari::FromHandle<VkImage_T>(pCreateInfo->image);
+    auto Image = VkImage_T::Bound(pCreateInfo->image);
     auto const& Range = pCreateInfo->subresourceRange;
     auto const& Mapping = pCreateInfo->components;
     VkComponentSwizzle Channels[] = { Mapping.r, Mapping.g, Mapping.b,
