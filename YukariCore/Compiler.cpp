@@ -223,6 +223,29 @@ static bool RequestLoopHint(std::string& Source, char const* Diagnostic)
             ::BoundIndex(Source, Offset + Column - 1);
     }
     Offset = Source.find_first_not_of(" \t", Offset);
+    // FXC points at the closing condition of a do-while. The attribute
+    // belongs on its matching do, not on the condition or an inner loop.
+    if (Offset != std::string::npos && !Source.compare(Offset, 7, "} while"))
+    {
+        uint32_t Depth = 1;
+        while (Offset && Depth)
+        {
+            --Offset;
+            Depth += Source[Offset] == '}';
+            Depth -= Source[Offset] == '{';
+        }
+        if (Depth || !Offset)
+        {
+            return false;
+        }
+        auto Last = Source.find_last_not_of(" \t\r\n", Offset - 1);
+        if (!Last || Last == std::string::npos ||
+            Source.compare(Last - 1, 2, "do"))
+        {
+            return false;
+        }
+        Offset = Source.find_first_not_of(" \t", Source.rfind('\n', Last) + 1);
+    }
     if (Offset == std::string::npos || (Source.compare(Offset, 5, "for (") &&
         Source.compare(Offset, 7, "while (") &&
         Source.compare(Offset, 3, "do\n")))

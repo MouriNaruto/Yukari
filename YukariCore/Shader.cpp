@@ -27,6 +27,7 @@
 #include "PointSampling.h"
 #include "StageInterface.h"
 #include "FineDerivatives.h"
+#include "FragmentLoops.h"
 #include <bit>
 #include <cstring>
 #include <cwchar>
@@ -815,6 +816,10 @@ namespace Yukari
                 }
             }
             MakeTailExplicit(Source);
+            if (!Vertex)
+            {
+                FragmentLoops::Lower(Source);
+            }
             for (uint32_t N = 0; !Vertex && N < Pipeline.SampleCount; ++N)
             {
                 if (Pipeline.ArrayLength[N] && !LowerPixelArray(Source, N,
