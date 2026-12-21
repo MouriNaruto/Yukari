@@ -24,6 +24,33 @@ namespace Yukari.Tests
                 $"height={Height} pitch={Width * Unit}");
         }
 
+        private void CheckBindPoints()
+        {
+            // The strip produces two native triangles. Each has its own
+            // fragment scatter, separate from the one application dispatch.
+            var Published = All("Fragment store published size=1x1 words=1" +
+                End);
+            var Work = Find("Compute work groups=1,1,1 passes=1 batch=0" + End);
+            Check(Published.Count == 2 && Work.Success &&
+                (Leaf == "cmd_draw_dispatch" ? Published[1].Index < Work.Index :
+                    Leaf == "cmd_dispatch_draw" && Work.Index <
+                        Published[0].Index) &&
+                Line("Fragment store target=1 set=0 slot=0 element=0") &&
+                Line($"DXBC {Profile} texture=t24 dimension=4") &&
+                Line("Assemble list kind=1 count=4 indexed=0 " +
+                    "restart=0 unit=0") &&
+                Line(Api + " list stream count=2 width=3") &&
+                Count(Api + " color slots=2" + End) == 2 &&
+                Count(Api + " draw vertices=3 instances=1 depth=0 " +
+                    "indexed=1 discard=0" + End) == 2 &&
+                Line("Compute output set=0 binding=0 bytes=4") &&
+                Count(Command + " groups=1,1,1 ") == 3 &&
+                Count(Readback + "4" + End) == 3 &&
+                Line("Compute submit complete dispatches=1") &&
+                Completions >= 3 && ColorImage(1, 1),
+                "Missing independent graphics and compute buffer writes.");
+        }
+
         private void CheckGraphics()
         {
             int Internal = Swizzles + Blits;
@@ -60,10 +87,26 @@ namespace Yukari.Tests
                     ColorImage(Size, Size, Format, Format == 124 ? 2 : 4),
                     "Missing depth-only quads or depth readback.");
             }
+            bool NoFragment = Is(Pipeline + @"empty_fs\.(vert|geom)_no_fs$");
+            if (NoFragment)
+            {
+                // Both names register a vertex-only pipeline in this CTS.
+                Check(VertexShaders == 1 && PixelShaders == 0 &&
+                    Draws == 1 && Internal == 0 && Completions >= 2 &&
+                    Line("Depth rasterization without pixel shader colors=1") &&
+                    Line(Api + " draw vertices=12 instances=1 depth=1 " +
+                        "indexed=0 discard=0") && ColorImage(2, 2, 124, 2),
+                    "Missing vertex-only depth rasterization or D16 readback.");
+            }
+            if (Starts("pipeline.monolithic.bind_point.graphics_compute." +
+                "write_write."))
+            {
+                CheckBindPoints();
+            }
             Check(Draws >= Discards && (Draws + Internal == 0 ||
                 (VertexShaders > 0 && Completions > 0)) &&
                 (Draws + Internal == Discards || PixelShaders > 0 ||
-                    Stencil || DepthOnly),
+                    Stencil || DepthOnly || NoFragment),
                 "Missing reflected graphics stages or completion.");
             if (Starts("wsi.win32.swapchain.render."))
             {
