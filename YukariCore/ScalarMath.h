@@ -12,8 +12,106 @@
 
 namespace Yukari
 {
+    // Bare integer literals are ambiguous between FXC's int and uint
+    // overloads. Cross emits the unsigned suffix for unsigned constants.
+    inline bool BitIntrinsic(std::string& Source, std::string const& From,
+        std::string const& To)
+    {
+        if (!ReplaceAccess(Source, From, To))
+        {
+            return false;
+        }
+        size_t At = 0;
+        while ((At = Source.find(To, At)) != std::string::npos)
+        {
+            At += To.size();
+            auto End = Source.find_first_not_of("0123456789", At);
+            if (End > At && End < Source.size() && Source[End] == ')')
+            {
+                Source.insert(End, ")");
+                Source.insert(At, "int(");
+            }
+        }
+        return true;
+    }
+
+    // HLSL firstbit operations return unsigned indices even for signed
+    // operands. GLSL also needs the signed -1 sentinel in comparisons.
+    inline void BitOperations(std::string& Source)
+    {
+        bool Low = BitIntrinsic(Source, "firstbitlow(", "YukariLow(");
+        bool High = BitIntrinsic(Source, "firstbithigh(", "YukariHigh(");
+        bool Count = BitIntrinsic(Source, "countbits(", "YukariCount(");
+        bool Flip = BitIntrinsic(Source, "reversebits(", "YukariFlip(");
+        bool NaN = ReplaceAccess(Source, "isnan(", "YukariIsNaN(") != 0;
+        if (!Low && !High && !Count && !Flip && !NaN)
+        {
+            return;
+        }
+        std::string Helpers;
+        for (uint32_t Width = 1; Width <= 4; ++Width)
+        {
+            auto Suffix = Width == 1 ? "" : std::to_string(Width);
+            auto U = "uint" + Suffix;
+            auto I = "int" + Suffix;
+            auto Overload = [&](std::string const& Name,
+                std::string const& Body, bool SignedHigh = false)
+            {
+                Helpers += U + " " + Name + "(" + U + " V)\n{\n" + Body +
+                    "\n}\n" + I + " " + Name + "(" + I + " V)\n{\n"
+                    "    return asint(" + Name + "(asuint(" +
+                    (SignedHigh ? "V ^ (V >> 31)" : "V") + ")));\n}\n";
+            };
+            if (Low || High || Count)
+            {
+                Overload("YukariCount",
+                    "    V -= (V >> 1u) & 0x55555555u;\n"
+                    "    V = (V & 0x33333333u) + ((V >> 2u) & 0x33333333u);\n"
+                    "    V = (V + (V >> 4u)) & 0x0f0f0f0fu;\n"
+                    "    return (V * 0x01010101u) >> 24u;");
+            }
+            if (Low)
+            {
+                Overload("YukariLow",
+                    "    return V == 0u ? 0xffffffffu : "
+                    "YukariCount((V & (0u - V)) - 1u);");
+            }
+            if (High)
+            {
+                Overload("YukariHigh",
+                    "    V |= V >> 1u; V |= V >> 2u; V |= V >> 4u;\n"
+                    "    V |= V >> 8u; V |= V >> 16u;\n"
+                    "    return YukariCount(V) - 1u;", true);
+            }
+            if (Flip)
+            {
+                Overload("YukariFlip",
+                    "    V = ((V & 0x55555555u) << 1u) | "
+                    "((V >> 1u) & 0x55555555u);\n"
+                    "    V = ((V & 0x33333333u) << 2u) | "
+                    "((V >> 2u) & 0x33333333u);\n"
+                    "    V = ((V & 0x0f0f0f0fu) << 4u) | "
+                    "((V >> 4u) & 0x0f0f0f0fu);\n"
+                    "    V = ((V & 0x00ff00ffu) << 8u) | "
+                    "((V >> 8u) & 0x00ff00ffu);\n"
+                    "    return (V << 16u) | (V >> 16u);");
+            }
+            if (NaN)
+            {
+                Helpers += "bool" + Suffix + " YukariIsNaN(float" + Suffix +
+                    " V)\n{\n    return (asuint(V) & 0x7fffffffu) > "
+                    "0x7f800000u;\n}\n";
+            }
+        }
+        Source.insert(0, Helpers);
+        Trace("SM4 bit operations low=%u high=%u count=%u flip=%u nan=%u",
+            Low ? 1u : 0u, High ? 1u : 0u, Count ? 1u : 0u,
+            Flip ? 1u : 0u, NaN ? 1u : 0u);
+    }
+
     inline void ExtendArithmetic(std::string& Source)
     {
+        BitOperations(Source);
         std::string Helpers;
         bool Product = ReplaceAccess(Source, "umulExtended(",
             "YukariMul(") != 0;
