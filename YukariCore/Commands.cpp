@@ -1667,9 +1667,83 @@ namespace
         }
     }
 
+    VkResult DrawFragments(VkDevice Device, Yukari::Draw const& Command,
+        VkExtent2D Extent)
+    {
+        auto const& Writer = Command.State.Pipeline->FragmentWriter;
+        if (!Writer)
+        {
+            return Yukari::ExecuteDraw(Device->Native, Command);
+        }
+        auto Pass = Command.State.Pass;
+        if (Pass->ColorCount != 1 ||
+            Pass->Color.attachment == VK_ATTACHMENT_UNUSED ||
+            Pass->Depth.attachment != VK_ATTACHMENT_UNUSED)
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
+        Yukari::ComputeBindings Bindings;
+        auto& Output = Bindings.Output;
+        auto Result = Yukari::GetFragmentOutput(Command.State, Output);
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
+        VkImage_T Records;
+        Records.Device = Device;
+        Records.Format = VK_FORMAT_R32G32B32A32_UINT;
+        Records.Size = Extent;
+        Records.Usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+            VK_IMAGE_USAGE_SAMPLED_BIT;
+        Result = Yukari::CreateTexture(Records);
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
+        VkImageView_T Read;
+        Read.Image = &Records;
+        Read.Count = 1;
+        Result = Yukari::CreateSampleView(Read);
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
+        // All-zero records describe uncovered pixels, not stores to byte 0.
+        VkFramebuffer_T::Attachment Target;
+        Target.Image = &Records;
+        Target.View = Records.Target;
+        Yukari::Clear(Target, {}, VK_IMAGE_ASPECT_COLOR_BIT);
+        auto Draw = Command;
+        Draw.FragmentTarget = Target.View.Get();
+        Result = Yukari::ExecuteDraw(Device->Native, Draw);
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
+        Bindings.Textures[0] = Read.Sample;
+        auto& Info = Bindings.Info;
+        Info.Groups[0] = Extent.width;
+        Info.Groups[1] = Extent.height;
+        Info.Groups[2] = 1;
+        Info.Writable = Output.Bytes / 4;
+        if (!Info.Writable)
+        {
+            Output.Data = reinterpret_cast<uint8_t*>(Bindings.Partial);
+            Output.Bytes = 4;
+        }
+        Result = Yukari::Dispatch(Device->Native, *Writer, Bindings,
+            Extent.width, Extent.height, 1);
+        if (Result == VK_SUCCESS)
+        {
+            Yukari::Trace("Fragment store published size=%ux%u words=%u",
+                Extent.width, Extent.height, Info.Writable);
+        }
+        return Result;
+    }
+
     VkResult Rasterize(VkDevice Device, Yukari::Draw const& Command)
     {
-        VkExtent2D Common;
+        VkExtent2D Common = {};
         VkResult Result;
         if (Yukari::AttachmentViews::Size(Command, Common))
         {
@@ -1678,7 +1752,7 @@ namespace
             Result = Matched.Transfer(Draw, Common, false);
             if (Result == VK_SUCCESS)
             {
-                Result = Yukari::ExecuteDraw(Device->Native, Draw);
+                Result = DrawFragments(Device, Draw, Common);
             }
             if (Result == VK_SUCCESS)
             {
@@ -1687,7 +1761,7 @@ namespace
         }
         else
         {
-            Result = Yukari::ExecuteDraw(Device->Native, Command);
+            Result = DrawFragments(Device, Command, Common);
         }
         return Result == VK_SUCCESS && !Command.State.Pipeline->Discard ?
             Yukari::RoundTargets(Command.State) : Result;
@@ -1731,7 +1805,7 @@ namespace
                 }
             }
         }
-        bool Ordered = Command.SplitFaces || Packed;
+        bool Ordered = Command.SplitFaces || Packed || Program->FragmentWriter;
         if (Command.Indexed && Program->PrimitiveRestart && !Program->Strip &&
             Program->Topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
         {

@@ -58,6 +58,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)Coverage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)FineDerivatives.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)FragmentLoops.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)FragmentStore.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)GroupPhases.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)BufferArrays.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)AtomicOrder.h" />

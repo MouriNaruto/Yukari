@@ -28,6 +28,7 @@
 #include "StageInterface.h"
 #include "FineDerivatives.h"
 #include "FragmentLoops.h"
+#include "FragmentStore.h"
 #include <bit>
 #include <cstring>
 #include <cwchar>
@@ -828,6 +829,15 @@ namespace Yukari
                 (Pipeline.Coverage && Pipeline.SeparateAlpha)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            if (!Vertex && Raw == 1)
+            {
+                auto Status = LowerFragmentStore(Layout.Device, Cache,
+                    Buffers[0], Pipeline, Source);
+                if (Status != VK_SUCCESS)
+                {
+                    return Status;
+                }
             }
             if (Raw && !LowerBufferAccess(Source, Buffers, Raw, Pipeline,
                 false, true))
@@ -2074,11 +2084,12 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(
     VkAllocationCallbacks const* pAllocator)
 {
     auto Object = Yukari::FromHandle<VkPipeline_T>(pipeline);
-    if (Object && Object->LocalSizeX)
+    if (Object && (Object->LocalSizeX || Object->FragmentWriter))
     {
         // The runtime can intern shader objects across pipelines. Match
         // the creation gate; never hold it during application callbacks.
         std::lock_guard<std::mutex> Lock(device->ComputeMutex);
+        Object->FragmentWriter.reset();
         Object->Replay.reset();
         Object->Geometry.Reset();
         Object->Shader.Reset();

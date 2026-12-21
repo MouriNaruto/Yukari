@@ -707,6 +707,15 @@ static VkResult GetStorageSpan(
     return Result;
 }
 
+VkResult Yukari::GetFragmentOutput(
+    GraphicsState const& State,
+    StorageSpan& Output)
+{
+    auto const& Slot = State.Pipeline->FragmentWriter->Output;
+    return ::GetStorageSpan(State.Descriptors[Slot.Set], Slot.Binding,
+        Slot.Element, Output, State.Dynamic[Slot.Set], true);
+}
+
 static VkResult GetUniform(
     VkDescriptorSet_T const* Set,
     Yukari::ResourceSlot const& Source,

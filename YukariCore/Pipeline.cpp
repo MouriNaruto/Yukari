@@ -713,6 +713,13 @@ namespace
             }
         }
         auto const& Phase = Pass->Phases[Info.subpass];
+        if (Pipeline.FragmentWriter && (Phase.ColorCount != 1 ||
+            Phase.Ref(0).attachment == VK_ATTACHMENT_UNUSED ||
+            Phase.Depth.attachment != VK_ATTACHMENT_UNUSED ||
+            Pipeline.InputCount || Pipeline.Coverage))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
         if (!Vertex || (!Pixel && Info.stageCount != 1))
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;

@@ -515,6 +515,7 @@ namespace Yukari
         // Non-owning, valid only during the synchronous list draw.
         IUnknown* List = nullptr;
         IUnknown* Colors[ColorSlots] = {};
+        IUnknown* FragmentTarget = nullptr;
         uint64_t* Samples = nullptr;
         uint32_t CoverageBit = 0;
         bool Blit = false;
@@ -805,6 +806,9 @@ namespace Yukari
     VkResult CreateVolume(VkImage_T& Image);
     VkResult SampleVolume(VkImageView_T& View);
     VkResult TransferVolume(ImageCopy const& Copy);
+    VkResult GetFragmentOutput(
+        GraphicsState const& State,
+        StorageSpan& Output);
     VkResult GetComputeBindings(
         NativeDevice const& Native,
         VkPipeline_T const& Pipeline,

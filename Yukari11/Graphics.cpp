@@ -1038,6 +1038,11 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
         Targets[Count++] = static_cast<ID3D11RenderTargetView*>(
             Dummy.Target.Get());
     }
+    if (Command.FragmentTarget)
+    {
+        Targets[Count++] = static_cast<ID3D11RenderTargetView*>(
+            Command.FragmentTarget);
+    }
     Context->OMSetRenderTargets(Count, Targets, Depth);
     if (Pipeline->RasterSamples != VK_SAMPLE_COUNT_1_BIT)
     {
