@@ -115,7 +115,8 @@ namespace Yukari
         std::string Helpers;
         bool Product = ReplaceAccess(Source, "umulExtended(",
             "YukariMul(") != 0;
-        Product |= ReplaceAccess(Source, "imulExtended(", "YukariMul(") != 0;
+        Product |= ReplaceAccess(Source, "imulExtended(",
+            "YukariSignedMul(") != 0;
         bool Add = ReplaceAccess(Source, "uaddCarry(", "YukariCarry(") != 0;
         bool Sub = ReplaceAccess(Source, "usubBorrow(", "YukariBorrow(") != 0;
         if (!Product && !Add && !Sub)
@@ -140,11 +141,13 @@ namespace Yukari
                     "    " + U + " R = X * K + (L & 65535u);\n"
                     "    Lo = A * B;\n"
                     "    Hi = H * K + (L >> 16u) + (R >> 16u);\n}\n"
-                    "void YukariMul(" + I + " A, " + I + " B, out " + I +
+                    "void YukariSignedMul" + Args + " Hi, out " + U +
+                    " Lo)\n{\n    YukariMul(A, B, Hi, Lo);\n"
+                    "    Hi -= (0u - (A >> 31u)) & B;\n"
+                    "    Hi -= (0u - (B >> 31u)) & A;\n}\n"
+                    "void YukariSignedMul(" + I + " A, " + I + " B, out " + I +
                     " Hi, out " + I + " Lo)\n{\n    " + U + " H, L;\n"
-                    "    YukariMul(asuint(A), asuint(B), H, L);\n"
-                    "    H -= asuint(A >> 31) & asuint(B);\n"
-                    "    H -= asuint(B >> 31) & asuint(A);\n"
+                    "    YukariSignedMul(asuint(A), asuint(B), H, L);\n"
                     "    Hi = asint(H); Lo = asint(L);\n}\n";
             }
             if (Add)

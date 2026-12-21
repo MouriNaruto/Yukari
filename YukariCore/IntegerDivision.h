@@ -38,8 +38,11 @@ namespace Yukari
             uint32_t Count;
         };
         std::unordered_map<uint32_t, Shape> Integers;
-        std::unordered_set<uint32_t> UnsignedVectors;
+        std::unordered_map<uint32_t, uint32_t> UnsignedVectors;
         std::unordered_map<uint32_t, uint32_t> VectorTypes;
+        std::unordered_map<uint32_t, uint32_t> Pairs;
+        std::unordered_set<uint32_t> RuntimeArrays;
+        uint32_t SignedWord = 0;
         std::unordered_map<uint32_t, uint32_t> Zeros;
         uint32_t Unsigned = 0;
         uint32_t Boolean = 0;
@@ -143,6 +146,7 @@ namespace Yukari
             {
                 if (Code[3])
                 {
+                    SignedWord = Code[1];
                     Integers[Code[1]] = { Code[1], 1 };
                 }
                 else
@@ -158,7 +162,7 @@ namespace Yukari
             if (Op == spv::OpTypeVector && Length == 4 && Unsigned &&
                 Code[2] == Unsigned && Code[3] >= 2 && Code[3] <= 4)
             {
-                UnsignedVectors.insert(Code[1]);
+                UnsignedVectors[Code[1]] = Code[3];
             }
             if (Length >= 3 && (UnsignedVectors.count(Code[1]) ||
                 (Integers.count(Code[1]) && Integers.at(Code[1]).Count > 1)))
@@ -206,6 +210,49 @@ namespace Yukari
                 Output.insert(Output.end(), Arguments);
                 return Id;
             };
+            // An unused unsized value cannot be initialized as an HLSL
+            // constant. The runtime array type itself may still back an SSBO.
+            if (Op == spv::OpTypeRuntimeArray && Length == 3)
+            {
+                RuntimeArrays.insert(Code[1]);
+            }
+            if (Op == spv::OpUndef && Length == 3 &&
+                RuntimeArrays.count(Code[1]) && (!Functions ||
+                    std::find(Output.begin() + Functions, Output.end(),
+                        Code[2]) == Output.end()) &&
+                std::find(Words + Offset, Words + Count, Code[2]) ==
+                    Words + Count)
+            {
+                continue;
+            }
+            // HLSL out arguments cannot point into a byte-address resource.
+            // Materialize the pair once and store its second member through
+            // the original SPIR-V pointer, retaining its layout and guards.
+            if (Functions && Standard && Op == spv::OpExtInst && Length == 7 &&
+                Code[3] == Standard && Code[4] == GLSLstd450Modf)
+            {
+                if (Next > 0x3fffff - 3)
+                {
+                    return {};
+                }
+                auto& Pair = Pairs[Code[1]];
+                if (!Pair)
+                {
+                    Pair = Next++;
+                    Output.insert(Output.begin() + Functions, {
+                        (4u << 16) | spv::OpTypeStruct, Pair,
+                        Code[1], Code[1] });
+                    Functions += 4;
+                }
+                auto Split = Emit(spv::OpExtInst, Pair,
+                    { Standard, GLSLstd450ModfStruct, Code[5] });
+                auto Whole = Emit(spv::OpCompositeExtract, Code[1],
+                    { Split, 1 });
+                Output.insert(Output.end(), {
+                    (5u << 16) | spv::OpCompositeExtract, Code[1], Code[2],
+                    Split, 0, (3u << 16) | spv::OpStore, Code[6], Whole });
+                continue;
+            }
             // The only device group contains one physical device and the
             // only valid command mask is bit zero. DeviceIndex is the
             // group-local index, not the DXGI adapter ordinal.
@@ -556,13 +603,35 @@ namespace Yukari
                 continue;
             }
             auto It = Integers.find(Code[1]);
-            if (It == Integers.end())
+            bool Raw = It == Integers.end();
+            if (Raw && Code[1] != Unsigned && !UnsignedVectors.count(Code[1]))
             {
                 return {};
             }
-            auto Signed = It->second.Scalar;
-            auto Width = It->second.Count;
-            uint32_t Needed = 4 + Width * (Op == spv::OpSMod ? 21u : 17u);
+            // Signed arithmetic is selected by the opcode, not by the
+            // signedness bit on its integer inputs or result.
+            if (Next > 0x3fffff - 2)
+            {
+                return {};
+            }
+            if (!SignedWord)
+            {
+                SignedWord = Next++;
+                Output.insert(Output.begin() + Functions, {
+                    (4u << 16) | spv::OpTypeInt, SignedWord, 32, 1 });
+                Functions += 4;
+            }
+            if (!Boolean)
+            {
+                Boolean = Next++;
+                Output.insert(Output.begin() + Functions, {
+                    (2u << 16) | spv::OpTypeBool, Boolean });
+                Functions += 2;
+            }
+            auto Signed = Raw ? SignedWord : It->second.Scalar;
+            auto Width = Raw ? (Code[1] == Unsigned ? 1u :
+                UnsignedVectors.at(Code[1])) : It->second.Count;
+            uint32_t Needed = 8 + Width * 24;
             if (Next >= 0x3fffff - Needed)
             {
                 return {};
@@ -587,8 +656,11 @@ namespace Yukari
             {
                 auto Element = [&](uint32_t Id)
                 {
-                    return Width == 1 ? Id :
-                        Emit(spv::OpCompositeExtract, Signed, { Id, N });
+                    auto Value = Width == 1 ? Id : Emit(
+                        spv::OpCompositeExtract, Raw ? Unsigned : Signed,
+                        { Id, N });
+                    return Raw ? Emit(spv::OpBitcast, Signed, { Value }) :
+                        Value;
                 };
                 uint32_t A = Element(Code[3]);
                 uint32_t B = Element(Code[4]);
@@ -615,7 +687,8 @@ namespace Yukari
                         { Adjust, B, Zero });
                     Result = Emit(spv::OpIAdd, Signed, { Result, Addend });
                 }
-                Values[N] = Result;
+                Values[N] = Raw ? Emit(spv::OpBitcast, Unsigned, { Result }) :
+                    Result;
             }
             auto Build = Width == 1 ? spv::OpCopyObject :
                 spv::OpCompositeConstruct;
