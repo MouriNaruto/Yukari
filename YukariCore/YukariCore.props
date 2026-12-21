@@ -56,6 +56,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)Integer16.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ComputeStorage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Coverage.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)FineDerivatives.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)GroupPhases.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)BufferArrays.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)AtomicOrder.h" />

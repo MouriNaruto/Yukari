@@ -12,14 +12,20 @@ namespace Yukari.Tests
     {
         private void CheckProfileDraw()
         {
-            if (Model == "4_0")
-            {
-                return;
-            }
             string Code = "DXBC ps_" + Model + " ";
             int Required = 1;
             int Images = 1;
-            if (Is(@"^dEQP-VK\.texture\.shadow\.(2d_array|cube_array)\."))
+            if (Is(@"^dEQP-VK\.glsl\.derivate\.dfd[xy]fine\." +
+                @"(linear|in_function|fbo(_float|_msaa4)?|texture|" +
+                @"(static|uniform)_(if|loop|switch))\."))
+            {
+                CheckDerivative(Code);
+            }
+            else if (Model == "4_0")
+            {
+                return;
+            }
+            else if (Is(@"^dEQP-VK\.texture\.shadow\.(2d_array|cube_array)\."))
             {
                 Check(Line(Code + @"comparison samples=[1-9]\d*") &&
                     (!Name.Contains(".cube_array.") ||
@@ -60,12 +66,6 @@ namespace Yukari.Tests
                     !Has("SM4 sample coverage lowered"),
                         "Missing native sample mask.");
             }
-            else if (Is(@"\.glsl\.derivate\.dfd[xy]fine\.linear\."))
-            {
-                string Axis = Name.Contains(".dfdxfine.") ? "x" : "y";
-                Check(Line(Code + "derivative=dd" + Axis + "_fine"),
-                    "Missing native fine derivative.");
-            }
             else if (Is(@"\.multisample\.sampled_image\.\d+x\d+_4\." +
                 @"(r8g8b8a8_unorm|r32g32b32a32_sfloat)\.samples_4$"))
             {
@@ -82,6 +82,31 @@ namespace Yukari.Tests
             Check(Draws >= Required && ImageReads >= Images &&
                 VertexShaders > 0 && PixelShaders > 0 && Completions > 0,
                 "Missing profile-specific execution or readback.");
+        }
+
+        private void CheckDerivative(string Code)
+        {
+            bool X = Name.Contains(".dfdxfine.");
+            string Axis = X ? "x" : "y";
+            if (Model == "5_0")
+            {
+                Check(Line(Code + "derivative=dd" + Axis + "_fine"),
+                    "Missing native fine derivative.");
+                return;
+            }
+            // Both the weighted varying and reciprocal W need a slope.
+            // Check parity, perspective division and the coordinate mask
+            // in the compiled program, not just the translator's message.
+            var Ops = Find(Code + @"ddx=(\d+) ddy=(\d+) ftou=1 and=1 div=1 " +
+                @"sample_d=(\d+)" + End);
+            var Position = Find(Code + @"position mask=(\d+)" + End);
+            int Mask = X ? 9 : 10;
+            Check(Line("SM4 adjacent fragment derivative axis=" + Axis) &&
+                Position.Success && (Number(Position, 1) & Mask) == Mask &&
+                Ops.Success && Number(Ops, X ? 1 : 2) >= 2 &&
+                (!Name.Contains(".texture.") || (Number(Ops, 3) > 0 &&
+                    ImageUploads > 0 && Samples > 0)),
+                "Missing adjacent fragment evaluation.");
         }
 
         private bool Sequence(string Filter, IEnumerable<string> Expected,

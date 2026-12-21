@@ -26,6 +26,7 @@
 #include "Coverage.h"
 #include "PointSampling.h"
 #include "StageInterface.h"
+#include "FineDerivatives.h"
 #include <bit>
 #include <cstring>
 #include <cwchar>
@@ -435,7 +436,9 @@ namespace Yukari
             if (Words.empty() ||
                 (!Vertex && ReplayMask && !Mask.Lower(Words)) ||
                 !LowerComponents(Words) ||
-                !Arrays.Split(Words, false) || !Reads.Lower(Words))
+                !Arrays.Split(Words, false) || !Reads.Lower(Words) ||
+                (!Vertex && Native.Options.ShaderModel() < 50 &&
+                    !FineDerivatives::Lower(Words)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }

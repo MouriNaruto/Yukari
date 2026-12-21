@@ -242,7 +242,13 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
 {
     // The optional SDK token-format headers are not installed with every
     // Windows SDK. Only decode the instructions used by this trace.
+    constexpr uint32_t BitwiseAnd = 1;
+    constexpr uint32_t SlopeX = 11;
+    constexpr uint32_t SlopeY = 12;
+    constexpr uint32_t Divide = 14;
+    constexpr uint32_t FloatToUint = 28;
     constexpr uint32_t LoadMultisample = 46;
+    constexpr uint32_t SampleGradient = 73;
     constexpr uint32_t CustomData = 53;
     constexpr uint32_t Move = 54;
     constexpr uint32_t DeclareInput = 95;
@@ -288,6 +294,11 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
         uint32_t Bank = UINT32_MAX;
         uint32_t Banks = 0;
         uint32_t SampleLoads = 0;
+        uint32_t Slopes[2] = {};
+        uint32_t Gradients = 0;
+        bool Conversion = false;
+        bool Mask = false;
+        bool Division = false;
         uint32_t Reads = 0;
         uint32_t Writes = 0;
         for (uint32_t I = 2; I < Count;)
@@ -311,6 +322,12 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
                 Yukari::Trace("DXBC %s input=SV_Coverage", Target);
             }
             SampleLoads += Op == LoadMultisample;
+            Slopes[0] += Op == SlopeX;
+            Slopes[1] += Op == SlopeY;
+            Gradients += Op == SampleGradient;
+            Conversion |= Op == FloatToUint;
+            Mask |= Op == BitwiseAnd;
+            Division |= Op == Divide;
             if (Op == FineX || Op == FineY)
             {
                 Yukari::Trace("DXBC %s derivative=%s", Target,
@@ -362,6 +379,14 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
         if (SampleLoads)
         {
             Yukari::Trace("DXBC %s ld_ms=%u", Target, SampleLoads);
+        }
+        // Report the actual SM4 instructions separately from SM5's native
+        // fine opcodes. Plane slopes by themselves are not a fine result.
+        if ((Slopes[0] || Slopes[1]) && Conversion && Mask)
+        {
+            Yukari::Trace("DXBC %s ddx=%u ddy=%u ftou=1 and=1 div=%u "
+                "sample_d=%u", Target, Slopes[0], Slopes[1],
+                Division ? 1u : 0u, Gradients);
         }
         if (Banks == 1 && Reads && Writes)
         {
@@ -464,7 +489,7 @@ static VkResult Compile(
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    if ((Pixel && Model >= 41) || (Pipeline && Pipeline->NativeGroups) ||
+    if (Pixel || (Pipeline && Pipeline->NativeGroups) ||
         ((Geometry || (!Vertex && Pipeline)) && Description.TempArrayCount))
     {
         auto Rows = Pipeline ? Pipeline->SharedRows : 0;
@@ -472,7 +497,7 @@ static VkResult Compile(
     }
     if (!Pipeline)
     {
-        if (Pixel && Model >= 41)
+        if (Pixel)
         {
             if (Description.TextureCompInstructions)
             {
@@ -490,6 +515,13 @@ static VkResult Compile(
                 if (FAILED(Status))
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                if (Model < 50 && Input &&
+                    Parameter.SystemValueType == D3D_NAME_POSITION &&
+                    (Parameter.ReadWriteMask & 8))
+                {
+                    Yukari::Trace("DXBC %s position mask=%u", Target,
+                        Parameter.ReadWriteMask);
                 }
                 if (Parameter.SystemValueType == D3D_NAME_COVERAGE ||
                     Parameter.SystemValueType == D3D_NAME_SAMPLE_INDEX)
