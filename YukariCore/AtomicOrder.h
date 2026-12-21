@@ -21,6 +21,7 @@ namespace Yukari
         uint32_t Storage = 0;
         uint32_t Images = 0;
         uint32_t Barriers = 0;
+        uint32_t LocalBarriers = 0;
         bool BufferFence = false;
         bool Loop = false;
         bool Workgroup = false;
@@ -192,6 +193,12 @@ namespace Yukari
                         this->Eligible = false;
                     }
                     this->Barriers += Control;
+                    if (Control && Bits == (Fence | Local) &&
+                        Literal(Code[1]) == spv::ScopeWorkgroup &&
+                        Literal(Code[2]) == spv::ScopeWorkgroup)
+                    {
+                        ++this->LocalBarriers;
+                    }
                     this->BufferFence |= (Bits & (Buffer | Image)) != 0;
                 }
                 if (Rewrite && !Function && Op == spv::OpFunction)

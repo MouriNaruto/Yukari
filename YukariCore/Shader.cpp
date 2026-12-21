@@ -1393,18 +1393,27 @@ namespace
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
             bool Packed = false;
-            if (Order.Workgroup && !Native)
+            bool Fenced = Order.BufferFence && Order.Barriers &&
+                !Order.Shared && !Order.Storage && !Order.Images && !Subgroups;
+            if (Order.Workgroup && (!Native || Fenced))
             {
                 spirv_cross::CompilerHLSL Original(Words);
                 Original.set_entry_point(Stage.pName,
                     spv::ExecutionModelGLCompute);
                 if (!Yukari::SpecializeCompute(Original,
-                    Stage.pSpecializationInfo, Pipeline, false) ||
+                    Stage.pSpecializationInfo, Pipeline, false))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                bool Single = Pipeline.LocalSizeX == 1 &&
+                    Pipeline.LocalSizeY == 1 && Pipeline.LocalSizeZ == 1;
+                if ((!Native || Single) &&
                     !Yukari::GroupPhases::WorkgroupMemory(Original).Pack(
-                        Words, Order.Shared || Order.Loop || !Order.Eligible,
-                        Packed, Pipeline, Subgroups && Order.Barriers &&
-                            Order.Eligible && !Order.Storage && !Order.Images &&
-                            !Order.Shared && !Order.BufferFence))
+                        Words, !Native && (Order.Shared || Order.Loop ||
+                            !Order.Eligible), Packed, Pipeline,
+                        Subgroups && Order.Barriers && Order.Eligible &&
+                            !Order.Storage && !Order.Images && !Order.Shared &&
+                            !Order.BufferFence, Native))
                 {
                     Yukari::Trace("Unsupported workgroup memory layout");
                     return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -1819,6 +1828,14 @@ namespace
                     Source.size(), Pipeline);
                 if (Result == VK_SUCCESS)
                 {
+                    // Keep the logical control scope distinct from DXBC
+                    // sync instructions left after dead-code elimination.
+                    if (!Order.Workgroup && !Order.BufferFence &&
+                        Order.Barriers && Order.LocalBarriers == Order.Barriers)
+                    {
+                        Yukari::Trace("SM5 local barriers=%u shared=0",
+                            Order.Barriers);
+                    }
                     Yukari::Trace("SM5 native sharedAtomics=%u "
                         "bufferAtomics=%u imageAtomics=0 barriers=%u "
                         "storageFence=%u uavs=%u", Order.Shared, Order.Storage,

@@ -1154,12 +1154,15 @@ void YukariPublish(uint Key, uint Bits)
         {
             Loop = UniformLoop(Head, Body, Order.Barriers, Parts);
         }
-        if (!Waves && Size == 1 && !Pipeline.OrderedBatch && Order.Loop &&
+        bool SingleBank = Order.Workgroup && Order.BufferFence &&
+            !Order.Shared && !Order.Storage && !Order.Images;
+        if (!Waves && Size == 1 && (SingleBank ||
+            (!Pipeline.OrderedBatch && Order.Loop)) &&
             FindName(Body, "return") == std::string::npos)
         {
-            // With exactly one participant, every control barrier completes
-            // at the current instruction. Keep the original loops and
-            // private values. No cross-group storage dependency.
+            // One lane needs no spill across a workgroup rendezvous. Keep
+            // nested control flow intact. For fenced storage the journal
+            // above still forwards writes and publishes the completed batch.
             uint32_t Barriers = 0;
             for (std::string Kind : { "Group", "Device", "All" })
             {

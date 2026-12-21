@@ -282,6 +282,9 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
     constexpr uint32_t DeclareIndexableTemp = 105;
     constexpr uint32_t DeclareSharedRaw = 159;
     constexpr uint32_t DeclareSharedStructured = 160;
+    constexpr uint32_t LoadTyped = 163;
+    constexpr uint32_t LoadRaw = 165;
+    constexpr uint32_t LoadStructured = 167;
     constexpr uint32_t Extended = 1u << 31;
     // Non-extended register with an immediate 32-bit first index.
     auto Register = [](uint32_t Token, uint32_t Type, uint32_t Dimensions)
@@ -317,6 +320,8 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
         uint32_t Bank = UINT32_MAX;
         uint32_t Banks = 0;
         uint32_t SampleLoads = 0;
+        uint32_t StorageLoads = 0;
+        uint32_t StorageStores = 0;
         uint32_t Slopes[2] = {};
         uint32_t Gradients = 0;
         bool Conversion = false;
@@ -345,6 +350,10 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
                 Yukari::Trace("DXBC %s input=SV_Coverage", Target);
             }
             SampleLoads += Op == LoadMultisample;
+            StorageLoads += Op == LoadTyped || Op == LoadRaw ||
+                Op == LoadStructured;
+            StorageStores += Op == LoadTyped + 1 || Op == LoadRaw + 1 ||
+                Op == LoadStructured + 1;
             Slopes[0] += Op == SlopeX;
             Slopes[1] += Op == SlopeY;
             Gradients += Op == SampleGradient;
@@ -398,6 +407,11 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
                 }
             }
             I += Length;
+        }
+        if (StorageStores && !::strcmp(Target, "cs_5_0"))
+        {
+            Yukari::Trace("DXBC %s storageLoads=%u storageStores=%u", Target,
+                StorageLoads, StorageStores);
         }
         if (SampleLoads)
         {

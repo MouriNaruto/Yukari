@@ -61,6 +61,7 @@ namespace Yukari::GroupPhases
         uint32_t Pair = 0;
         uint32_t Wide = 0;
         bool HalfPairs = false;
+        bool NativeWords = false;
         uint32_t BankWords = Capacity;
 
         uint32_t Id()
@@ -391,6 +392,55 @@ namespace Yukari::GroupPhases
                 }
                 return;
             }
+            if (this->NativeWords)
+            {
+                // A singleton has no cross-lane write conflicts. Use real
+                // scalar TGSM addresses, not a four-word read/modify/write.
+                // Read with workgroup-scope InterlockedAdd(0) so FXC cannot
+                // forward a prior constant store across the memory fence.
+                auto Offset = this->Constant(Location.Fixed);
+                if (Location.Dynamic)
+                {
+                    Offset = this->Binary(spv::OpIAdd, Offset,
+                        Location.Dynamic);
+                    Offset = this->Binary(spv::OpUMod, Offset,
+                        this->Constant(this->Used));
+                }
+                auto Target = this->Id();
+                this->Emit(spv::OpAccessChain, { this->Pointer, Target,
+                    this->Arena, Offset });
+                auto Bits = Index == this->Unsigned ? Value : this->Id();
+                if (Load)
+                {
+                    this->Emit(spv::OpAtomicLoad, { this->Unsigned, Bits,
+                        Target, this->Constant(spv::ScopeWorkgroup),
+                        this->Constant(0) });
+                    if (T.basetype == Type::Boolean)
+                    {
+                        this->Emit(spv::OpINotEqual, { Index, Value, Bits,
+                            this->Constant(0) });
+                    }
+                    else if (Bits != Value)
+                    {
+                        this->Emit(spv::OpBitcast, { Index, Value, Bits });
+                    }
+                }
+                else
+                {
+                    if (T.basetype == Type::Boolean)
+                    {
+                        this->Emit(spv::OpSelect, { this->Unsigned, Bits,
+                            Value, this->Constant(1), this->Constant(0) });
+                    }
+                    else if (Bits != Value)
+                    {
+                        this->Emit(spv::OpBitcast,
+                            { this->Unsigned, Bits, Value });
+                    }
+                    this->Emit(spv::OpStore, { Target, Bits });
+                }
+                return;
+            }
             // A dynamically indexed component of an indexed l-value would
             // force FXC to unroll the lane loop. Read and replace the whole
             // register, preserving the three neighbouring words.
@@ -464,8 +514,9 @@ namespace Yukari::GroupPhases
         }
 
         bool Pack(Words& Source, bool KeepSmall, bool& Packed,
-            VkPipeline_T& Pipeline, bool Parallel)
+            VkPipeline_T& Pipeline, bool Parallel, bool Native = false)
         {
+            this->NativeWords = Native;
             this->Next = Source[3];
             this->Types.resize(this->Next);
             this->Addresses.resize(this->Next);
@@ -567,8 +618,20 @@ namespace Yukari::GroupPhases
             {
                 return false;
             }
-            Trace("SM4 shared allocation bytes=%u capacity=%u",
-                this->Used * 4, SharedBytes);
+            if (Native)
+            {
+                if (this->HalfPairs)
+                {
+                    return true;
+                }
+                this->BankWords = this->Used;
+                this->Pointer = 0;
+            }
+            else
+            {
+                Trace("SM4 shared allocation bytes=%u capacity=%u",
+                    this->Used * 4, SharedBytes);
+            }
             if (this->HalfPairs)
             {
                 if (!this->Pair || !this->Standard || !this->Unsigned ||
@@ -586,8 +649,8 @@ namespace Yukari::GroupPhases
                 Pipeline.CheckpointWords = this->Used;
                 return true;
             }
-            else if (this->Used <= 1 || (KeepSmall &&
-                this->Registers <= 1024))
+            else if (!Native && (this->Used <= 1 ||
+                (KeepSmall && this->Registers <= 1024)))
             {
                 return true;
             }
@@ -599,7 +662,7 @@ namespace Yukari::GroupPhases
             {
                 this->BankWords /= 2;
             }
-            if (this->Used > 4096)
+            if (!Native && this->Used > 4096)
             {
                 this->BankWords = (this->Used + 3u) & ~3u;
             }
@@ -611,7 +674,7 @@ namespace Yukari::GroupPhases
                 }
             }
             Pipeline.HalfPairs = this->HalfPairs;
-            Pipeline.SharedRows = this->BankWords / 4;
+            Pipeline.SharedRows = Native ? 0 : this->BankWords / 4;
             if (!this->Boolean)
             {
                 this->Boolean = this->Id();
@@ -632,19 +695,21 @@ namespace Yukari::GroupPhases
                     this->Unsigned, 4 });
             }
             constexpr uint32_t Shared = spv::StorageClassWorkgroup;
+            auto Unit = Native ? this->Unsigned : this->Vector;
             if (!this->Pointer)
             {
                 this->Pointer = this->Id();
                 this->Globals.insert(this->Globals.end(), {
                     (4u << 16) | spv::OpTypePointer, this->Pointer, Shared,
-                    this->Vector });
+                    Unit });
             }
-            auto Rows = this->Constant(this->BankWords / 4);
+            auto Rows = this->Constant(Native ? this->Used :
+                this->BankWords / 4);
             auto Array = this->Id();
             auto Base = this->Id();
             this->Arena = this->Id();
             this->Globals.insert(this->Globals.end(), {
-                (4u << 16) | spv::OpTypeArray, Array, this->Vector, Rows,
+                (4u << 16) | spv::OpTypeArray, Array, Unit, Rows,
                 (4u << 16) | spv::OpTypePointer, Base, Shared, Array,
                 (4u << 16) | spv::OpVariable, Base, this->Arena, Shared });
             for (size_t I = First; I < Source.size(); I += Source[I] >> 16)
@@ -786,6 +851,11 @@ namespace Yukari::GroupPhases
                 this->Globals.end());
             Output.insert(Output.end(), this->Code.begin(), this->Code.end());
             Source.swap(Output);
+            if (Native)
+            {
+                Trace("SM5 shared word layout bytes=%u", this->Used * 4);
+                return true;
+            }
             Packed = true;
             Trace("SM4 shared registers=%u words=%u base=%u",
                 this->BankWords / 4, this->Used, this->BankWords - this->Used);
