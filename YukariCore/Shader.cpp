@@ -34,6 +34,34 @@ namespace
 {
     VkFormat StorageFormat(spv::ImageFormat Format);
     VkImageViewType ViewType(spv::Dim Dimension, bool Array);
+
+    // A combined descriptor also supplies separate image and sampler
+    // variables. Cross indexes the entire register mapping by set/binding,
+    // so give each such variable a distinct translation-only key after
+    // resolving its original descriptor and array element.
+    bool MapDescriptor(
+        spirv_cross::CompilerHLSL& Compiler,
+        uint32_t Id,
+        VkDescriptorType Actual,
+        VkDescriptorType Expected,
+        spirv_cross::HLSLResourceBinding& Map)
+    {
+        if (Actual == Expected)
+        {
+            return true;
+        }
+        if (Actual != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+            (Expected != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE &&
+                Expected != VK_DESCRIPTOR_TYPE_SAMPLER))
+        {
+            return false;
+        }
+        Map.desc_set = Yukari::SetCount + 3;
+        Map.binding = Id;
+        Compiler.set_decoration(Id, spv::DecorationDescriptorSet, Map.desc_set);
+        Compiler.set_decoration(Id, spv::DecorationBinding, Map.binding);
+        return true;
+    }
 }
 
 struct VkShaderModule_T
@@ -501,7 +529,8 @@ namespace Yukari
                 }
                 auto& Binding = Layout.Sets[Slot.Set].Bindings[Slot.Binding];
                 if (!(Binding.stageFlags & Stage.stage) ||
-                    Binding.descriptorType != VK_DESCRIPTOR_TYPE_SAMPLER)
+                    !::MapDescriptor(Compiler, State.id, Binding.descriptorType,
+                        VK_DESCRIPTOR_TYPE_SAMPLER, Map))
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
@@ -583,7 +612,8 @@ namespace Yukari
                     }
                     auto const& Info = Layout.Sets[Set].Bindings[Binding];
                     uint32_t Length = Array.empty() ? 1 : Array[0];
-                    if (BufferType(Info.descriptorType) != Type ||
+                    if (!::MapDescriptor(Compiler, Resource.id,
+                        BufferType(Info.descriptorType), Type, Map) ||
                         !(Info.stageFlags & Stage.stage) ||
                         Length > Info.descriptorCount ||
                         (Length > 1 && (Kind != 1 || Texel ||
@@ -625,6 +655,11 @@ namespace Yukari
                             return VK_ERROR_FEATURE_NOT_PRESENT;
                         }
                         Pipeline.Dimensions[Slot] = View;
+                        if (NewSlot && Info.descriptorType ==
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                        {
+                            Pipeline.SeparateImages |= 1u << Slot;
+                        }
                         if (Storage)
                         {
                             Pipeline.SampleFormats[Slot] = ::StorageFormat(
@@ -1154,7 +1189,8 @@ namespace
                     &Resources.sampled_images ?
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
                     VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-                if (Binding.descriptorType != Expected ||
+                if (!::MapDescriptor(Compiler, Resource.id,
+                    Binding.descriptorType, Expected, Map) ||
                     !(Binding.stageFlags & VK_SHADER_STAGE_COMPUTE_BIT))
                 {
                     return false;

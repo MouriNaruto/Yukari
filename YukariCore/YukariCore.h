@@ -622,6 +622,7 @@ namespace Yukari
         bool ViewTable = false;
         uint32_t Multisampled = 0;
         uint32_t PairedEnd = 0;
+        uint32_t SeparateImages = 0;
         uint32_t SamplerCount = 0;
         ResourceSlot Samplers[SamplerSlots];
         uint32_t ArrayBase[SamplerSlots] = {};

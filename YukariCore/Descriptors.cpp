@@ -1636,7 +1636,8 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 continue;
             }
             if (Type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
-                Type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                Type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                (Pipeline->SeparateImages & (1u << Slot)))
             {
                 auto const& Info = Set->Images[First];
                 auto Image = FromHandle<VkImageView_T>(Info.imageView);
