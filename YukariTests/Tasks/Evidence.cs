@@ -116,8 +116,24 @@ namespace Yukari.Tests
                 Detail = Detail.Substring(0, 512);
             }
             var Error = Regex.Match(Text, @"error X\d+: [^\r\n]+");
+            string Diagnostic = Error.Value;
+            if (Diagnostic.StartsWith("error X3129:", StringComparison.Ordinal))
+            {
+                // /WX reports a wrapper first. Keep the underlying diagnostic
+                // from this compilation, not a later retry or shader.
+                int Start = Error.Index + Error.Length;
+                int Stop = Text.IndexOf("\n[", Start, StringComparison.Ordinal);
+                int Length = (Stop < 0 ? Text.Length : Stop) - Start;
+                string Block = Text.Substring(Start, Math.Min(Length, 4096));
+                var Cause = Regex.Match(Block,
+                    @"(?:error|warning) X(?!3129:)\d+: [^\r\n]{1,512}");
+                if (Cause.Success)
+                {
+                    Diagnostic += "; " + Cause.Value;
+                }
+            }
             return (Status + ": " + Result.InnerText + " " + Detail + " " +
-                Error.Value).TrimEnd();
+                Diagnostic).TrimEnd();
         }
 
         private string[] Modules(string Stage)
