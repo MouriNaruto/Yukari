@@ -876,7 +876,8 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
     auto const& State = Command.State;
     auto Pipeline = State.Pipeline;
     ID3D10RenderTargetView* Targets[ColorSlots] = {};
-    auto Count = Pipeline->Discard ? 0u : State.Pass->ColorCount;
+    auto Count = Pipeline->Discard || !Pipeline->PixelShader ? 0u :
+        State.Pass->ColorCount;
     for (uint32_t I = 0; I < Count; ++I)
     {
         auto Index = State.Pass->Ref(I).attachment;

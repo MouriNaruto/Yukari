@@ -538,9 +538,7 @@ namespace
         if (Input.vertexAttributeDescriptionCount > Slots ||
             Input.vertexBindingDescriptionCount > Slots ||
             Pipeline.Topology > VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
-            Raster.depthClampEnable ||
-            !Info.stageCount || Info.stageCount > 2 ||
-            (!Pipeline.Discard && Color && Info.stageCount != 2))
+            Raster.depthClampEnable || !Info.stageCount || Info.stageCount > 2)
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
@@ -714,9 +712,22 @@ namespace
                 return Result;
             }
         }
-        if (!Vertex || (!Pipeline.Discard && Color && !Pixel))
+        auto const& Phase = Pass->Phases[Info.subpass];
+        if (!Vertex || (!Pixel && Info.stageCount != 1))
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        if (!Pipeline.Discard && Color && !Pixel)
+        {
+            // Rasterization can still update depth and stencil. Suppress
+            // color outputs, not the entire draw, when there is no PS.
+            if (Phase.Depth.attachment == VK_ATTACHMENT_UNUSED ||
+                Pipeline.AlphaToCoverage)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            Yukari::Trace("Depth rasterization without pixel shader colors=%u",
+                Phase.ColorCount);
         }
         return Yukari::CreateGraphicsState(
             Device->Native, Info, Vertex.Get(), Pixel.Get(), Pipeline);
