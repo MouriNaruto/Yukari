@@ -170,14 +170,21 @@ namespace Yukari.Tests
             bool Shared = Name.Contains(".basic.shared_var_");
             bool Workgroup = Group && Starts("spirv_assembly.");
             bool Returns = Name.Contains(".opatomic_return_values.");
-            bool TwoOutputs = Returns || (Glsl && !Leaf.EndsWith("_shared"));
+            // CS5 implements atomic loads with a zero-add on the input
+            // UAV, in addition to the UAV receiving the loaded words.
+            bool Load = Asm && Leaf == "load";
+            bool TwoOutputs = Load || Returns ||
+                (Glsl && !Leaf.EndsWith("_shared"));
+            bool LocalBarrier = Group && Starts("graphicsfuzz.") &&
+                Has("SM5 local barriers=") && Has("D3D11 native UAVs=");
             // An alias replay shader can be compiled without being used.
             // Select the proof by actual UAV binding, not compilation alone.
             bool Native = Model == "5_0" && (Indirect || Pair || Shared ||
+                Load ||
                 Is(@"\.basic\.(atomic_barrier_sum_small|shared_atomic_op_.+|ssbo_(cmd|local)_" +
                     "barrier_.+|indirect_after_base_dispatch|" +
                     "empty_workgroup_.+)$") ||
-                ((Layout || Workgroup || TwoOutputs || Asm) &&
+                LocalBarrier || ((Layout || Workgroup || TwoOutputs || Asm) &&
                     Has("D3D11 native UAVs=")));
             string Plan = Layout ? "0 0 0 1 1" :
                 Fence ? "2 0 0 1 0" : Glsl ? (Leaf.EndsWith("_shared") ?
@@ -196,11 +203,14 @@ namespace Yukari.Tests
                         "0 1 0 0 0" : null;
             if (Native)
             {
-                CheckNativeGroup(Pair ? "0 0 0 0 0" : Shared || Workgroup ?
-                    "0 0 0 1 0" : Plan, Pair, TwoOutputs);
+                if (!LocalBarrier)
+                {
+                    CheckNativeGroup(Pair ? "0 0 0 0 0" : Shared || Workgroup ?
+                        "0 0 0 1 0" : Plan, Pair, TwoOutputs);
+                }
                 if (TwoOutputs)
                 {
-                    CheckAtomicOutputs(Glsl);
+                    CheckAtomicOutputs(Glsl, Load);
                 }
             }
             else if (Plan != null)

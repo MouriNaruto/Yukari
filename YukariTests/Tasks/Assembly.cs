@@ -121,9 +121,14 @@ namespace Yukari.Tests
             {
                 var Shared = All(@"DXBC cs_5_0 shared=g\d+ bytes=(\d+)" + End);
                 int Bytes = Shared.Cast<Match>().Sum(Item => Number(Item, 1));
-                Check(Bytes >= Total * 4 && Bytes <= 32768 &&
-                    Line("DXBC cs_5_0 threads=1,1,1 uavMask=1 " +
-                        @"barriers=\d+ interlocked=0") &&
+                // The native singleton bank performs one interlocked read
+                // per scalar. Neither constant forwarding nor an unused TGSM
+                // declaration proves the original layout was exercised.
+                var Code = All("DXBC cs_5_0 threads=1,1,1 uavMask=1 " +
+                    @"barriers=([1-9]\d*) interlocked=([1-9]\d*)" + End);
+                Check(Shared.Count == 1 && Bytes == Total * 4 &&
+                    Line($"SM5 shared word layout bytes={Bytes}") &&
+                    Code.Count == 1 && Number(Code[0], 2) >= Total &&
                     this.Calls == 1 && StorageReads == 1 && Submitted == 1 &&
                     Line("Compute UAV u0 set=0 binding=0 bytes=4" + Then +
                         "Compute output set=0 binding=0 bytes=4" + Then +

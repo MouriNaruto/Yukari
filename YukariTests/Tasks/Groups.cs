@@ -18,16 +18,16 @@ namespace Yukari.Tests
                 $"imageAtomics={Counts[2]} barriers={Counts[3]} storageFence={Counts[4]}";
         }
 
-        private void CheckAtomicOutputs(bool Glsl)
+        private void CheckAtomicOutputs(bool Glsl, bool Load)
         {
             // GLSL: executor output plus the atomic test's 145-word block.
-            // Assembly: atomic destination plus 1024 returned values.
+            // Assembly: 1024 returned values, or equal input/output for Load.
             int Groups = Glsl ? 32 : 1024;
-            int Bytes = Glsl || Leaf == "compex" ? Groups * 4 : 4;
+            int Bytes = Glsl || Load || Leaf == "compex" ? Groups * 4 : 4;
             int Other = Glsl ? 145 * 4 : Groups * 4;
             string First = "set=0 binding=1 bytes=" + Bytes;
-            string Second = (Glsl ? "set=1 binding=0" : "set=0 binding=2") +
-                " bytes=" + Other;
+            string Second = (Glsl ? "set=1 binding=0" : Load ?
+                "set=0 binding=0" : "set=0 binding=2") + " bytes=" + Other;
             bool Reversed = Line("Compute UAV u0 " + Second);
             Check(Calls == 1 && StorageReads == 1 &&
                 Line("Compute UAV u0 " + (Reversed ? Second : First)) &&
@@ -45,7 +45,8 @@ namespace Yukari.Tests
         private void CheckNativeGroup(
             string Plan,
             bool Pair,
-            bool TwoOutputs)
+            bool TwoOutputs,
+            bool StoreOnly = false)
         {
             var Parts = Plan.Split(' ').Select(int.Parse).ToArray();
             int Views = Pair || TwoOutputs ? 2 : 1;
@@ -58,8 +59,11 @@ namespace Yukari.Tests
                 Number(Code[0], 3) >= Parts[0] + Parts[1],
                 "Missing native CS5 atomics or UAV reflection.");
             string Local = Code[0].Groups[1].Value;
+            bool NoReads = StoreOnly && Number(Code[0], 2) == 0 &&
+                Line(@"DXBC cs_5_0 storageLoads=0 storageStores=[1-9]\d*");
             Check((Parts[0] == 0 || Line(@"DXBC cs_5_0 shared=g\d+ bytes=4")) &&
-                (Local == "1,1,1" || Number(Code[0], 2) >= Parts[3]) &&
+                (Local == "1,1,1" || NoReads ||
+                    Number(Code[0], 2) >= Parts[3]) &&
                 Line(
                     $"Compute profile=cs_5_0 verified local={Local} storage=1 phases=0"),
                 "Missing native shared memory, workgroup or barriers.");
@@ -119,7 +123,21 @@ namespace Yukari.Tests
             var Dimensions = Grid.Split(',').Select(int.Parse).ToArray();
             int X = Dimensions[0], Y = Dimensions[1], Z = Dimensions[2];
             bool Fuzz = Starts("graphicsfuzz.");
-            if (Native)
+            if (Native && Fuzz)
+            {
+                // Only workgroup memory was in scope. For multiple lanes,
+                // require a physical sync unless the optimizer retained
+                // stores but no storage reads, atomics or shared objects.
+                Check(Sync > 0 && Line($"SM5 local barriers={Sync} shared=0") &&
+                    !Has("DXBC cs_5_0 shared=") &&
+                    Line($"DXBC cs_5_0 threads={Local} uavMask=1 " +
+                        @"barriers=\d+ interlocked=0") &&
+                    Line($"Compute UAV u0 set=0 binding=0 bytes={Bytes}") &&
+                    Calls == 1 && Submitted == 1,
+                    "Missing native local barrier scope, group or buffer.");
+                CheckNativeGroup($"0 0 0 {Sync} 0", false, false, true);
+            }
+            else if (Native)
             {
                 Check(Has($"DXBC cs_5_0 threads={Local} uavMask=1 ") &&
                     (Lanes == 1 || Line(@"DXBC cs_5_0 shared=g\d+ bytes=" +
