@@ -297,6 +297,25 @@ namespace Yukari
     public:
         using UniformCompiler::UniformCompiler;
 
+        // Use the same sanitized identifiers and implicit member locations
+        // as the HLSL interface emitted by Cross.
+        std::string InterfaceName(uint32_t Id) const
+        {
+            return this->to_name(Id);
+        }
+
+        std::string MemberName(spirv_cross::SPIRType const& Block,
+            uint32_t Index)
+        {
+            return this->to_member_name(Block, Index);
+        }
+
+        uint32_t MemberLocation(uint32_t Id, uint32_t Index) const
+        {
+            return this->get_declared_member_location(
+                this->get<spirv_cross::SPIRVariable>(Id), Index, false);
+        }
+
         // Only the transient sampled-image expression needs to pass Cross's
         // float sampling check. Keep the actual image, pointer, SRV and
         // result integer typed. Replace the sampling operation before FXC.

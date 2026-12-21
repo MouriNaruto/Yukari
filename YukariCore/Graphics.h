@@ -886,6 +886,7 @@ namespace Yukari
         VkPipelineLayout_T const& Layout,
         VkPipeline_T& Pipeline,
         VkPipelineCache Cache,
+        uint64_t& FragmentInputs,
         ComPtr<ID3DBlob>& Code);
     VkResult CompileCached(
         NativeDevice const& Native,

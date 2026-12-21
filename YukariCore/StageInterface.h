@@ -10,16 +10,14 @@
 
 #include <spirv_hlsl.hpp>
 #include <algorithm>
+#include <map>
 #include <string>
-#include <vector>
 
 namespace Yukari
 {
     // Cross transposes GLSL matrices to HLSL. A column in SPIR-V occupies
     // one location, so the corresponding HLSL row needs one semantic.
-    inline void InterfaceMatrices(
-        std::string& Source,
-        size_t Start)
+    inline void InterfaceMatrices(std::string& Source, size_t Start)
     {
         auto End = Source.find("};", Start);
         while (End != std::string::npos &&
@@ -29,7 +27,7 @@ namespace Yukari
             if (Name < End && Source[Start - 1] == ' ' &&
                 Source[Start + 5] >= '2' && Source[Start + 5] <= '4' &&
                 Source[Start + 6] == 'x' && Source[Start + 7] >= '2' &&
-                Source[Start + 7] <= '4' && Source[Name] == ' ' &&
+                Source[Name] == ' ' &&
                 Source.find(" : TEXCOORD", Name) < Source.find(';', Name))
             {
                 Source.insert(Start, "row_major ");
@@ -40,147 +38,235 @@ namespace Yukari
         }
     }
 
-    // The native signature has one field per semantic. Keep the original
-    // globals and explicitly gather/scatter the lanes in Cross's wrapper.
-    inline bool PackInterface(
-        spirv_cross::CompilerHLSL const& Compiler,
-        spirv_cross::SmallVector<spirv_cross::Resource> const& Variables,
-        std::string& Source,
-        bool Input,
-        bool Target)
+    // Keep the globals used by the shader. Replace only the signature and
+    // the copies in the entry wrapper. A member array advances locations,
+    // not components; its neighbours can be arrays of different lengths.
+    struct InterfaceSlots
     {
+        using Type = spirv_cross::SPIRType;
+        struct Slot
+        {
+            std::string Prefix;
+            std::string Scalar;
+            std::string Copies;
+            uint32_t Used = 0;
+            uint32_t Width = 0;
+        };
+
+        SampleCompiler& Compiler;
+        bool Input;
+        std::string Name;
+        std::map<uint32_t, Slot> Slots;
+
+        bool Add(Type const& T, uint32_t& Location, uint32_t Lane,
+            std::string const& Path, std::string const& Prefix,
+            size_t Dimensions)
+        {
+            if (Location >= 64)
+            {
+                return false;
+            }
+            if (Dimensions)
+            {
+                auto N = Dimensions - 1;
+                if (!T.array_size_literal[N] || !T.array[N] || T.array[N] > 64)
+                {
+                    return false;
+                }
+                for (uint32_t I = 0; I < T.array[N]; ++I)
+                {
+                    if (!Add(T, Location, Lane,
+                        Path + "[" + std::to_string(I) + "]", Prefix, N))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (T.basetype == Type::Struct)
+            {
+                for (uint32_t I = 0; I < T.member_types.size(); ++I)
+                {
+                    auto const& M = Compiler.get_type(T.member_types[I]);
+                    if (!Add(M, Location, Lane,
+                        Path + "." + Compiler.MemberName(T, I), Prefix,
+                        M.array.size()))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (Lane > 3 || !T.vecsize || T.vecsize > 4 - Lane ||
+                T.width != 32 || !T.columns || T.columns > 64 - Location ||
+                (T.basetype != Type::Int && T.basetype != Type::UInt &&
+                    T.basetype != Type::Float))
+            {
+                return false;
+            }
+            auto Scalar = T.basetype == Type::Float ? "float" :
+                T.basetype == Type::Int ? "int" : "uint";
+            uint32_t Mask = ((1u << T.vecsize) - 1) << Lane;
+            for (uint32_t I = 0; I < T.columns; ++I, ++Location)
+            {
+                auto& S = Slots[Location];
+                if ((S.Used & Mask) || (S.Used &&
+                    (S.Prefix != Prefix || S.Scalar != Scalar)))
+                {
+                    return false;
+                }
+                S.Scalar = Scalar;
+                S.Prefix = Prefix;
+                S.Used |= Mask;
+                S.Width = std::max(S.Width, Lane + T.vecsize);
+                auto Value = T.columns == 1 ? Path :
+                    Path + "[" + std::to_string(I) + "]";
+                auto Field = Name + std::to_string(Location) + "." +
+                    std::string("xyzw" + Lane, T.vecsize);
+                S.Copies += Input ? "    " + Value + " = " + Field + ";\n" :
+                    "    stage_output." + Field + " = " + Value + ";\n";
+            }
+            return true;
+        }
+    };
+
+    inline bool PackInterface(SampleCompiler& Compiler,
+        spirv_cross::SmallVector<spirv_cross::Resource> const& Variables,
+        std::string& Source, bool Input, bool Target, uint64_t* Link)
+    {
+        if (Link && Input)
+        {
+            *Link = 0;
+        }
         auto Header = Source.find(Input ? "struct SPIRV_Cross_Input\n" :
             "struct SPIRV_Cross_Output\n");
-        if (Header == std::string::npos)
+        if (Header == std::string::npos || Variables.empty())
         {
             return true;
         }
-        InterfaceMatrices(Source, Header);
-        std::vector<uint32_t> Locations;
+        if (!Link && std::none_of(Variables.begin(), Variables.end(),
+            [&](auto const& V)
+            {
+                return Compiler.get_decoration(V.id, spv::DecorationComponent);
+            }))
+        {
+            InterfaceMatrices(Source, Header);
+            return true;
+        }
+        std::string Name = "YukariLocation";
+        while (Source.find(Name) != std::string::npos)
+        {
+            Name += '_';
+        }
+        InterfaceSlots Layout{ Compiler, Input, Name, {} };
+        std::string Tag = Target ? " : SV_Target" : " : TEXCOORD";
+        size_t First = std::string::npos;
         for (auto const& V : Variables)
         {
-            if (!Compiler.has_decoration(V.id, spv::DecorationComponent) ||
-                !Compiler.get_decoration(V.id, spv::DecorationComponent))
+            auto const& T = Compiler.get_type(V.type_id);
+            bool Block = Compiler.has_decoration(T.self, spv::DecorationBlock);
+            if (Compiler.get_decoration(V.id, spv::DecorationIndex))
             {
-                continue;
+                return false;
             }
-            auto L = Compiler.get_decoration(V.id, spv::DecorationLocation);
-            if (std::find(Locations.begin(), Locations.end(), L) ==
-                Locations.end())
+            auto Count = Block ? T.member_types.size() : 1;
+            for (uint32_t I = 0; I < Count; ++I)
             {
-                Locations.push_back(L);
-            }
-        }
-        for (auto Location : Locations)
-        {
-            std::string Field = "YukariLocation" + std::to_string(Location);
-            while (Source.find(Field) != std::string::npos)
-            {
-                Field += '_';
-            }
-            auto Tag = std::string(Target ? " : SV_Target" : " : TEXCOORD") +
-                std::to_string(Location) + ";";
-            std::string Prefix;
-            uint32_t Used = 0;
-            uint32_t Width = 0;
-            size_t First = std::string::npos;
-            for (auto const& V : Variables)
-            {
-                if (!Compiler.has_decoration(V.id, spv::DecorationLocation) ||
-                    Compiler.get_decoration(V.id, spv::DecorationLocation) !=
-                        Location)
-                {
-                    continue;
-                }
-                auto Lane = Compiler.get_decoration(V.id,
-                    spv::DecorationComponent);
-                auto const& T = Compiler.get_type(V.type_id);
-                if (Lane > 3 || !T.vecsize || T.vecsize > 4 - Lane ||
-                    T.columns != 1 || !T.array.empty() || T.width != 32 ||
-                    Compiler.get_decoration(V.id, spv::DecorationIndex))
-                {
-                    return false;
-                }
-                uint32_t Mask = ((1u << T.vecsize) - 1) << Lane;
-                if (Mask & Used)
-                {
-                    return false;
-                }
-                auto Name = Compiler.get_name(V.id);
-                if (Name.empty())
-                {
-                    Name = Compiler.get_fallback_name(V.id);
-                }
-                auto Declaration = " " + Name + Tag;
-                auto At = Source.find(Declaration, Header);
+                auto const& M = Block ?
+                    Compiler.get_type(T.member_types[I]) : T;
+                auto Location = Block ? Compiler.MemberLocation(V.id, I) :
+                    Compiler.get_decoration(V.id, spv::DecorationLocation);
+                auto Lane = Block ? Compiler.get_member_decoration(T.self, I,
+                    spv::DecorationComponent) : Compiler.get_decoration(V.id,
+                        spv::DecorationComponent);
+                auto Field = Block ? Compiler.InterfaceName(T.self) + "_" +
+                    Compiler.MemberName(T, I) : Compiler.InterfaceName(V.id);
+                auto Ending = Tag + std::to_string(Location) + ";";
+                auto At = Source.find(" " + Field +
+                    (M.array.empty() ? Ending : "["), Header);
                 if (At >= Source.find("};", Header))
                 {
                     return false;
                 }
                 auto Line = Source.rfind('\n', At) + 1;
-                auto Base = Source.substr(Line, At - Line);
-                if (T.vecsize > 1)
-                {
-                    if (Base.empty() || Base.back() !=
-                        static_cast<char>('0' + T.vecsize))
-                    {
-                        return false;
-                    }
-                    Base.pop_back();
-                }
-                if (Used && Prefix != Base)
+                auto End = Source.find('\n', At);
+                auto Type = Source.rfind(' ', At - 1) + 1;
+                if (Source.find(Ending, At) >= End || Type < Line)
                 {
                     return false;
                 }
-                Prefix = Base;
-                Used |= Mask;
-                Width = std::max(Width, Lane + T.vecsize);
+                auto Prefix = Source.substr(Line, Type - Line);
                 First = std::min(First, Line);
-                Source.erase(Line, At + Declaration.size() + 1 - Line);
-                auto Swizzle = std::string("xyzw" + Lane, T.vecsize);
-                auto Old = Input ? " = stage_input." + Name + ";" :
-                    "stage_output." + Name + " = ";
-                auto Use = Source.find(Old, Header);
+                Source.erase(Line, End + 1 - Line);
+                auto Copy = Input ? " = stage_input." + Field + ";" :
+                    "stage_output." + Field + " = ";
+                auto Use = Source.find(Copy, Header);
                 if (Use == std::string::npos)
                 {
                     return false;
                 }
-                Source.replace(Use, Old.size(), Input ?
-                    " = " + Field + "." + Swizzle + ";" :
-                    "stage_output." + Field + "." + Swizzle + " = ");
+                auto Start = Source.rfind('\n', Use) + 1;
+                auto Value = Input ? Source.rfind(' ', Use - 1) + 1 :
+                    Use + Copy.size();
+                auto Stop = Input ? Use : Source.find(';', Value);
+                if (Value < Start || Stop <= Value ||
+                    Stop == std::string::npos ||
+                    !Layout.Add(M, Location, Lane,
+                        Source.substr(Value, Stop - Value), Prefix,
+                        M.array.size()))
+                {
+                    return false;
+                }
+                Source.erase(Start, Source.find('\n', Use) + 1 - Start);
             }
-            if (!Used || First == std::string::npos)
+        }
+        std::string Declarations;
+        std::string Copies;
+        for (auto const& [Location, S] : Layout.Slots)
+        {
+            auto Bit = uint64_t(1) << Location;
+            if (Link && Input)
             {
-                return false;
+                *Link |= Bit;
             }
-            auto Declaration = Prefix + std::to_string(Width) + " " + Field;
-            Source.insert(First, Declaration + Tag + "\n");
+            if (Link && !(*Link & Bit))
+            {
+                continue;
+            }
+            // Prevent FXC packing adjacent locations differently when only
+            // the fragment input has an interpolation qualifier.
+            auto Width = Link ? 4u : S.Width;
+            auto Type = S.Scalar + (Width == 1 ? "" : std::to_string(Width));
+            auto Field = Name + std::to_string(Location);
+            Declarations += S.Prefix + Type + " " + Field + Tag +
+                std::to_string(Location) + ";\n";
             if (Input)
             {
-                auto Entry = Source.find(" main(SPIRV_Cross_Input stage_input");
-                auto Brace = Source.find('{', Entry);
-                if (Brace == std::string::npos)
-                {
-                    return false;
-                }
-                auto Scalar = Prefix.substr(Prefix.rfind(' ') + 1);
-                Source.insert(Brace + 1, "\n    " + Scalar +
-                    std::to_string(Width) + " " + Field + " = stage_input." +
-                    Field + ";");
+                Copies += "    " + Type + " " + Field + " = stage_input." +
+                    Field + ";\n";
             }
-            else if (Used != (1u << Width) - 1)
+            else if (S.Used != (1u << Width) - 1)
             {
-                auto Var = Source.find("SPIRV_Cross_Output stage_output;");
-                auto End = Source.find(';', Var);
-                if (End == std::string::npos)
-                {
-                    return false;
-                }
-                Source.insert(End + 1, "\n    stage_output." + Field + " = 0;");
+                Copies += "    stage_output." + Field + " = 0;\n";
             }
+            Copies += S.Copies;
             Trace("SM4 signature location=%u input=%u lanes=0x%X",
-                Location, Input ? 1u : 0u, Used);
+                Location, Input ? 1u : 0u, S.Used);
         }
+        if (First == std::string::npos)
+        {
+            return false;
+        }
+        Source.insert(First, Declarations);
+        auto Entry = Input ?
+            Source.find(" main(SPIRV_Cross_Input stage_input") :
+            Source.rfind("SPIRV_Cross_Output stage_output;");
+        auto At = Source.find(Input ? '{' : ';', Entry);
+        if (At == std::string::npos)
+        {
+            return false;
+        }
+        Source.insert(At + 1, "\n" + Copies);
         return true;
     }
 }

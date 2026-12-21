@@ -686,9 +686,14 @@ namespace
         }
         Yukari::ComPtr<ID3DBlob> Vertex;
         Yukari::ComPtr<ID3DBlob> Pixel;
+        // DXBC links by physical register, not TEXCOORD number. Determine
+        // the consumer's locations before emitting the vertex signature.
+        uint64_t FragmentInputs = UINT64_MAX;
+        bool Reverse = Info.stageCount == 2 &&
+            Info.pStages[0].stage == VK_SHADER_STAGE_VERTEX_BIT;
         for (uint32_t Index = 0; Index < Info.stageCount; ++Index)
         {
-            auto const& Stage = Info.pStages[Index];
+            auto const& Stage = Info.pStages[Reverse ? 1 - Index : Index];
             if (Stage.stage != VK_SHADER_STAGE_VERTEX_BIT &&
                 Stage.stage != VK_SHADER_STAGE_FRAGMENT_BIT)
             {
@@ -702,7 +707,7 @@ namespace
                 std::swap(Map, Pipeline.VertexMap);
             }
             VkResult Result = Yukari::TranslateGraphics(Device->Native,
-                Stage, *Layout, Pipeline, Cache, Code);
+                Stage, *Layout, Pipeline, Cache, FragmentInputs, Code);
             if (IsVertex)
             {
                 std::swap(Map, Pipeline.VertexMap);

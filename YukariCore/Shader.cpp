@@ -457,6 +457,7 @@ namespace Yukari
         VkPipelineLayout_T const& Layout,
         VkPipeline_T& Pipeline,
         VkPipelineCache Cache,
+        uint64_t& FragmentInputs,
         ComPtr<ID3DBlob>& Code)
     {
         auto Module = FromHandle<VkShaderModule_T>(Stage.module);
@@ -818,9 +819,9 @@ namespace Yukari
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
                 !PackInterface(Compiler, Resources.stage_inputs, Source,
-                    true, false) ||
+                    true, false, Vertex ? nullptr : &FragmentInputs) ||
                 !PackInterface(Compiler, Resources.stage_outputs, Source,
-                    false, !Vertex) ||
+                    false, !Vertex, Vertex ? &FragmentInputs : nullptr) ||
                 (Vertex && !VertexOrder(Source, Pipeline.BgraInputs)) ||
                 (Legacy && !Coverage::Loads(Source)))
             {
