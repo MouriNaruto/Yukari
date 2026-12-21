@@ -19,6 +19,26 @@ namespace Yukari
     private:
         using Type = spirv_cross::SPIRType;
 
+        // Specialization operations are emitted outside functions. Match
+        // the same RTZ and signed flush rules as the executable operation.
+        std::string constant_op_expression(
+            spirv_cross::SPIRConstantOp const& Operation) override
+        {
+            if (Operation.opcode != spv::OpQuantizeToF16 ||
+                Operation.arguments.size() != 1)
+            {
+                return CompilerHLSL::constant_op_expression(Operation);
+            }
+            auto Bits = "asuint(" + this->to_expression(
+                Operation.arguments.front()) + ")";
+            auto Absolute = "(" + Bits + " & 0x7fffffffu)";
+            return "asfloat((" + Bits + " & 0x80000000u) | (" +
+                Absolute + " > 0x7f800000u ? " + Absolute + " : (" +
+                Absolute + " > 0x477fe000u ? 0x7f800000u : (" +
+                Absolute + " < 0x38800000u ? 0u : (" +
+                Absolute + " & 0x7fffe000u)))))";
+        }
+
         struct Texture
         {
             std::string Name;

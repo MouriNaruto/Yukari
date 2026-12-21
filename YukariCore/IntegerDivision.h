@@ -45,6 +45,7 @@ namespace Yukari
         uint32_t FloatZero[2] = {};
         uint32_t FloatTypes[5] = {};
         uint32_t Bounds[4] = {};
+        uint32_t HalfLimits[6] = {};
         uint32_t Infinity[2] = {};
         std::unordered_set<uint32_t> Shared;
         std::unordered_set<uint32_t> Divisors;
@@ -183,6 +184,84 @@ namespace Yukari
                 Output.insert(Output.end(), Arguments);
                 return Id;
             };
+            // Quantize, unlike PackHalf2x16, must flush values below the
+            // smallest binary16 normal and overflow to signed infinity.
+            // Drop the low 13 fraction bits (round toward zero) only in
+            // range. Integer comparisons also preserve NaNs under FXC /O3.
+            if (Op == spv::OpQuantizeToF16 && Length == 4 && Functions)
+            {
+                uint32_t Width = 1;
+                while (Width <= 4 && FloatTypes[Width] != Code[1])
+                {
+                    ++Width;
+                }
+                if (!Float || Width > 4 || Next > 0x3fffff - 64)
+                {
+                    return {};
+                }
+                if (!HalfLimits[0])
+                {
+                    std::vector<uint32_t> Globals;
+                    if (!Unsigned)
+                    {
+                        Unsigned = Next++;
+                        Globals.insert(Globals.end(), {
+                            (4u << 16) | spv::OpTypeInt, Unsigned, 32, 0 });
+                    }
+                    if (!Boolean)
+                    {
+                        Boolean = Next++;
+                        Globals.insert(Globals.end(), {
+                            (2u << 16) | spv::OpTypeBool, Boolean });
+                    }
+                    uint32_t Bits[] = { 0x7fffffffu, 0x80000000u,
+                        0x38800000u, 0x477fe000u, 0x7f800000u, 0xffffe000u };
+                    for (uint32_t I = 0; I < 6; ++I)
+                    {
+                        HalfLimits[I] = Next++;
+                        Globals.insert(Globals.end(), {
+                            (4u << 16) | spv::OpConstant, Unsigned,
+                            HalfLimits[I], Bits[I] });
+                    }
+                    Output.insert(Output.begin() + Functions, Globals.begin(),
+                        Globals.end());
+                    Functions += Globals.size();
+                }
+                uint32_t Components[4] = {};
+                for (uint32_t K = 0; K < Width; ++K)
+                {
+                    auto Value = Width == 1 ? Code[3] : Emit(
+                        spv::OpCompositeExtract, Float, { Code[3], K });
+                    auto Bits = Emit(spv::OpBitcast, Unsigned, { Value });
+                    auto Magnitude = Emit(spv::OpBitwiseAnd, Unsigned,
+                        { Bits, HalfLimits[0] });
+                    auto Sign = Emit(spv::OpBitwiseAnd, Unsigned,
+                        { Bits, HalfLimits[1] });
+                    auto Small = Emit(spv::OpULessThan, Boolean,
+                        { Magnitude, HalfLimits[2] });
+                    auto Large = Emit(spv::OpUGreaterThan, Boolean,
+                        { Magnitude, HalfLimits[3] });
+                    auto NaN = Emit(spv::OpUGreaterThan, Boolean,
+                        { Magnitude, HalfLimits[4] });
+                    auto Inf = Emit(spv::OpBitwiseOr, Unsigned,
+                        { Sign, HalfLimits[4] });
+                    auto Normal = Emit(spv::OpBitwiseAnd, Unsigned,
+                        { Bits, HalfLimits[5] });
+                    auto Result = Emit(spv::OpSelect, Unsigned,
+                        { Small, Sign, Normal });
+                    Result = Emit(spv::OpSelect, Unsigned,
+                        { Large, Inf, Result });
+                    Result = Emit(spv::OpSelect, Unsigned,
+                        { NaN, Bits, Result });
+                    Components[K] = Emit(spv::OpBitcast, Float, { Result });
+                }
+                auto Make = Width == 1 ? spv::OpCopyObject :
+                    spv::OpCompositeConstruct;
+                Output.insert(Output.end(), {
+                    ((3u + Width) << 16) | Make, Code[1], Code[2] });
+                Output.insert(Output.end(), Components, Components + Width);
+                continue;
+            }
             // FXC's exponential expansion of tanh can overflow to inf/inf.
             // For |x| >= 10 the distance to +/-1 is below half an FP32
             // ulp. Bound the intrinsic itself and select the exact limit.
