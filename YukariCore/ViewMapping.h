@@ -272,12 +272,17 @@ namespace Yukari
                 auto Name = Source.substr(Start, NameEnd - Start);
                 Name.resize(Name.find('[') == None ? Name.size() :
                     Name.find('['));
-                if (Texels)
+                bool Multi = Type.find("Texture2DMS") == 0;
+                if (Texels || Multi)
                 {
-                    // Buffer.GetDimensions requires SM5. Use the exact
-                    // descriptor range, not the containing allocation.
+                    // SM4.0 cannot query an MS resource in the vertex stage.
+                    // Buffer.GetDimensions requires SM5. Use the bound view,
+                    // never the containing allocation or the rasterizer state.
                     auto Find = "spvTextureSize(" + Name + ", ";
-                    auto Call = "YukariTexels(" +
+                    String Function = Texels ? "YukariTexels(" :
+                        Type.find("Array") == None ? "YukariMSSize(" :
+                        "YukariMSArraySize(";
+                    auto Call = Function +
                         std::to_string(SamplerSlots + Slot - First) + "u, ";
                     size_t Pos = At;
                     while ((Pos = Source.find(Find, Pos)) != None)
@@ -286,7 +291,10 @@ namespace Yukari
                         Pos += Call.size();
                         Pipeline.ViewTable = true;
                     }
-                    continue;
+                    if (Texels)
+                    {
+                        continue;
+                    }
                 }
                 bool Normalize = Type.find("Texture1D<") == 0 ||
                     Type.find("Texture2D<") == 0;
@@ -340,6 +348,16 @@ uint YukariTexels(uint I, uint Level, out uint Param)
 {
     Param = 0u;
     return YukariPointStates[I].y;
+}
+uint3 YukariMSArraySize(uint I, uint Level, out uint Samples)
+{
+    uint4 View = YukariPointStates[I];
+    Samples = View.x >> 16u;
+    return uint3(View.yz, (View.w >> 4u) & 4095u);
+}
+uint2 YukariMSSize(uint I, uint Level, out uint Samples)
+{
+    return YukariMSArraySize(I, Level, Samples).xy;
 }
 float YukariCoords(float U, uint I, uint S)
 {

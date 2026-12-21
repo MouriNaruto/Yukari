@@ -832,9 +832,11 @@ struct SamplingTable
     void Bind(uint32_t Slot, VkImageView_T const& View)
     {
         auto Size = View.Image->Extent(View.Base);
-        // Bits 0..11 are the four three-bit component selectors.
+        // Bits 0..11 select channels. Preserve the actual sample count
+        // for size queries in stages without native MS texture access.
         this->Views[Slot][0] = View.Channels |
-            (View.Image->Format == VK_FORMAT_D16_UNORM ? 4096u : 0u);
+            (View.Image->Format == VK_FORMAT_D16_UNORM ? 4096u : 0u) |
+            (View.Image->Samples << 16);
         this->Views[Slot][1] = Size.width;
         this->Views[Slot][2] = Size.height;
         // Manual integer border returns and expanded packed RGB backing
@@ -869,7 +871,8 @@ struct SamplingTable
         static_assert(Yukari::MaxVolume < 4096);
         bool Cube = View.Type == VK_IMAGE_VIEW_TYPE_CUBE ||
             View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
-        auto Depth = View.Image->Planes(View.Base);
+        auto Depth = View.Image->Samples == VK_SAMPLE_COUNT_1_BIT ?
+            View.Image->Planes(View.Base) : View.Layers;
         this->Views[Slot][3] = Components | (Cube ? 8u : 0u) |
             (Depth << 4) | (View.Count << 16);
         if (View.Channels)

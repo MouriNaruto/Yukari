@@ -168,6 +168,21 @@ namespace Yukari
                     continue;
                 }
                 auto End = Source.find('>', At);
+                // Cross also emits a Texture2DMS parameter in its size
+                // query helper. Match the declaration's sample count; this
+                // is a parameter, not a second registered resource.
+                constexpr char Query[] = "spvTextureSize(";
+                constexpr auto Length = sizeof(Query) - 1;
+                if (End != std::string::npos && Start >= Length &&
+                    !Source.compare(Start - Length, Length, Query))
+                {
+                    if (Source.find(',', At) > End)
+                    {
+                        Source.insert(End, ", 4");
+                    }
+                    Start = End + 1;
+                    continue;
+                }
                 auto Reg = Source.find(" : register(t", End);
                 auto Close = Source.find(';', End);
                 if (End == std::string::npos || Reg >= Close ||
