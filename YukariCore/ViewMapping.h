@@ -9,6 +9,7 @@
 #pragma once
 
 #include "Graphics.h"
+#include "TextureLod.h"
 #include <cctype>
 #include <cstdlib>
 #include <string>
@@ -64,21 +65,30 @@ namespace Yukari
             return First != Last && *Last == ')';
         }
 
+        static bool SamplerRegister(
+            String const& Source,
+            size_t Open,
+            size_t& First,
+            uint32_t& Slot)
+        {
+            First = Delimiter(Source, Open + 1, true);
+            if (First == None || Source[First] != ',')
+            {
+                return false;
+            }
+            auto Sampler = Source.substr(Open + 1, First - Open - 1);
+            auto Binding = " " + Sampler + " : register(s";
+            auto At = Source.find(Binding);
+            return At != None && Register(Source, At + Binding.size(), Slot) &&
+                Slot < SamplerSlots;
+        }
+
         static void Coordinates(String& Source, size_t Open,
             String const& Index, StageMap& Pipeline)
         {
-            auto Start = Open + 1;
-            auto First = Delimiter(Source, Start, true);
-            if (First == None || Source[First] != ',')
-            {
-                return;
-            }
-            auto Sampler = Source.substr(Start, First - Start);
-            auto Declaration = "SamplerState " + Sampler + " : register(s";
-            auto At = Source.find(Declaration);
+            size_t First;
             uint32_t Slot;
-            if (At == None || !Register(Source, At + Declaration.size(),
-                Slot) || Slot >= SamplerSlots)
+            if (!SamplerRegister(Source, Open, First, Slot))
             {
                 return;
             }
@@ -92,8 +102,55 @@ namespace Yukari
             }
         }
 
-        static bool Access(String& Source, StageMap& Pipeline,
-            String const& Name, uint32_t Slot, bool Normalize)
+        // Cross emits one HLSL scalar followed by a splat. Vulkan needs
+        // the accessed level and the unclamped lambda, not two copies of
+        // the D3D sampler's clamped result.
+        static bool QueryLod(
+            String& Source,
+            size_t Start,
+            size_t Open,
+            String const& Index,
+            size_t& Next)
+        {
+            size_t First;
+            uint32_t Slot;
+            if (!SamplerRegister(Source, Open, First, Slot))
+            {
+                return false;
+            }
+            auto Head = Source.rfind("float ", Start);
+            auto Close = Delimiter(Source, First + 1);
+            if (Head == None || Head + 9 >= Start ||
+                Source.compare(Start - 3, 3, " = ") || Close == None ||
+                Source.compare(Close, 2, ");"))
+            {
+                return false;
+            }
+            auto Temp = Source.substr(Head + 6, Start - Head - 9);
+            auto Line = Source.find_first_not_of(" \n", Close + 2);
+            auto Splat = " = " + Temp + ".xx;";
+            auto Assign = Source.find(Splat, Line);
+            if (Line == None || Source.compare(Line, 7, "float2 ") ||
+                Assign == None || Source.find('\n', Line) < Assign)
+            {
+                return false;
+            }
+            auto Value = Source.substr(First + 1, Close - First - 1);
+            auto Call = Source.substr(Line, Assign - Line) +
+                " = YukariQueryLod(" + Value + ", " + Index + ", " +
+                std::to_string(Slot) + "u);";
+            Source.replace(Head, Assign + Splat.size() - Head, Call);
+            Next = Head + Call.size();
+            return true;
+        }
+
+        static bool Access(
+            String& Source,
+            StageMap& Pipeline,
+            String const& Name,
+            uint32_t Slot,
+            bool Normalize,
+            bool ArrayShadow)
         {
             size_t At = 0;
             while ((At = Source.find(Name, At)) != None)
@@ -133,6 +190,31 @@ namespace Yukari
                     continue;
                 }
                 auto Method = Source.substr(Begin, Open - Begin);
+                if (ArrayShadow && Method == "SampleCmp")
+                {
+                    size_t First;
+                    uint32_t State;
+                    if (!SamplerRegister(Source, Open, First, State))
+                    {
+                        return false;
+                    }
+                    auto Call = "YukariArrayShadow(" +
+                        Source.substr(Start, At - Start) + ", " + Index +
+                        ", " + std::to_string(State) + "u";
+                    Source.replace(Start, First - Start, Call);
+                    At = Start + Call.size();
+                    Pipeline.ViewTable = true;
+                    continue;
+                }
+                if (Method == "CalculateLevelOfDetail")
+                {
+                    if (!QueryLod(Source, Start, Open, Index, At))
+                    {
+                        return false;
+                    }
+                    Pipeline.ViewTable = true;
+                    continue;
+                }
                 if (Method != "Sample" && Method != "SampleLevel" &&
                     Method != "SampleBias" && Method != "SampleGrad" &&
                     Method != "Load")
@@ -158,7 +240,11 @@ namespace Yukari
         }
 
     public:
-        static bool Apply(String& Source, StageMap& Pipeline, bool Compute)
+        static bool Apply(
+            String& Source,
+            StageMap& Pipeline,
+            bool Compute,
+            bool LegacyPixel = false)
         {
             auto First = Compute ? FirstTexture : 0u;
             auto Count = Compute ? SamplerSlots : FirstRead;
@@ -204,8 +290,10 @@ namespace Yukari
                 }
                 bool Normalize = Type.find("Texture1D<") == 0 ||
                     Type.find("Texture2D<") == 0;
+                bool Shadow = LegacyPixel &&
+                    Type.find("Texture2DArray<float4>") == 0;
                 if (!Name.empty() && !Access(Source, Pipeline, Name,
-                    Slot - First, Normalize))
+                    Slot - First, Normalize, Shadow))
                 {
                     return false;
                 }
@@ -237,6 +325,7 @@ namespace Yukari
                 Body += Type + " YukariChannels(" + Type + " V, uint I)\n{\n"
                     "    uint4 View = YukariPointStates[I];\n"
                     "    uint M = View.x;\n"
+                    "    View.w &= 7u;\n"
                     "    if (View.w == 1u) V.y = 0;\n"
                     "    if (View.w <= 2u) V.z = 0;\n"
                     "    if (View.w <= 3u) V.w = 1;\n"
@@ -263,6 +352,15 @@ float2 YukariCoords(float2 UV, uint I, uint S)
         UV / float2(YukariPointStates[I].yz) : UV;
 }
 )";
+            bool Shadow = Source.find("YukariArrayShadow(") != None;
+            if (Shadow || Source.find("YukariQueryLod(") != None)
+            {
+                Body += TextureLod;
+            }
+            if (Shadow)
+            {
+                Body += ArrayComparison;
+            }
             Source.insert(0, Body);
             return true;
         }

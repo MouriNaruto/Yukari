@@ -595,6 +595,11 @@ namespace Yukari
                     auto Binding = Source.Binding;
                     auto const& DataType = Compiler.get_type(Resource.type_id);
                     bool Texel = Kind && DataType.image.dim == spv::DimBuffer;
+                    if (Kind && DataType.image.dim == spv::DimCube &&
+                        DataType.image.arrayed && !Layout.Device->CubeArrays)
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
                     bool Storage = Kind == 2 &&
                         Reads.Storage(Resource.base_type_id);
                     auto Type = !Kind ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER :
@@ -813,7 +818,7 @@ namespace Yukari
                 }
             }
             if (Pipeline.SampleCount &&
-                !ViewMapping::Apply(Source, Pipeline, false))
+                !ViewMapping::Apply(Source, Pipeline, false, !Vertex && Legacy))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }

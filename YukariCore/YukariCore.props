@@ -49,6 +49,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)PrimitiveList.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PackedColor.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PointSampling.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)TextureLod.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ViewMapping.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)IntegerDivision.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Integer16.h" />

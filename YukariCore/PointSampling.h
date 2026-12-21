@@ -219,6 +219,27 @@ namespace Yukari
                     return false;
                 }
                 Source.replace(At, Object.size(), Item.Object);
+                // The integer SRV has six array slices per Vulkan cube.
+                // Retain the cube query's result width and logical count.
+                std::string Query = "spvTextureSize(" + Item.Name + ", ";
+                auto Call = Source.find(Query);
+                if (Call != std::string::npos)
+                {
+                    auto Function = Item.Name + "Size";
+                    do
+                    {
+                        Source.replace(Call, sizeof("spvTextureSize") - 1,
+                            Function);
+                        Call = Source.find(Query, Call + Function.size());
+                    } while (Call != std::string::npos);
+                    std::string TypeName = Item.CubeArray ? "uint3" : "uint2";
+                    Source.insert(0, TypeName + " " + Function + "(" +
+                        Item.Object + " Tex, uint Level, out uint Levels)\n"
+                        "{\n    uint Width, Height, Slices;\n"
+                        "    Tex.GetDimensions(Level, Width, Height, Slices, "
+                        "Levels);\n    return " + TypeName + "(Width, Height" +
+                        (Item.CubeArray ? ", Slices / 6u" : "") + ");\n}\n");
+                }
             }
             auto Prefix = Item.Name + ".Sample";
             auto Start = Source.find(Prefix);

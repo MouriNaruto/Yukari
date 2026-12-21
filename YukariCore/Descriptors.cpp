@@ -485,9 +485,17 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(
     // Preserve the coordinate mode; never silently sample it as normalized.
     Sampler->Unnormalized = Unnormalized;
     auto& Point = Sampler->Point;
-    // Three two-bit modes followed by border, texel units and a per-axis
-    // mirror-once mask. Native samplers use D3D's MIRROR_ONCE directly.
+    // Address modes, border, texel units, per-axis mirror-once and mip
+    // interpolation. LOD queries need the original Vulkan mipmap mode.
     Point.Modes = (pCreateInfo->borderColor << 6) | (Unnormalized ? 512u : 0u);
+    Point.Modes |= pCreateInfo->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR ?
+        1u << 13 : 0u;
+    Point.Modes |= pCreateInfo->minFilter == VK_FILTER_LINEAR ? 1u << 14 : 0u;
+    Point.Modes |= pCreateInfo->magFilter == VK_FILTER_LINEAR ? 1u << 15 : 0u;
+    if (pCreateInfo->compareEnable)
+    {
+        Point.Modes |= static_cast<uint32_t>(pCreateInfo->compareOp) << 16;
+    }
     VkSamplerAddressMode Modes[] = { pCreateInfo->addressModeU,
         pCreateInfo->addressModeV, pCreateInfo->addressModeW };
     for (uint32_t I = 0; I < 3; ++I)
@@ -796,7 +804,9 @@ struct SamplingTable
     void Bind(uint32_t Slot, VkImageView_T const& View)
     {
         auto Size = View.Image->Extent(View.Base);
-        this->Views[Slot][0] = View.Channels;
+        // Bits 0..11 are the four three-bit component selectors.
+        this->Views[Slot][0] = View.Channels |
+            (View.Image->Format == VK_FORMAT_D16_UNORM ? 4096u : 0u);
         this->Views[Slot][1] = Size.width;
         this->Views[Slot][2] = Size.height;
         // Manual integer border returns and expanded packed RGB backing
@@ -821,12 +831,19 @@ struct SamplingTable
             Components = 2;
             break;
         case VK_FORMAT_R5G6B5_UNORM_PACK16:
+        case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
+        case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
             Components = 3;
             break;
         default:
             break;
         }
-        this->Views[Slot][3] = Components;
+        static_assert(Yukari::MaxVolume < 4096);
+        bool Cube = View.Type == VK_IMAGE_VIEW_TYPE_CUBE ||
+            View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+        auto Depth = View.Image->Planes(View.Base);
+        this->Views[Slot][3] = Components | (Cube ? 8u : 0u) |
+            (Depth << 4) | (View.Count << 16);
         if (View.Channels)
         {
             Yukari::Trace("View mapping slot=%u channels=0x%X size=%ux%u",
