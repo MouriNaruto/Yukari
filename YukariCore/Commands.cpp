@@ -90,6 +90,42 @@ struct RecordedCommand
     VkClearValue Clear = {};
     VkRect2D Area = {};
     uint32_t Slice = UINT32_MAX;
+
+    // A framebuffer can render a subset of an array view. Its implicit
+    // transitions cover only those layers. At a subsequent explicit read
+    // dependency the native RTVs are idle and their textures can be used
+    // as one SRV. Accept untouched attachment siblings in the barrier's
+    // range, but not undefined, transfer or unrelated writable layouts.
+    bool AcquireReadLayers() const
+    {
+        auto Attachment = this->Image->Depth() ?
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        uint32_t Ready = 0;
+        for (uint32_t I = 0; I < this->Y; ++I)
+        {
+            auto Current = this->Image->Layer(I)->Layouts[this->X];
+            if (Current == this->Layout)
+            {
+                ++Ready;
+            }
+            else if (Current != Attachment)
+            {
+                return false;
+            }
+        }
+        if (!Ready)
+        {
+            return false;
+        }
+        for (uint32_t I = 0; I < this->Y; ++I)
+        {
+            this->Image->Layer(I)->Layouts[this->X] = this->Layout;
+        }
+        Yukari::Trace("Attachment read mip=%u layers=%u ready=%u",
+            this->X, this->Y, Ready);
+        return true;
+    }
 };
 
 enum class CommandState
@@ -2403,6 +2439,33 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
             commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
             return;
         }
+        auto Write = Image->Depth() ?
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT :
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        constexpr VkAccessFlags Reads = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
+            VK_ACCESS_SHADER_READ_BIT;
+        if (Layers > 1 && Barrier.oldLayout == Barrier.newLayout &&
+            Barrier.newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+            (Barrier.srcAccessMask & Write) &&
+            (Barrier.dstAccessMask & Reads) &&
+            (Image->Usage & (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_SAMPLED_BIT)))
+        {
+            for (uint32_t N = 0; N < Count; ++N)
+            {
+                auto Item = commandBuffer->Append(CommandType::Transition);
+                if (!Item)
+                {
+                    return;
+                }
+                Item->Image = Image->Layer(Base);
+                Item->X = First + N;
+                Item->Y = Layers;
+                Item->Old = Barrier.oldLayout;
+                Item->Layout = Barrier.newLayout;
+            }
+            continue;
+        }
         for (uint32_t Layer = 0; Layer < Layers; ++Layer)
         {
             for (uint32_t N = 0; N < Count; ++N)
@@ -2913,6 +2976,14 @@ struct Yukari::QueueWork
                     }
                     if (Item->Type == CommandType::Transition)
                     {
+                        if (Item->Y)
+                        {
+                            if (!Item->AcquireReadLayers())
+                            {
+                                Result = VK_ERROR_DEVICE_LOST;
+                            }
+                            break;
+                        }
                         if (Item->Old != VK_IMAGE_LAYOUT_UNDEFINED &&
                             Item->Image->Layouts[Item->X] != Item->Old)
                         {
