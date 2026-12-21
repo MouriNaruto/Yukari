@@ -11,6 +11,7 @@
 #include "ComputeStorage.h"
 #include "LiteralStores.h"
 #include <algorithm>
+#include <cctype>
 #include <string_view>
 
 namespace Yukari
@@ -466,6 +467,106 @@ float YukariSelectLane(float4 Value, uint Index)
         return true;
     }
 
+    // Preserve loop-carried reads of an invocation's own SSBO word. Only
+    // promote a dominating store followed by accesses to the same invariant
+    // address. A write to any other resource rules out descriptor aliasing
+    // assumptions. All other invocations continue to see the snapshot.
+    inline bool ForwardLaneWord(std::string& Body, std::string const& Name,
+        size_t First, std::string& Stores)
+    {
+        auto Start = First + Name.size() + 6;
+        if (Body.compare(First + Name.size(), 6, "Store(") ||
+            Body.find_first_of("{}") < First || Body.find(Name) != First ||
+            Body.find("YukariCurrentWord") != std::string::npos ||
+            First < 4 || Body.compare(First - 4, 4, "    ") ||
+            (First != 4 && Body[First - 5] != '\n'))
+        {
+            return false;
+        }
+        auto End = Body.find(',', Start);
+        auto Index = Body.substr(Start, End - Start);
+        auto Scale = Index.find(" * 4 + 0");
+        if (End == std::string::npos || Scale == std::string::npos ||
+            Scale + 8 != Index.size())
+        {
+            return false;
+        }
+        auto Id = Index.substr(0, Scale);
+        if (Id != "gl_GlobalInvocationID.x")
+        {
+            auto Decl = "uint " + Id + " = gl_GlobalInvocationID.x;";
+            auto At = Body.find(Decl);
+            if (At >= First || Id.empty() || Id.find_first_not_of(
+                "_0123456789abcdefghijklmnopqrstuvwxyz"
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
+            {
+                return false;
+            }
+            // Reject reassignment, induction variables and pointer escapes.
+            auto Token = [](unsigned char C)
+            {
+                return C == '_' || ::isalnum(C);
+            };
+            At += Decl.size();
+            while ((At = Body.find(Id, At)) != std::string::npos)
+            {
+                auto After = At + Id.size();
+                if (!Token(Body[At - 1]) && !Token(Body[After]) &&
+                    Body.compare(At, Index.size(), Index))
+                {
+                    // A scalar constructor also consumes a value, never
+                    // an inout argument or an assignment destination.
+                    auto Cast = Body.find_last_not_of(
+                        "abcdefghijklmnopqrstuvwxyz", At - 2);
+                    if (Body[At - 1] != '(' || Body[After] != ')' ||
+                        Cast == std::string::npos || Token(Body[Cast]))
+                    {
+                        return false;
+                    }
+                    auto Type = Body.substr(Cast + 1, At - Cast - 2);
+                    if (Type != "float" && Type != "int" && Type != "uint")
+                    {
+                        return false;
+                    }
+                }
+                At = After;
+            }
+        }
+        auto Write = Name + "Store(" + Index + ", ";
+        auto Read = Name + "Load(" + Index + ")";
+        auto Copy = Body;
+        if (!ReplaceAccess(Copy, Read, "YukariCurrentWord"))
+        {
+            return false;
+        }
+        std::string Set = "if (((" + Index + ") >> 2u) < YukariWritable) "
+            "{ YukariCurrentWord = ";
+        while (true)
+        {
+            auto At = Copy.find(Write);
+            if (At == std::string::npos)
+            {
+                break;
+            }
+            auto Stop = Copy.find(';', At);
+            if (Stop == std::string::npos || Copy[Stop - 1] != ')')
+            {
+                return false;
+            }
+            Copy.replace(Stop - 1, 2, "; }");
+            Copy.replace(At, Write.size(), Set);
+        }
+        if (Copy.find(Name) != std::string::npos ||
+            Copy.find(".Store") != std::string::npos)
+        {
+            return false;
+        }
+        Body = "    uint YukariCurrentWord = 0u;\n" + Copy;
+        Stores += "\n    " + Write + "YukariCurrentWord);";
+        Trace("Storage lane word forwarded across control flow");
+        return true;
+    }
+
     // Preserve program order for independent invocations which repeatedly
     // update the same literal words. Keep the last value in a lane-private
     // register, not a fresh read of the pre-dispatch snapshot each time.
@@ -497,6 +598,10 @@ float YukariSelectLane(float4 Value, uint Index)
                     std::string::npos) || !SplitLiteralVectors(Body, Name))
             {
                 continue;
+            }
+            if (ForwardLaneWord(Body, Name, FirstWrite, Stores))
+            {
+                break;
             }
             if (FoldWordRun(Body, Name))
             {

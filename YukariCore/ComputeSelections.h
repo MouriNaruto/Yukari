@@ -26,6 +26,12 @@ namespace Yukari
             {
                 return;
             }
+            if (C[0] == ((3u << 16) | spv::OpSelectionMerge))
+            {
+                // Flatten is advisory. A forced HLSL [flatten] rejects
+                // conditional side effects, including stream writes (X3705).
+                C[2] &= ~uint32_t(spv::SelectionControlFlattenMask);
+            }
             if (C[0] != ((3u << 16) | spv::OpSelectionMerge) ||
                 Words.size() - I < 8 || (C[3] & 0xffff) != spv::OpSwitch)
             {
