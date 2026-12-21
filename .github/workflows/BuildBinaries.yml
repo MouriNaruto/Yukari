@@ -184,3 +184,17 @@ jobs:
           path: ${{ env.TEST_LOG }}
           if-no-files-found: error
           retention-days: 3
+
+  mergeTestLogs:
+    name: MergeTestLogs
+    needs: test
+    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
+    runs-on: windows-latest
+    steps:
+      - name: Merge MSBuild Test Binary Logs
+        uses: actions/upload-artifact/merge@v7.0.1
+        with:
+          name: Yukari_Mainline_TestBinaryLogs
+          pattern: Yukari_Mainline_TestBinaryLog_*
+          delete-merged: true
+          retention-days: 3
