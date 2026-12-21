@@ -56,7 +56,6 @@ jobs:
 
   buildTests:
     name: BuildTests
-    needs: build
     runs-on: windows-latest
     outputs:
       modes: ${{ steps.prepare.outputs.modes }}
@@ -101,7 +100,7 @@ jobs:
 
   test:
     name: ${{ matrix.mode }} / ${{ matrix.category }}
-    needs: buildTests
+    needs: [build, buildTests]
     strategy:
       fail-fast: false
       matrix:
