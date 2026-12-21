@@ -2038,8 +2038,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(
     for (uint32_t Index = 0; Index < createInfoCount; ++Index)
     {
         auto const& Info = pCreateInfos[Index];
-        VkPipeline_T* Pipeline = Yukari::Allocate<VkPipeline_T>(pAllocator);
-        VkResult Result = Pipeline ?
+        // A no-compile miss is certain before translation only if neither
+        // the application nor the device can supply a compiled stage.
+        bool Cold = false;
+        if (!pipelineCache && device->CacheControl && (Info.flags &
+            VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
+        {
+            std::lock_guard<std::mutex> Lock(device->CacheMutex);
+            Cold = !device->CachedBytes;
+        }
+        auto Pipeline = Cold ? nullptr : Yukari::Allocate<VkPipeline_T>(
+            pAllocator);
+        VkResult Result = Cold ? VK_PIPELINE_COMPILE_REQUIRED : Pipeline ?
             ::CreateComputePipeline(device, pipelineCache, Info, *Pipeline) :
             VK_ERROR_OUT_OF_HOST_MEMORY;
         if (Result != VK_SUCCESS)
