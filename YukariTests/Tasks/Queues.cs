@@ -10,6 +10,16 @@ namespace Yukari.Tests
     {
         private void CheckQueues()
         {
+            var Sequence = Regex.Match(Name,
+                @"^dEQP-VK\.synchronization\.signal_order\.binary_semaphore\." +
+                @"write_(ssbo|image)_compute(_indirect)?_read_\1_compute" +
+                @"(_indirect)?\." +
+                @"(buffer_262144|image_128x128_r32g32b32a32_sfloat)$");
+            if (Sequence.Success)
+            {
+                CheckSignalOrder(Sequence);
+                return;
+            }
             bool Priority =
                 Is(@"^dEQP-VK\.api\.device_init\.create_device_queue_priorities\." +
                 "(basic|concurrent_submission)$");
@@ -117,6 +127,47 @@ namespace Yukari.Tests
             CheckCompute = Compute > 0;
         }
 
+        private void CheckSignalOrder(Match Signal)
+        {
+            // Twelve submissions each signal a separate binary semaphore.
+            // One consumer waits on the last and reads all twelve outputs.
+            const int Pairs = 12;
+            const int Bytes = 262144;
+            bool Image = Signal.Groups[1].Value == "image";
+            var Queues = All(@"Queue index=(\d+) commands=1 wait=(\d+) " +
+                "signal=1" + End);
+            Check(Queues.Count == Pairs + 1 && Calls == 2 * Pairs &&
+                StorageReads == Calls && StorageShaders > 0 &&
+                (!Points || Has($"Graphics profile={Worker} verified ")),
+                "Missing binary signal submissions or storage work.");
+            for (int I = 0; I <= Pairs; ++I)
+            {
+                int Index = I == Pairs ? 1 : 0;
+                int Count = I == Pairs ? Pairs : 1;
+                int Stop = I < Pairs ? Queues[I + 1].Index : Text.Length;
+                var Part = Text.Substring(Queues[I].Index,
+                    Stop - Queues[I].Index);
+                int Seen(string Pattern) => Regex.Matches(Part,
+                    Prefix + Pattern + End).Count;
+                var Grid = Points ? DrawGrid("1,1,1", Bytes / 16, Bytes / 4,
+                    true) : Direct + Then + Event;
+                Check(Number(Queues[I], 1) == Index &&
+                    Number(Queues[I], 2) == Index &&
+                    Seen("Dispatch indirect offset=0 groups=1,1,1") ==
+                        (Signal.Groups[Index + 2].Success ? Count : 0) &&
+                    Seen(Work + Single + Then + Grid + Then + Readback +
+                        Bytes) == Count &&
+                    Seen($"Compute output set=0 binding=1 bytes={Bytes}") ==
+                        Count && (!Image || Seen(Api +
+                        " image upload format=109 width=128 height=128 " +
+                        "pitch=2048") >= Count) &&
+                    Seen(Submit + Count + Then +
+                        $"Binary wait={Index} signal=1") == 1,
+                    "Incorrect binary signal order, grid or readback.");
+            }
+            CheckCompute = true;
+        }
+
         private void CheckQueueGrid(string Part, int Bytes)
         {
             if (!Points)
@@ -124,6 +175,17 @@ namespace Yukari.Tests
                 Check(Regex.Matches(Part, Prefix + Direct + Then + Event +
                     End).Count == 1,
                     "Missing interqueue dispatch.");
+                return;
+            }
+            // A pure vector copy maps one primitive to each 16-byte
+            // iteration. Require all four payload points and no replay.
+            if (Part.Contains("DrawInstanced groups=1,1,1 expected=" +
+                Bytes / 16 + " "))
+            {
+                Check(Regex.Matches(Part, Prefix + "DrawInstanced ").Count == 1
+                    && Regex.IsMatch(Part, Prefix + DrawGrid("1,1,1",
+                        Bytes / 16, Bytes / 4, true) + End),
+                    "Incomplete interqueue copy domain.");
                 return;
             }
             var Rows = Regex.Matches(Part, Prefix +
