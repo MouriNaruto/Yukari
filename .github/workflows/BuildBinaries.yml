@@ -108,6 +108,8 @@ jobs:
         category: ${{ fromJSON(needs.buildTests.outputs.categories) }}
         mode: ${{ fromJSON(needs.buildTests.outputs.modes) }}
     runs-on: windows-latest
+    env:
+      TEST_LOG: Output/Tests/Runs/${{ matrix.mode }}-${{ matrix.category }}.binlog
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -142,7 +144,8 @@ jobs:
               '-p:TestBackend=warp', '-p:TestBuildDrivers=false',
               "-p:TestActionsMatrix=$env:GITHUB_ACTIONS",
               "-p:TestMode=$env:TEST_MODE",
-              "-p:TestActionsCategory=$env:TEST_CATEGORY")
+              "-p:TestActionsCategory=$env:TEST_CATEGORY",
+              "-binaryLogger:$env:TEST_LOG;ProjectImports=None")
           # The Vulkan loader ignores VK_DRIVER_FILES at high integrity.
           # Use a standard account on the disposable hosted runner.
           $Name = 'YukariTests'
@@ -173,3 +176,11 @@ jobs:
           {
               Remove-LocalUser -InputObject $User
           }
+      - name: Upload MSBuild Test Binary Log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Yukari_Mainline_TestBinaryLog_${{ matrix.mode }}-${{ matrix.category }}
+          path: ${{ env.TEST_LOG }}
+          if-no-files-found: error
+          retention-days: 3
