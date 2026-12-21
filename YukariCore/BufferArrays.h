@@ -243,12 +243,23 @@ namespace Yukari
                 auto Line = Words.data() + N;
                 auto Length = Line[0] >> 16;
                 N += Length;
-                if (Op == spv::OpLoad && Length >= 4 &&
-                    References.count(Line[3]))
+                // Copying a descriptor pointer does not load the array.
+                // The element access and its member access can be separate
+                // chains, both of which must see the selected resource.
+                if (Length >= 4 && (Op == spv::OpLoad ||
+                    Op == spv::OpAccessChain || Op == spv::OpCopyObject ||
+                    Op == spv::OpInBoundsAccessChain))
                 {
-                    Code.insert(Code.end(), Line, Line + Length);
-                    Code[Code.size() - Length + 3] = References.at(Line[3]);
-                    continue;
+                    auto Alias = References.find(Line[3]);
+                    if (Alias != References.end())
+                    {
+                        Line[3] = Alias->second;
+                    }
+                    if (Op == spv::OpCopyObject && Variables.count(Line[3]))
+                    {
+                        References[Line[2]] = Line[3];
+                        continue;
+                    }
                 }
                 if ((Op != spv::OpAccessChain &&
                     Op != spv::OpInBoundsAccessChain) || Length < 5 ||

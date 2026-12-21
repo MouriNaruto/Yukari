@@ -49,6 +49,61 @@ namespace Yukari
         Words Code;
         Words Path;
         Words Writes;
+        Map Blocks;
+
+        // HLSL emits the block as a resource, not a value type. After the
+        // boundary copies have been split, give any temporary of that type
+        // an ordinary structure with the same member types. The original
+        // interface and all member offsets on it remain unchanged.
+        bool LocalTypes(Words& Input)
+        {
+            if (this->Blocks.empty())
+            {
+                return true;
+            }
+            Words Output(Input.begin(), Input.begin() + 5);
+            for (size_t N = 5; N < Input.size(); N += Input[N] >> 16)
+            {
+                auto C = Input.data() + N;
+                auto Op = spv::Op(C[0] & 0xffff);
+                auto Size = C[0] >> 16;
+                if (Op == spv::OpTypeStruct && this->Blocks.count(C[1]))
+                {
+                    if (this->Next >= 0x3fffff)
+                    {
+                        return false;
+                    }
+                    auto Local = this->Next++;
+                    this->Blocks[C[1]] = Local;
+                    Output.insert(Output.end(), { C[0], Local });
+                    Output.insert(Output.end(), C + 2, C + Size);
+                }
+                if (Op == spv::OpTypePointer && Size == 4 &&
+                    (C[2] == spv::StorageClassFunction ||
+                        C[2] == spv::StorageClassPrivate) &&
+                    this->Blocks.count(C[3]))
+                {
+                    C[3] = this->Blocks.at(C[3]);
+                }
+                if (Size >= 3 && (Op == spv::OpUndef ||
+                    Op == spv::OpCompositeInsert ||
+                    Op == spv::OpCompositeConstruct ||
+                    Op == spv::OpCopyObject ||
+                    Op == spv::OpConstantComposite ||
+                    Op == spv::OpConstantNull ||
+                    (Op == spv::OpLoad && Size >= 4 &&
+                        this->Pointers.count(C[3]) &&
+                        !this->Aggregate(this->Pointers.at(C[3])))) &&
+                    this->Blocks.count(C[1]))
+                {
+                    C[1] = this->Blocks.at(C[1]);
+                }
+                Output.insert(Output.end(), C, C + Size);
+            }
+            Output[3] = this->Next;
+            Input.swap(Output);
+            return true;
+        }
 
         static uint64_t Key(uint32_t Storage, uint32_t Type)
         {
@@ -170,6 +225,12 @@ namespace Yukari
                 {
                     this->Types[C[1]] = C;
                 }
+                if (Op == spv::OpDecorate && Size == 3 &&
+                    (C[2] == spv::DecorationBlock ||
+                        C[2] == spv::DecorationBufferBlock))
+                {
+                    this->Blocks[C[1]] = 0;
+                }
                 if (Op == spv::OpTypePointer && Size == 4)
                 {
                     this->PointerTypes[Key(C[2], C[3])] = C[1];
@@ -202,7 +263,10 @@ namespace Yukari
                     Size == 3 && this->Pointers.count(C[1]))
                 {
                     auto const& P = this->Pointers.at(C[1]);
-                    Required |= this->Aggregate(P);
+                    Required |= this->Aggregate(P) ||
+                        (Op == spv::OpCopyMemory &&
+                            this->Pointers.count(C[2]) &&
+                            this->Aggregate(this->Pointers.at(C[2])));
                 }
             }
             if (!First || !Required)
@@ -228,10 +292,13 @@ namespace Yukari
                     this->Pointers.count(C[1]))
                 {
                     auto const& P = this->Pointers.at(C[1]);
-                    if (this->Aggregate(P))
+                    bool CopyMemory = (C[0] & 0xffff) == spv::OpCopyMemory;
+                    if (this->Aggregate(P) || (CopyMemory &&
+                        this->Pointers.count(C[2]) &&
+                        this->Aggregate(this->Pointers.at(C[2]))))
                     {
                         Pointer From = { 0, 0, C[2] };
-                        if ((C[0] & 0xffff) == spv::OpCopyMemory)
+                        if (CopyMemory)
                         {
                             From = this->Pointers.at(C[2]);
                         }
@@ -266,7 +333,7 @@ namespace Yukari
                 this->Declarations.end());
             Input.insert(Input.end(), this->Code.begin(), this->Code.end());
             Trace("SM4 composite storage leaves=%u", this->Leaves);
-            return true;
+            return this->LocalTypes(Input);
         }
     };
 }
