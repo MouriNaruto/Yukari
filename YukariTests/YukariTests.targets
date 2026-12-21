@@ -64,10 +64,11 @@
   <Target Name="PrepareTests"
           DependsOnTargets="_BuildTestTasks;_PrepareDependencies;_VerifyTests">
     <VulkanPlan Root="$(_Cts)" Plan="$(_TestSource)Vulkan10.plan"
-                Revision="$(_CtsCommit)"
+                Revision="$(_CtsCommit)" ActionsMatrix="$(TestActionsMatrix)"
                 DriverSource="$(_TestSource)..\YukariCore"
                 Extensions="@(_CtsExtension)" Groups="@(_CtsGroup)">
       <Output TaskParameter="Key" PropertyName="_PlanKey" />
+      <Output TaskParameter="Categories" ItemName="_TestCategory" />
       <Output TaskParameter="SourceFiles" ItemName="_ScopeInput" />
       <Output TaskParameter="Checksums" ItemName="_PlanHash" />
     </VulkanPlan>
@@ -91,14 +92,15 @@
 
   <Target Name="BuildTests" DependsOnTargets="PrepareTests">
     <PropertyGroup>
-      <_Matrix>modes=[&quot;@(_TestMode, '&quot;,&quot;')&quot;]</_Matrix>
+      <_Modes>modes=["@(_TestMode, '","')"]</_Modes>
+      <_Categories>categories=["@(_TestCategory, '","')"]</_Categories>
     </PropertyGroup>
     <WriteLinesToFile Condition="'$(GITHUB_OUTPUT)' != ''"
                       File="$(_TestTasks)Plans.sha256" Overwrite="true"
                       Encoding="ASCII" Lines="@(_PlanHash)" />
     <WriteLinesToFile Condition="'$(GITHUB_OUTPUT)' != ''"
                       File="$(GITHUB_OUTPUT)" Encoding="ASCII"
-                      Lines="$(_Matrix)" />
+                      Lines="$(_Modes);$(_Categories)" />
   </Target>
 
   <Target Name="_ValidateYukariTest">
@@ -120,11 +122,14 @@
            Text="Test requires the full Vulkan CTS plan for every mode." />
     <!-- Start-Process -Credential loads a different user's environment.
          The caller forwards the matrix context, not the runner environment. -->
-    <Error Condition="'$(TestMode)' != '' and '$(TestActionsMatrix)' != 'true'"
-           Text="Only the GitHub Actions matrix can distribute test modes." />
-    <Error Condition="'$(TestActionsMatrix)' == 'true' and ('$(TestMode)' == '' or
-                      '$(TestBackend)' != 'warp' or '$(TestBuildDrivers)' != 'false')"
-           Text="An Actions job requires one full WARP mode and prebuilt drivers." />
+    <Error Condition="'$(TestActionsMatrix)' != 'true' and
+                      ('$(TestMode)' != '' or '$(TestActionsCategory)' != '')"
+           Text="Only the GitHub Actions matrix can distribute CTS jobs." />
+    <Error Condition="'$(TestActionsMatrix)' == 'true' and
+                      ('$(TestMode)' == '' or '$(TestActionsCategory)' == '' or
+                       '$(TestBackend)' != 'warp' or
+                       '$(TestBuildDrivers)' != 'false')"
+           Text="CI requires a WARP mode, category and prebuilt drivers." />
     <ItemGroup>
       <_ActiveMode Include="@(_TestMode)"
                    Condition="'$(TestMode)' == '' or '%(_TestMode.Identity)' == '$(TestMode)'" />
@@ -140,8 +145,27 @@
              Properties="$(_TestBuild)" BuildInParallel="false" />
   </Target>
 
-  <Target Name="Test"
-          DependsOnTargets="_ValidateYukariTest;PrepareTests;_BuildTestDrivers">
+  <!-- Only matrix jobs receive category keys. Local Test always consumes
+       the original full plan for every mode. -->
+  <Target Name="_AssignTestJob"
+          DependsOnTargets="_ValidateYukariTest;PrepareTests">
+    <ItemGroup Condition="'$(TestActionsMatrix)' == 'true'">
+      <_Assignment Include="@(_TestCategory)"
+                   Condition="'%(_TestCategory.Identity)' ==
+                              '$(TestActionsCategory)'" />
+    </ItemGroup>
+    <Error Condition="'$(TestActionsMatrix)' == 'true' and
+                      ('@(_Assignment->Count())' != '1' or
+                       '@(_Assignment->'%(PlanKey)')' == '')"
+           Text="Unknown or incomplete Actions category." />
+    <PropertyGroup Condition="'$(TestActionsMatrix)' == 'true'">
+      <_PlanKey>@(_Assignment->'%(PlanKey)')</_PlanKey>
+    </PropertyGroup>
+    <Message Condition="'$(TestActionsMatrix)' == 'true'" Importance="high"
+             Text="Vulkan CTS matrix job: @(_ActiveMode) / @(_Assignment)" />
+  </Target>
+
+  <Target Name="Test" DependsOnTargets="_AssignTestJob;_BuildTestDrivers">
     <ItemGroup>
       <_PinnedInput Condition="'$(TestActionsMatrix)' == 'true'"
                     Include="$(_TestTasks)Plans.sha256" />

@@ -60,6 +60,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       modes: ${{ steps.prepare.outputs.modes }}
+      categories: ${{ steps.prepare.outputs.categories }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -99,11 +100,13 @@ jobs:
             Output/Tests/VK-GL-CTS-*-x64/**
 
   test:
-    name: ${{ matrix.mode }}
+    name: ${{ matrix.mode }} / ${{ matrix.category }}
     needs: buildTests
     strategy:
       fail-fast: false
       matrix:
+        # Expand all seven modes for each category of the full plan.
+        category: ${{ fromJSON(needs.buildTests.outputs.categories) }}
         mode: ${{ fromJSON(needs.buildTests.outputs.modes) }}
     runs-on: windows-latest
     steps:
@@ -121,14 +124,16 @@ jobs:
         with:
           name: Yukari_Mainline_VulkanCTS
           path: Output/Tests
-      - name: Run the full Vulkan CTS plan on WARP
+      - name: Run the assigned Vulkan CTS category on WARP
         shell: powershell
         env:
           TEST_MODE: ${{ matrix.mode }}
+          TEST_CATEGORY: ${{ matrix.category }}
         run: |
           $MSBuild = (Get-Command MSBuild.exe).Source
           if ($env:GITHUB_ACTIONS -ne 'true' -or
-              $env:TEST_MODE -cnotmatch '^[a-zA-Z0-9.-]+$')
+              $env:TEST_MODE -cnotmatch '^[a-zA-Z0-9.-]+$' -or
+              $env:TEST_CATEGORY -cnotmatch '^[A-Za-z]+$')
           {
               throw 'Invalid Actions matrix context.'
           }
@@ -137,7 +142,8 @@ jobs:
           $Arguments = @('BuildAllTargets.proj', '-t:Test', '-nr:false',
               '-p:TestBackend=warp', '-p:TestBuildDrivers=false',
               "-p:TestActionsMatrix=$env:GITHUB_ACTIONS",
-              "-p:TestMode=$env:TEST_MODE")
+              "-p:TestMode=$env:TEST_MODE",
+              "-p:TestActionsCategory=$env:TEST_CATEGORY")
           # The Vulkan loader ignores VK_DRIVER_FILES at high integrity.
           # Use a standard account on the disposable hosted runner.
           $Name = 'YukariTests'

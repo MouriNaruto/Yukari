@@ -14,8 +14,8 @@ using System.Threading.Tasks;
 
 namespace Yukari.Tests
 {
-    // One task invocation owns a complete mode. Each process still gets a
-    // new ICD, command stream, shader cache, temporary directory and QPA.
+    // Run every assigned case: a full mode locally or one matrix job on CI.
+    // Each process gets a new ICD, command stream, cache, directory and QPA.
     public sealed class RunVulkanCts : Microsoft.Build.Utilities.Task,
         ICancelableTask
     {

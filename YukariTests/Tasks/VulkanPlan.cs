@@ -22,7 +22,9 @@ namespace Yukari.Tests
         [Required] public string DriverSource { get; set; }
         [Required] public ITaskItem[] Extensions { get; set; }
         [Required] public ITaskItem[] Groups { get; set; }
+        public bool ActionsMatrix { get; set; }
         [Output] public string Key { get; set; }
+        [Output] public ITaskItem[] Categories { get; set; }
         [Output] public string[] SourceFiles { get; set; }
         [Output] public string[] Checksums { get; set; }
 
@@ -43,8 +45,54 @@ namespace Yukari.Tests
             }
         }
 
-        private Dictionary<string, VulkanScope.Profile> Generate(
-            string[] Lines, VulkanScope Scope)
+        // These are scheduling units, not eligibility rules. Assign every
+        // case after generating the full plan, including extension cases.
+        // Split the large pipeline group by factory, not by shader model.
+        private enum Category
+        {
+            Shaders,
+            Sampling,
+            Rendering,
+            Resources,
+            API
+        }
+
+        private static Category Assign(string Name)
+        {
+            var Parts = Name.Split(new[] { '.' }, 5);
+            return Parts[1] switch
+            {
+                "api" or "info" or "device_group" or "memory" or "wsi" =>
+                    Category.API,
+                "compute" or "glsl" or "graphicsfuzz" or "spirv_assembly" =>
+                    Category.Shaders,
+                "binding_model" or "image" or "memory_model" or "robustness"
+                    or "ssbo" or "synchronization" or "ubo" =>
+                    Category.Resources,
+                "texture" or "ycbcr" => Category.Sampling,
+                "clipping" or "draw" or "dynamic_state" or
+                    "fragment_operations" or "query_pool" or "rasterization"
+                    or "renderpasses" => Category.Rendering,
+                "pipeline" when Parts[2] == "monolithic" => Parts[3] switch
+                {
+                    "vertex_input" or "interface_matching" => Category.Shaders,
+                    "image" or "sampler" => Category.Sampling,
+                    _ => Category.Rendering
+                },
+                _ => throw new InvalidDataException(
+                    "Unassigned Vulkan CTS group: " + Name)
+            };
+        }
+
+        private string Register(Dictionary<string, VulkanScope.Profile> Plans)
+        {
+            string Id = Guid.NewGuid().ToString("N");
+            ((IBuildEngine4)BuildEngine).RegisterTaskObject(Id, Plans,
+                RegisteredTaskObjectLifetime.Build, false);
+            return Id;
+        }
+
+        private void Generate(string[] Lines, VulkanScope Scope)
         {
             var Paths = Lines.Where(Line => Line.StartsWith("@"))
                 .Select(Line => Line.Substring(1));
@@ -112,7 +160,11 @@ namespace Yukari.Tests
                     Rule.Prefix, Rule.Count);
             }
             var Digests = new List<string>();
-            VulkanScope.Profile Profile(int Mask, string Model)
+            var Plans = new Dictionary<string, VulkanScope.Profile>();
+            var Order = (Category[])Enum.GetValues(typeof(Category));
+            var Jobs = Order.ToDictionary(Item => Item,
+                Item => new Dictionary<string, VulkanScope.Profile>());
+            void Add(string Level, int Mask, string Model)
             {
                 var Additions = Extra.Where(Item => (Item.Value & Mask) != 0)
                     .Select(Item => Item.Key);
@@ -128,16 +180,42 @@ namespace Yukari.Tests
                     "{0}: {1} core + {2} additional = {3} CTS cases; " +
                     "SHA256 {4}", Model, Cases.Count,
                     Names.Length - Cases.Count, Names.Length, Hash);
-                return new VulkanScope.Profile(Scope, Mask, Names);
+                Plans.Add(Level, new VulkanScope.Profile(Scope, Mask, Names));
+
+                // Preserve plan order within each job. Check the disjoint
+                // union before exposing any job, even on a single runner.
+                var Assignments = Names.ToLookup(Assign);
+                foreach (var Item in Order)
+                {
+                    var Batch = Assignments[Item].ToArray();
+                    Files.Check(Batch.Length > 0 && Batch.All(Unique.Remove),
+                        "Empty or overlapping CTS category: " + Item);
+                    Digests.Add($"{Model}/{Item}=" + Digest(Batch));
+                    Log.LogMessage(MessageImportance.High,
+                        "{0} / {1}: {2} CTS cases", Model, Item, Batch.Length);
+                    if (ActionsMatrix)
+                    {
+                        Jobs[Item].Add(Level,
+                            new VulkanScope.Profile(Scope, Mask, Batch));
+                    }
+                }
+                Files.Check(Unique.Count == 0,
+                    "Incomplete CTS category coverage: " + Model);
             }
-            var Plans = new Dictionary<string, VulkanScope.Profile>
-            {
-                ["10_0"] = Profile(VulkanScope.SM40, "SM4.0"),
-                ["10_1"] = Profile(VulkanScope.SM41, "SM4.1"),
-                ["11_0"] = Profile(VulkanScope.SM50, "SM5.0")
-            };
+            Add("10_0", VulkanScope.SM40, "SM4.0");
+            Add("10_1", VulkanScope.SM41, "SM4.1");
+            Add("11_0", VulkanScope.SM50, "SM5.0");
             Checksums = Digests.ToArray();
-            return Plans;
+            Key = Register(Plans);
+            Categories = Order.Select(Item =>
+            {
+                var Job = new TaskItem(Item.ToString());
+                if (ActionsMatrix)
+                {
+                    Job.SetMetadata("PlanKey", Register(Jobs[Item]));
+                }
+                return Job;
+            }).ToArray();
         }
 
         public override bool Execute()
@@ -153,11 +231,8 @@ namespace Yukari.Tests
                 var Scope = new VulkanScope(DriverSource, Extensions);
                 Log.LogMessage(MessageImportance.High,
                     "Vulkan 1.0 + ICD extensions: {0}", Scope.Description);
-                var Plans = Generate(Lines, Scope);
+                Generate(Lines, Scope);
                 SourceFiles = Scope.SourceFiles.ToArray();
-                Key = Guid.NewGuid().ToString("N");
-                ((IBuildEngine4)BuildEngine).RegisterTaskObject(Key, Plans,
-                    RegisteredTaskObjectLifetime.Build, false);
                 return true;
             }
             catch (Exception Error)
