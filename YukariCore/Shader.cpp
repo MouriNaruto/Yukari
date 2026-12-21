@@ -508,6 +508,22 @@ namespace Yukari
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
+            // Conservative D3D depth semantics can clamp the shader's
+            // actual value. A regular depth output preserves that value
+            // and simply forgoes the optional early rejection optimization.
+            bool Early = !Vertex && Native.Options.ShaderModel() < 50 &&
+                Compiler.get_execution_mode_bitset().get(
+                    spv::ExecutionModeEarlyFragmentTests);
+            if (!Vertex)
+            {
+                Compiler.unset_execution_mode(spv::ExecutionModeDepthGreater);
+                Compiler.unset_execution_mode(spv::ExecutionModeDepthLess);
+                if (Early)
+                {
+                    Compiler.unset_execution_mode(
+                        spv::ExecutionModeEarlyFragmentTests);
+                }
+            }
             SeparateConstants(Compiler);
             auto Active = Compiler.get_active_interface_variables();
             // Keep the entry wrapper and its output struct in agreement.
@@ -835,6 +851,28 @@ namespace Yukari
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
+            if (Early)
+            {
+                // Without discard, coverage changes or external writes,
+                // early testing is equivalent to fixed raster depth. Keep
+                // the shader's private FragDepth for any subsequent reads.
+                if (Raw || Mask.Id() || Pipeline.AlphaToCoverage ||
+                    Source.find("discard") != std::string::npos ||
+                    Source.find("SV_Coverage") != std::string::npos)
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                auto Fields = ReplaceAccess(Source,
+                    "    float gl_FragDepth : SV_Depth;\n", "");
+                if (ReplaceAccess(Source,
+                    "    stage_output.gl_FragDepth = gl_FragDepth;\n", "") !=
+                        Fields || Source.find(" : SV_Depth") !=
+                            std::string::npos)
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                Trace("Fixed early depth exports removed=%u", Fields);
+            }
             if (Mask.Id())
             {
                 if (Pipeline.SeparateAlpha || !Mask.Apply(Source))
@@ -880,10 +918,9 @@ namespace Yukari
                 }
             }
             MakeTailExplicit(Source);
-            if (!Vertex)
-            {
-                FragmentLoops::Lower(Source);
-            }
+            // An enclosing loop can be continued through a switch in
+            // either graphics stage, but HLSL rejects the direct jump.
+            FragmentLoops::Lower(Source);
             for (uint32_t N = 0; !Vertex && N < Pipeline.SampleCount; ++N)
             {
                 if (Pipeline.ArrayLength[N] && !LowerPixelArray(Source, N,
