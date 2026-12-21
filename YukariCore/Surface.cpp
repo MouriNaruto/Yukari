@@ -42,6 +42,11 @@ struct VkSwapchainKHR_T
 
 namespace
 {
+    // The acquired image is a private texture, not a DXGI back buffer.
+    // Clears and transfers populate it before Present copies its contents.
+    constexpr VkImageUsageFlags g_SwapchainUsage =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
     constexpr VkSurfaceFormatKHR g_Formats[] =
     {
         { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
@@ -250,7 +255,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
     Caps.currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     Caps.supportedTransforms = Caps.currentTransform;
     Caps.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    Caps.supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    Caps.supportedUsageFlags = ::g_SwapchainUsage;
     return VK_SUCCESS;
 }
 
@@ -329,7 +334,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
             (pCreateInfo->imageFormat != VK_FORMAT_B8G8R8A8_UNORM ||
                 !device->PhysicalDevice->Bgra)) ||
         pCreateInfo->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
-        pCreateInfo->imageUsage != VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ||
+        !pCreateInfo->imageUsage ||
+        (pCreateInfo->imageUsage & ~::g_SwapchainUsage) ||
         pCreateInfo->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE ||
         pCreateInfo->imageArrayLayers != 1 ||
         pCreateInfo->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
@@ -395,6 +401,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
         return Result;
     }
     *pSwapchain = Yukari::ToHandle<VkSwapchainKHR>(Swapchain);
+    Yukari::Trace("Swapchain image usage=0x%X", pCreateInfo->imageUsage);
     Yukari::Trace("DXGI swapchain %ux%u images=%u format=%u",
         Size.width, Size.height, Swapchain->Count, pCreateInfo->imageFormat);
     return VK_SUCCESS;
