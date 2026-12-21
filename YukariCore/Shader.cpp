@@ -370,12 +370,8 @@ namespace Yukari
     // as RGBA and select the declared components at the VS boundary.
     static bool VertexOrder(std::string& Source, uint32_t Inputs)
     {
-        for (uint32_t I = 0; I < VertexSlots; ++I)
+        for (uint32_t I = 0; Inputs && I < VertexSlots; ++I)
         {
-            if (!(Inputs & (1u << I)))
-            {
-                continue;
-            }
             auto Start = Source.find("struct SPIRV_Cross_Input");
             auto End = Source.find('}', Start);
             auto Tag = " : TEXCOORD" + std::to_string(I) + ";";
@@ -385,22 +381,60 @@ namespace Yukari
                 continue; // An unused attribute needs no conversion.
             }
             auto Name = Source.rfind(' ', At - 1);
+            auto Field = Source.substr(Name + 1, At - Name - 1);
+            // A single array semantic spans consecutive input locations.
+            // Each element has its own Vulkan format, including when the
+            // first element is RGBA and a later one is BGRA.
+            auto Left = Field.find('[');
+            uint32_t Count = 1;
+            if (Left != std::string::npos)
+            {
+                char* Last = nullptr;
+                Count = ::strtoul(Field.c_str() + Left + 1, &Last, 10);
+                if (!Count || Count > VertexSlots - I ||
+                    Last != Field.c_str() + Field.size() - 1 || *Last != ']')
+                {
+                    return false;
+                }
+                Field.resize(Left);
+            }
+            auto Mask = UINT32_MAX >> (32 - Count);
+            if (!((Inputs >> I) & Mask))
+            {
+                continue;
+            }
             auto Type = Source.rfind("float", Name);
             if (Type < Start || Type >= Name || Name - Type > 6)
             {
                 return false;
             }
             auto Width = Name - Type == 5 ? 1 : Source[Name - 1] - '0';
-            auto Read = " = stage_input." +
-                Source.substr(Name + 1, At - Name - 1);
+            auto Read = " = stage_input." + Field;
             auto Use = Source.find(Read + ";", End);
             if (Use == std::string::npos || Width < 1 || Width > 4)
             {
                 return false;
             }
-            Source.insert(Use + Read.size(), ".bgra", Width + 1);
+            auto Begin = Source.rfind(' ', Use - 1) + 1;
+            auto Target = Source.substr(Begin, Use - Begin);
+            std::string Assign;
+            for (uint32_t K = 0; K < Count; ++K)
+            {
+                auto Element = Left == std::string::npos ? "" :
+                    "[" + std::to_string(K) + "]";
+                bool Swap = (Inputs & (1u << (I + K))) != 0;
+                Assign += (K ? "\n    " : "") + Target + Element + Read +
+                    Element + std::string(Swap ? ".bgra" : ".rgba",
+                        Width + 1) + ";";
+                if (Swap)
+                {
+                    Trace("BGRA vertex location=%u components=%d", I + K,
+                        Width);
+                }
+            }
+            Source.replace(Begin, Use + Read.size() + 1 - Begin, Assign);
             Source.replace(Type, Name - Type, "float4");
-            Trace("BGRA vertex location=%u components=%d", I, Width);
+            Inputs &= ~(Mask << I);
         }
         return true;
     }
