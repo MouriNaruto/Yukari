@@ -92,14 +92,24 @@ struct VkShaderModule_T
             auto Code = Words + N;
             uint32_t Length = Code[0] >> 16;
             uint32_t Op = Code[0] & 0xffff;
-            constexpr char BFloat[] = "SPV_KHR_bfloat16";
             bool Subgroup = Words[1] == 0x00010300 && Yukari::Collective(Op);
-            if (!Length || Length > Count - N || (Op == spv::OpExtension &&
-                (Length != 1 + (sizeof(BFloat) + 3) / 4 ||
-                    ::memcmp(Code + 1, BFloat, sizeof(BFloat)))) ||
+            if (!Length || Length > Count - N ||
                 (Op >= spv::OpExecutionModeId && !Subgroup))
             {
                 return false;
+            }
+            if (Op == spv::OpExtension)
+            {
+                auto Matches = [&](auto const& Name)
+                {
+                    return Length == 1 + (sizeof(Name) + 3) / 4 &&
+                        !::memcmp(Code + 1, Name, sizeof(Name));
+                };
+                if (!Matches("SPV_KHR_bfloat16") &&
+                    !Matches("SPV_KHR_device_group"))
+                {
+                    return false;
+                }
             }
             if (Op == spv::OpCapability)
             {
@@ -110,6 +120,7 @@ struct VkShaderModule_T
                     Code[1] != spv::CapabilityGroupNonUniform &&
                     Code[1] != spv::CapabilityGroupNonUniformArithmetic &&
                     Code[1] != spv::CapabilityGroupNonUniformBallot &&
+                    Code[1] != spv::CapabilityDeviceGroup &&
                     Code[1] != spv::CapabilityInputAttachment &&
                     Code[1] != spv::CapabilityImage1D &&
                     Code[1] != spv::CapabilitySampled1D &&

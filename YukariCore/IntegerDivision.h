@@ -53,6 +53,7 @@ namespace Yukari
         std::unordered_set<uint32_t> Divisors;
         std::unordered_set<uint32_t> Precise;
         std::unordered_map<uint32_t, uint32_t> Undefined;
+        std::unordered_set<uint32_t> DeviceIndices;
         uint32_t DivisorZero = 0;
         uint32_t DivisorOne = 0;
         uint32_t Unit = 0;
@@ -205,6 +206,29 @@ namespace Yukari
                 Output.insert(Output.end(), Arguments);
                 return Id;
             };
+            // The only device group contains one physical device and the
+            // only valid command mask is bit zero. DeviceIndex is the
+            // group-local index, not the DXGI adapter ordinal.
+            if (Op == spv::OpDecorate && Length == 4 &&
+                Code[2] == spv::DecorationBuiltIn &&
+                Code[3] == spv::BuiltInDeviceIndex)
+            {
+                DeviceIndices.insert(Code[1]);
+            }
+            if (Functions && Op == spv::OpLoad && Length == 4 &&
+                !DeviceIndices.empty() && DeviceIndices.count(Code[3]))
+            {
+                if (Code[1] != Unsigned && (!Integers.count(Code[1]) ||
+                    Integers.at(Code[1]).Count != 1))
+                {
+                    return {};
+                }
+                Output.insert(Output.begin() + Functions, {
+                    (3u << 16) | spv::OpConstantNull, Code[1], Code[2] });
+                Functions += 3;
+                Trace("Single-device group shader index=0");
+                continue;
+            }
             // Integer equality compares bits. Cross emits per-component
             // comparisons without normalizing signedness for vector operands
             // (notably a signed vector converted to bool against uint zero).
