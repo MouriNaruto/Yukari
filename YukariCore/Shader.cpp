@@ -25,6 +25,7 @@
 #include "GraphicsReads.h"
 #include "Coverage.h"
 #include "PointSampling.h"
+#include "StageInterface.h"
 #include <bit>
 #include <cstring>
 #include <cwchar>
@@ -722,6 +723,10 @@ namespace Yukari
             Compiler.set_hlsl_options(Options);
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
+                !PackInterface(Compiler, Resources.stage_inputs, Source,
+                    true, false) ||
+                !PackInterface(Compiler, Resources.stage_outputs, Source,
+                    false, !Vertex) ||
                 (Vertex && !VertexOrder(Source, Pipeline.BgraInputs)) ||
                 (Legacy && !Coverage::Loads(Source)))
             {
