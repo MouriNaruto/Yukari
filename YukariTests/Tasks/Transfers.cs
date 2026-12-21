@@ -67,6 +67,19 @@ namespace Yukari.Tests
             }
             Check(!Starts("memory.mapping.") || Has("Map offset="),
                 "Missing host mapping.");
+            if (Name == "dEQP-VK.memory.mapping.suballocation.full.variable." +
+                "implicit_unmap")
+            {
+                // The CTS probes the allocation size first, then frees each
+                // of 128 whole mappings without an explicit unmap.
+                var Maps = All(@"Map offset=0 end=([1-9]\d*)" + End);
+                Check(Maps.Count == 128, "Incomplete mapping sequence.");
+                var Size = Maps[0].Groups[1].Value;
+                Check(Count("Map offset=0 end=" + Size + End) == 128 &&
+                    Count("Implicit unmap offset=0 end=" + Size + End) == 128 &&
+                    Count("Free allocation bytes=" + Size + " ") >= 128,
+                    "Missing matching releases for implicit unmaps.");
+            }
             if (Is(
                 @"^dEQP-VK\.api\.(copy_and_blit\.core\.large_buffer_to_buffer\." +
                 @"[12]gib_(host|device)_to_|fill_and_update_buffer\.large_buffer\." +

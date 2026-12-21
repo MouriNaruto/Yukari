@@ -22,7 +22,8 @@ namespace Yukari.Tests
                 }
                 if (Leaf == "device_index")
                 {
-                    Check(Has(Work + "2,4,1 ") && Line(Readback + 384) &&
+                    Check(Line("Single-device group shader index=0") &&
+                        Has(Work + "2,4,1 ") && Line(Readback + 384) &&
                         Line(@"Transfer Copy source=\d+ destination=\d+ " +
                             "bytes=384"),
                         "Missing device index output or verification copy.");

@@ -108,6 +108,23 @@ namespace Yukari.Tests
                 (Draws + Internal == Discards || PixelShaders > 0 ||
                     Stencil || DepthOnly || NoFragment),
                 "Missing reflected graphics stages or completion.");
+            if (Name == "dEQP-VK.device_group.afr" ||
+                Name == "dEQP-VK.device_group.afr_sys")
+            {
+                // With one physical device the two alias-capable images
+                // have distinct allocations. There is no peer-device copy.
+                Check(Count("Image alias created offset=0 bytes=262144" +
+                    End) == 2 && Line(Api + " draw vertices=3 instances=1 " +
+                        "depth=0 indexed=1 discard=0") &&
+                    ColorImage(256, 256) && Uniforms > 0,
+                    "Missing device group render, index draw or readback.");
+            }
+            if (Starts("api.array.oversized_array.wsi.win32."))
+            {
+                Check(Has("Win32 surface ") && Has(@"DXGI swapchain \d") &&
+                    Line("Swapchain image usage=0x2"),
+                    "Missing transfer-destination swapchain.");
+            }
             if (Starts("wsi.win32.swapchain.render."))
             {
                 int Windows = Leaf.StartsWith("10swapchains") ? 10 :
