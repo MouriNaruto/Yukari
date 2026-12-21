@@ -69,6 +69,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)Subgroups.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)WorkgroupMemory.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ComputeSelections.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)IndexedStores.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)VectorComponents.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)BFloatStorage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ComputeCalls.h" />

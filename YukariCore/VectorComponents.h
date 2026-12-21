@@ -8,11 +8,49 @@
 
 #pragma once
 
-#include "ComputeStorage.h"
+#include "IndexedStores.h"
 #include <unordered_map>
 
 namespace Yukari
 {
+    // A block name is a cbuffer, not an HLSL value type. Eliminate a
+    // temporary block whose only use is extracting one of its members.
+    inline void ExtractBlockMember(
+        std::vector<uint32_t>& Words,
+        size_t Offset)
+    {
+        auto Make = Words.data() + Offset;
+        auto Size = Make[0] >> 16;
+        size_t Read = 0;
+        for (size_t I = 5; I < Words.size(); I += Words[I] >> 16)
+        {
+            auto C = Words.data() + I;
+            auto N = C[0] >> 16;
+            if (I == Offset || std::find(C + 1, C + N, Make[2]) == C + N)
+            {
+                continue;
+            }
+            if (Read || I < Offset || N < 5 ||
+                (C[0] & 0xffff) != spv::OpCompositeExtract ||
+                C[3] != Make[2] || C[4] >= Size - 3)
+            {
+                return;
+            }
+            Read = I;
+        }
+        if (Read)
+        {
+            auto C = Words.data() + Read;
+            auto N = C[0] >> 16;
+            C[3] = Make[C[4] + 3];
+            C[0] = ((N - 1) << 16) | (N == 5 ? spv::OpCopyObject :
+                spv::OpCompositeExtract);
+            std::move(C + 5, C + N, C + 4);
+            C[N - 1] = (1u << 16) | spv::OpNop;
+            std::fill_n(Make, Size, (1u << 16) | spv::OpNop);
+        }
+    }
+
     // An SM4 temporary can be indexed by register but not by component.
     // Resolve Function pointers before Cross builds HLSL l-values (X3550).
     // Keep the index and RHS as single SSA values. Never widen a write to
@@ -31,6 +69,8 @@ namespace Yukari
         std::unordered_map<uint32_t, Vector> Types;
         std::unordered_map<uint32_t, uint32_t> Indices;
         std::unordered_map<uint32_t, size_t> Access;
+        std::unordered_set<uint32_t> Blocks;
+        std::unordered_set<uint32_t> Locals;
         uint32_t Integer[2] = {};
         uint32_t Constants[2][4] = {};
         uint32_t Boolean = 0;
@@ -42,6 +82,7 @@ namespace Yukari
         size_t Start = 0;
         uint32_t Reads = 0;
         uint32_t Writes = 0;
+        bool Nested = false;
         for (size_t N = 5; N < Words.size(); N += Words[N] >> 16)
         {
             auto C = Words.data() + N;
@@ -52,6 +93,17 @@ namespace Yukari
             if (Op == spv::OpAtomicCompareExchange)
             {
                 return true;
+            }
+            if (Op == spv::OpDecorate && Size == 3 &&
+                C[2] == spv::DecorationBlock)
+            {
+                Blocks.insert(C[1]);
+            }
+            if (Op == spv::OpCompositeConstruct && Size >= 4 &&
+                Blocks.count(C[1]))
+            {
+                ExtractBlockMember(Words, N);
+                continue;
             }
             if (Op == spv::OpTypeBool && Size == 2)
             {
@@ -79,6 +131,12 @@ namespace Yukari
             {
                 Types[C[1]] = Types.at(C[3]);
             }
+            if (Op == spv::OpVariable && Size >= 4 &&
+                (C[3] == spv::StorageClassPrivate ||
+                    C[3] == spv::StorageClassFunction))
+            {
+                Locals.insert(C[2]);
+            }
             if (!First && Op == spv::OpFunction)
             {
                 First = N;
@@ -100,8 +158,10 @@ namespace Yukari
             {
                 Types[C[2]] = Types.at(C[1]);
             }
-            if ((Op == spv::OpAccessChain || Op == spv::OpInBoundsAccessChain)
-                && Size == 5 && Types.count(C[3]) && Indices.count(C[4]))
+            auto Chain = Op == spv::OpAccessChain ||
+                Op == spv::OpInBoundsAccessChain;
+            Nested |= Chain && Size == 6 && Locals.count(C[3]);
+            if (Chain && Size == 5 && Types.count(C[3]) && Indices.count(C[4]))
             {
                 Access[C[2]] = N;
             }
@@ -204,6 +264,10 @@ namespace Yukari
             Output[3] = Next;
             Words.swap(Output);
             Trace("SM4 local vector reads=%u writes=%u", Reads, Writes);
+        }
+        if (Nested)
+        {
+            IndexedStores().Lower(Words);
         }
         return true;
     }
