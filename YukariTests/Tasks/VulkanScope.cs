@@ -358,8 +358,8 @@ namespace Yukari.Tests
                 @"VK_FORMAT_R32G32_SFLOAT\)\s*\{[^{}]*" +
                 @"VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;");
             Capabilities.Add("LinearFiltering", All);
-            // Linear copies require *both* transfer bits. BGRA and 4x MSAA
-            // can depend on the adapter; keep their cases for runtime checks.
+            // Linear copies require both transfer bits. BGRA may use a
+            // swizzle, but the host layout is independent of the adapter.
             var Linear = Regex.Matches(Formats,
                 @"if\s*\(([^{}]+)\)\s*\{\s*pFormatProperties->" +
                 @"linearTilingFeatures\s*\|=[^;]*" +

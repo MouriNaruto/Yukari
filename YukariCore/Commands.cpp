@@ -2840,7 +2840,7 @@ struct Yukari::QueueWork
                         Read.Region.extent = Read.Image->Size;
                         Read.Pitch = Read.Image->Size.width * Read.Image->Bytes();
                         // The clear is newer than coherent host contents.
-                        Result = Yukari::TransferPixels(Read);
+                        Result = Yukari::TransferImagePixels(Read);
                         Pending = false;
                     }
                     break;

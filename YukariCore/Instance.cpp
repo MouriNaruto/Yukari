@@ -531,7 +531,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
         }
         if (format == VK_FORMAT_R8G8B8A8_UNORM ||
             format == VK_FORMAT_R8G8B8A8_SRGB ||
-            (format == VK_FORMAT_B8G8R8A8_UNORM && physicalDevice->Bgra))
+            format == VK_FORMAT_B8G8R8A8_UNORM)
         {
             pFormatProperties->linearTilingFeatures |=
                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |

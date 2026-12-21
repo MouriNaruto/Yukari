@@ -1115,7 +1115,7 @@ VkResult Yukari::CopyImage(ImageCopy const& Copy)
         Upload.Pitch = Image->Size.width * Image->Bytes();
         Upload.Offset = Image->Offset + Copy.Region.offset.y * Upload.Pitch +
             Copy.Region.offset.x * Image->Bytes();
-        VkResult Result = TransferPixels(Upload);
+        VkResult Result = TransferImagePixels(Upload);
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -1126,7 +1126,7 @@ VkResult Yukari::CopyImage(ImageCopy const& Copy)
         // Linear destinations have a host-visible backing store. Publish
         // only the written region, preserving surrounding mapped bytes.
         auto Result = Image->Depth() ? ::UploadDepth(Copy) :
-            TransferPixels(Copy);
+            TransferImagePixels(Copy);
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -1137,12 +1137,21 @@ VkResult Yukari::CopyImage(ImageCopy const& Copy)
         Read.Pitch = Image->Size.width * Image->Bytes();
         Read.Offset = Image->Offset + Copy.Region.offset.y * Read.Pitch +
             Copy.Region.offset.x * Image->Bytes();
-        return TransferPixels(Read);
+        return TransferImagePixels(Read);
     }
     if (Image->Depth() && !Copy.Read)
     {
         return ::UploadDepth(Copy);
     }
+    return TransferImagePixels(Copy);
+}
+
+// A mapped linear image has Vulkan byte order even on a device storing
+// BGRA in an RGBA texture. Convert on both sides of the native boundary,
+// without re-uploading stale host bytes after an image clear or copy.
+VkResult Yukari::TransferImagePixels(ImageCopy const& Copy)
+{
+    auto Image = Copy.Image;
     if (!BgraOrder(Image->Format) ||
         (!Image->Volume && Image->Device->PhysicalDevice->Bgra))
     {
@@ -1176,9 +1185,9 @@ VkResult Yukari::CopyImage(ImageCopy const& Copy)
         // buffer. The same UNORM shader permutes bytes even for sRGB.
         ImageCopy Raw = Copy;
         Raw.Memory = Image->Memory;
-        Raw.Pitch = Size.width * 4;
+        Raw.Pitch = Source.Size.width * 4;
         Raw.Offset = Image->MipOffset(Copy.Level) +
-            Copy.Slice * Raw.Pitch * Size.height;
+            Copy.Slice * Raw.Pitch * Source.Size.height;
         ImageCopy Plane = Host;
         Plane.Image = Copy.Read ? &Source : &Target;
         Plane.Memory = Raw.Memory;
@@ -1766,7 +1775,7 @@ VkResult Yukari::RefreshView(VkImageView_T const& View)
         Copy.Offset = View.Source()->Offset;
         Copy.Region.extent = View.Image->Size;
         Trace("Linear sample offset=%u pitch=%u", Copy.Offset, Copy.Pitch);
-        return TransferPixels(Copy);
+        return TransferImagePixels(Copy);
     }
     if (View.Original)
     {

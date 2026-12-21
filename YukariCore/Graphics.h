@@ -814,6 +814,7 @@ namespace Yukari
     VkResult CopyTexture(TextureCopy const& Copy);
     VkResult CopyRegion(TextureCopy const& Copy);
     VkResult TransferPixels(ImageCopy const& Copy);
+    VkResult TransferImagePixels(ImageCopy const& Copy);
     VkResult CreateTexture(VkImage_T& Image);
     VkResult CreateVolume(VkImage_T& Image);
     VkResult SampleVolume(VkImageView_T& View);
