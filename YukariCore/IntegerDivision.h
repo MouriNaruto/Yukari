@@ -38,6 +38,8 @@ namespace Yukari
             uint32_t Count;
         };
         std::unordered_map<uint32_t, Shape> Integers;
+        std::unordered_set<uint32_t> UnsignedVectors;
+        std::unordered_map<uint32_t, uint32_t> VectorTypes;
         std::unordered_map<uint32_t, uint32_t> Zeros;
         uint32_t Unsigned = 0;
         uint32_t Boolean = 0;
@@ -50,6 +52,9 @@ namespace Yukari
         std::unordered_set<uint32_t> Shared;
         std::unordered_set<uint32_t> Divisors;
         std::unordered_set<uint32_t> Precise;
+        std::unordered_map<uint32_t, uint32_t> Undefined;
+        uint32_t DivisorZero = 0;
+        uint32_t DivisorOne = 0;
         uint32_t Unit = 0;
         uint32_t Absolute = 0;
         uint32_t Exponent = 0;
@@ -149,6 +154,22 @@ namespace Yukari
             {
                 Integers[Code[1]] = { Code[2], Code[3] };
             }
+            if (Op == spv::OpTypeVector && Length == 4 && Unsigned &&
+                Code[2] == Unsigned && Code[3] >= 2 && Code[3] <= 4)
+            {
+                UnsignedVectors.insert(Code[1]);
+            }
+            if (Length >= 3 && (UnsignedVectors.count(Code[1]) ||
+                (Integers.count(Code[1]) && Integers.at(Code[1]).Count > 1)))
+            {
+                bool Result;
+                bool Typed;
+                spv::HasResultAndType(Op, &Result, &Typed);
+                if (Typed)
+                {
+                    VectorTypes[Code[2]] = Code[1];
+                }
+            }
             if (Op == spv::OpTypeBool && Length == 2)
             {
                 Boolean = Code[1];
@@ -184,6 +205,85 @@ namespace Yukari
                 Output.insert(Output.end(), Arguments);
                 return Id;
             };
+            // Integer equality compares bits. Cross emits per-component
+            // comparisons without normalizing signedness for vector operands
+            // (notably a signed vector converted to bool against uint zero).
+            if (Functions && Length == 5 &&
+                (Op == spv::OpIEqual || Op == spv::OpINotEqual) &&
+                VectorTypes.count(Code[3]) && VectorTypes.count(Code[4]) &&
+                VectorTypes.at(Code[3]) != VectorTypes.at(Code[4]))
+            {
+                if (Next >= 0x3fffff)
+                {
+                    return {};
+                }
+                auto Right = Emit(spv::OpBitcast, VectorTypes.at(Code[3]),
+                    { Code[4] });
+                Output.insert(Output.end(), { Code[0], Code[1], Code[2],
+                    Code[3], Right });
+                continue;
+            }
+            // HLSL warns on unary minus of an unsigned word. Unsigned
+            // subtraction has exactly the required modulo-2^32 behavior.
+            if (Functions && Op == spv::OpSNegate && Length == 4 &&
+                (Code[1] == Unsigned || UnsignedVectors.count(Code[1])))
+            {
+                auto& Zero = Zeros[Code[1]];
+                if (!Zero)
+                {
+                    if (Next >= 0x3fffff)
+                    {
+                        return {};
+                    }
+                    Zero = Next++;
+                    Output.insert(Output.begin() + Functions, {
+                        (3u << 16) | spv::OpConstantNull, Code[1], Zero });
+                    Functions += 3;
+                }
+                Output.insert(Output.end(), { (5u << 16) | spv::OpISub,
+                    Code[1], Code[2], Zero, Code[3] });
+                continue;
+            }
+            // Neither modulo by zero nor smoothstep with identical edges
+            // has a defined GLSL result. Materialize a typed zero only for
+            // these proven cases, before FXC diagnoses a zero divisor.
+            bool EmptyStep = Op == spv::OpExtInst && Length == 8 &&
+                Standard && Code[3] == Standard &&
+                Code[4] == GLSLstd450SmoothStep && Code[5] == Code[6];
+            bool ZeroMod = Op == spv::OpFMod && Length == 5 && Float &&
+                Code[1] == Float && Code[4] &&
+                (Code[4] == FloatZero[0] || Code[4] == FloatZero[1]);
+            if (Functions && (EmptyStep || ZeroMod))
+            {
+                Output.insert(Output.begin() + Functions, {
+                    (3u << 16) | spv::OpConstantNull, Code[1], Code[2] });
+                Functions += 3;
+                continue;
+            }
+            // Cross omits returns of OpUndef. Materialize an allowed value
+            // for a scalar numeric return rather than falling off the end
+            // of a non-void HLSL function (X3507).
+            if (Op == spv::OpUndef && Length == 3 && (Code[1] == Float ||
+                Code[1] == Unsigned || (Integers.count(Code[1]) &&
+                    Integers.at(Code[1]).Count == 1)))
+            {
+                Undefined[Code[2]] = Code[1];
+            }
+            if (Op == spv::OpReturnValue && Length == 2 && Functions &&
+                Undefined.count(Code[1]))
+            {
+                if (Next >= 0x3fffff)
+                {
+                    return {};
+                }
+                auto Value = Next++;
+                Output.insert(Output.begin() + Functions, {
+                    (3u << 16) | spv::OpConstantNull,
+                    Undefined.at(Code[1]), Value });
+                Functions += 3;
+                Output.insert(Output.end(), { Code[0], Value });
+                continue;
+            }
             // Quantize, unlike PackHalf2x16, must flush values below the
             // smallest binary16 normal and overflow to signed infinity.
             // Drop the low 13 fraction bits (round toward zero) only in
@@ -384,6 +484,47 @@ namespace Yukari
                 Trace("SM4 shared divisor signed zero guard");
                 continue;
             }
+            // Integer division by zero has no defined result. Keep FXC
+            // from rejecting the entire program when it propagates zero
+            // into a divide in an untaken branch (X4010).
+            auto Divisor = [&](uint32_t Value)
+            {
+                if (!DivisorOne)
+                {
+                    std::vector<uint32_t> Constants;
+                    if (!Boolean)
+                    {
+                        Boolean = Next++;
+                        Constants.insert(Constants.end(), {
+                            (2u << 16) | spv::OpTypeBool, Boolean });
+                    }
+                    DivisorZero = Next++;
+                    DivisorOne = Next++;
+                    Constants.insert(Constants.end(), {
+                        (4u << 16) | spv::OpConstant, Unsigned, DivisorZero, 0,
+                        (4u << 16) | spv::OpConstant, Unsigned,
+                        DivisorOne, 1 });
+                    Output.insert(Output.begin() + Functions, Constants.begin(),
+                        Constants.end());
+                    Functions += Constants.size();
+                }
+                auto Empty = Emit(spv::OpIEqual, Boolean,
+                    { Value, DivisorZero });
+                return Emit(spv::OpSelect, Unsigned,
+                    { Empty, DivisorOne, Value });
+            };
+            if (Functions && Length == 5 && Unsigned && Code[1] == Unsigned &&
+                (Op == spv::OpUDiv || Op == spv::OpUMod))
+            {
+                if (Next > 0x3fffff - 5)
+                {
+                    return {};
+                }
+                auto Y = Divisor(Code[4]);
+                Output.insert(Output.end(), { Code[0], Code[1], Code[2],
+                    Code[3], Y });
+                continue;
+            }
             if (!Functions || Length != 5 ||
                 (Op != spv::OpSDiv && Op != spv::OpSMod && Op != spv::OpSRem))
             {
@@ -397,7 +538,7 @@ namespace Yukari
             }
             auto Signed = It->second.Scalar;
             auto Width = It->second.Count;
-            uint32_t Needed = Width * (Op == spv::OpSMod ? 21u : 17u);
+            uint32_t Needed = 4 + Width * (Op == spv::OpSMod ? 21u : 17u);
             if (Next >= 0x3fffff - Needed)
             {
                 return {};
@@ -432,7 +573,7 @@ namespace Yukari
                 auto Different = Emit(spv::OpLogicalNotEqual, Boolean,
                     { Left, Right });
                 uint32_t X = Magnitude(A, Left);
-                uint32_t Y = Magnitude(B, Right);
+                uint32_t Y = Divisor(Magnitude(B, Right));
                 bool Divide = Op == spv::OpSDiv;
                 auto Value = Emit(Divide ? spv::OpUDiv : spv::OpUMod,
                     Unsigned, { X, Y });
