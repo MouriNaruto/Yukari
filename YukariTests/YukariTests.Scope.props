@@ -56,6 +56,14 @@
                List="api" Requires="VK_KHR_get_physical_device_properties2"
                Pattern="ext_mem_flags_excluded\.method1\.
                         (other|storage|transfer)_usage_bits" Count="3" />
+    <!-- The fixed prefix already includes the device-local variants. -->
+    <_CtsGroup Include="api.get_memory_commitment" List="api"
+               Requires="LazyAttachments"
+               Pattern="memory_commitment(_allocate_only)?" Count="2" />
+    <_CtsGroup Include="fragment_operations.transient_attachment_bit"
+               List="fragment-operations" Requires="LazyAttachments"
+               Pattern="(color|depth|stencil)_load_store_op_test_lazy_bit"
+               Count="3" />
     <_CtsGroup Include="memory.allocation" List="memory"
                Requires="VK_KHR_get_physical_device_properties2"
                Pattern="(basic|random)\..+" />

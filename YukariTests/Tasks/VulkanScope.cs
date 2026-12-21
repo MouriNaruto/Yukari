@@ -181,6 +181,14 @@ namespace Yukari.Tests
                 @"Family\.queueFlags\s*\|=\s*VK_QUEUE_COMPUTE_BIT;");
             Declaration(Source, @"Family\.queueCount\s*=\s*Yukari::MaxQueues;");
             Capabilities.Add("TwoQueues", Constant("MaxQueues") >= 2 ? All : 0);
+            Declaration(Source, @"memoryTypes\[Yukari::LazyMemory\]" +
+                @"\.propertyFlags\s*=\s*VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT" +
+                @"\s*\|\s*VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;");
+            Declaration(Source, @"Supported\s*\|=\s*" +
+                @"VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;");
+            Check(Constant("LazyMemory") < Constant("MemoryTypeCount"),
+                "Unpublished transient attachment memory type.");
+            Capabilities.Add("LazyAttachments", All);
             Declaration(Source,
                 @"Limits\.maxColorAttachments\s*=\s*Yukari::ColorSlots;");
             int Colors = Constant("ColorSlots");

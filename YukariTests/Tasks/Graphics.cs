@@ -119,6 +119,34 @@ namespace Yukari.Tests
                     ColorImage(256, 256) && Uniforms > 0,
                     "Missing device group render, index draw or readback.");
             }
+            if (Starts("api.get_memory_commitment."))
+            {
+                // Each query in the CTS uses a fresh, unbound allocation,
+                // including the probes before and after the integer clears.
+                bool Only = Leaf.EndsWith("_allocate_only");
+                var Probes = All(@"Memory commitment bytes=0 size=[1-9]\d*" +
+                    End);
+                var Clears = All(@"Clear format=98 mip=0 slice=\d+ aspect=1 " +
+                    "rect=0,0,256x256 draw=1" + End);
+                const string Backing =
+                    "Transient backing offset=0 bytes=262144 format=98";
+                Check(Probes.Count == (Only ? 10 : 2) && (Only ||
+                    (Line(Backing) && Clears.Count == 2 && Draws == 2 &&
+                    Probes[0].Index < Clears[0].Index &&
+                    Clears[1].Index < Probes[1].Index)),
+                    "Missing memory commitment probes or transient clears.");
+            }
+            if (Starts("fragment_operations.transient_attachment_bit."))
+            {
+                int Format = Leaf.StartsWith("color_") ? 37 :
+                    Leaf.StartsWith("depth_") ? 124 : 130;
+                bool Lazy = Leaf.EndsWith("_lazy_bit");
+                Check(Has(@"Transient backing offset=\d+ bytes=\d+ format=" +
+                    Format + End) == Lazy && Has("Clear format=" + Format +
+                    " mip=0 ") && Has("Subpass input index=0 attachment=0 ") &&
+                    Line(Api + " draw vertices=6 " + Normal) &&
+                    ColorImage(32, 32), "Incomplete transient load/store.");
+            }
             if (Starts("api.array.oversized_array.wsi.win32."))
             {
                 Check(Has("Win32 surface ") && Has(@"DXGI swapchain \d") &&
@@ -193,6 +221,13 @@ namespace Yukari.Tests
             {
                 Check(Draws > 0 && Samples > 0 && ImageUploads > 0 &&
                     ImageReads > 0, "Missing exact sampling or readback.");
+            }
+            if (Starts("image.sample_cubemap."))
+            {
+                Check(Count("Attachment read mip=0 layers=6 ready=[1-6]" +
+                    End) == 2 && Draws == 4 && Samples == 2 &&
+                    ColorImage(8, 8) && Completions >= 4,
+                    "Missing cube attachment write, sample or readback.");
             }
             if (Starts("image.subresource_layout."))
             {
