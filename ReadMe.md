@@ -5,6 +5,8 @@ built on top of Microsoft's Direct3D 10/11 API.
 
 ![FurMark running in Vulkan mode on Yukari for Direct3D 10](Screenshot.png)
 
+**Work In Progress**
+
 ## Why named Yukari?
 
 Read https://touhou.fandom.com/wiki/Yukari_Yakumo for more information.
@@ -26,18 +28,30 @@ at the GPT-generated code, or it'll spike your blood pressure."
 
 ## Features
 
-- Implement Vulkan 1.0 with the following extensions:
-  - Add some limited Vulkan 1.1 compatibility for running FurMark 2.x.
+- Provide Yukari10 for Direct3D 10 and 10.1.
+- Provide Yukari11 for Direct3D 11.
+- Target Vulkan 1.0 for graphics and compute. Yukari is not yet conformant.
+- Provide limited Vulkan 1.1 compatibility for running FurMark 2.x.
+- Expose the following Vulkan extensions:
   - VK_KHR_surface extension.
   - VK_KHR_win32_surface extension.
   - VK_KHR_get_physical_device_properties2 extension.
   - VK_KHR_device_group_creation extension.
   - VK_KHR_swapchain extension.
+  - VK_KHR_driver_properties extension.
   - VK_EXT_host_query_reset extension.
   - VK_KHR_sampler_mirror_clamp_to_edge extension.
   - VK_EXT_pipeline_creation_cache_control extension.
-- Target for Direct3D 10 API with Shader Model 4.0.
-- Target for Direct3D 11 API with Shader Model 4.0 a.k.a. Feature Level 10_0.
+- Use Shader Model 4.0 (Feature Level 10_0) by default.
+  - Set `YUKARI_FEATURE_LEVEL=10_1` for Shader Model 4.1 on either driver.
+  - Set `YUKARI_FEATURE_LEVEL=11_0` for Shader Model 5.0 on Yukari11.
+- Support cube map arrays and independent blending per color attachment with
+  Shader Model 4.1 or later.
+- Run Vulkan compute shaders through the graphics pipeline on Yukari10.
+- Use DirectCompute on Yukari11, falling back to the graphics pipeline when
+  DirectCompute 4.x is unavailable or disabled.
+- Test Yukari on WARP with the
+  [Vulkan Conformance Test Suite](https://github.com/KhronosGroup/VK-GL-CTS).
 - Use [Mile.Windows.UniCrt](https://github.com/ProjectMile/Mile.Windows.UniCrt)
   toolchain to make the binary size smaller.
 
