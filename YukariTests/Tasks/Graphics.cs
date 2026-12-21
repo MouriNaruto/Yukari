@@ -43,13 +43,71 @@ namespace Yukari.Tests
                 (VertexShaders > 0 && Completions > 0)) &&
                 (Draws + Internal == Discards || PixelShaders > 0 || Stencil),
                 "Missing reflected graphics stages or completion.");
-            if (Name == "dEQP-VK.wsi.win32.swapchain.render.basic")
+            if (Starts("wsi.win32.swapchain.render."))
             {
+                int Windows = Leaf.StartsWith("10swapchains") ? 10 :
+                    Leaf.StartsWith("2swapchains") ? 2 : 1;
+                int Frames = Windows == 1 ? 600 : 180 * Windows;
+                Check(Count("Win32 surface ") == Windows &&
+                    Count(@"DXGI swapchain \d") == Windows &&
+                    Count("Acquire image=") == Frames && Draws == Frames &&
+                    Count("Binary wait=") == Frames &&
+                    Count("DXGI Present hr=") == Frames &&
+                    Completions >= 2 * Frames,
+                    "Incomplete swapchain rendering.");
+            }
+            if (Starts("wsi.win32.incremental_present."))
+            {
+                // The CTS may recreate the swapchain or render more than one
+                // configuration. Each completed configuration has 300 frames.
+                int Presents = Count("DXGI Present hr=");
                 Check(Has("Win32 surface ") && Has(@"DXGI swapchain \d") &&
-                    Count("Acquire image=") == 600 && Draws == 600 &&
-                    Count("Binary wait=") == 600 &&
-                        Count("DXGI Present hr=") == 600 &&
-                    Completions >= 1200, "Incomplete swapchain rendering.");
+                    Presents >= 300 && Count("Acquire image=") >= Presents &&
+                    Draws >= Presents && Count("Binary wait=") >= Presents &&
+                    Completions >= 2 * Presents,
+                    "Missing reference presentation.");
+            }
+            if (Starts("wsi.win32.swapchain.destroy.retired_swapchain_present"))
+            {
+                Check(Count(@"DXGI swapchain \d") == 2 &&
+                    Count("Acquire image=") == 2 && Has("Binary wait=") &&
+                    Count("DXGI Present hr=") == 1 && Completions > 0,
+                    "Missing retired swapchain presentation.");
+            }
+            if (Starts("query_pool.occlusion_query.get_reset_results_"))
+            {
+                for (int I = 0; I < 3; ++I)
+                {
+                    Check(Line("Query begin index=" + I) &&
+                        Has($"Query available index={I} value="),
+                        "Missing occlusion query or result: " + I);
+                }
+                const string Get =
+                    @"Query get first=0 count=3 [^\r\n]* status=";
+                Check(Draws > 0 && Line(Get + 0 + End + Any + Prefix +
+                    "Host query reset first=0 count=3" + Then +
+                    "Query reset first=0 count=3" + Then + Get + 1),
+                    "Missing query result or VK_NOT_READY after host reset.");
+            }
+            if (Starts("api.command_buffers.record_many_draws_"))
+            {
+                bool Large = Leaf.EndsWith("_2");
+                int Width = Large ? 512 : 128;
+                int Height = Large ? 256 : 128;
+                Check(Count(Api + " draw vertices=3 ") == 2 * Width * Height &&
+                    ColorImage(Width, Height, 41) && Completions > 0,
+                    "Missing recorded draws or color readback.");
+            }
+            if (Starts("pipeline.monolithic.sampler.exact_sampling."))
+            {
+                Check(Draws > 0 && Samples > 0 && ImageUploads > 0 &&
+                    ImageReads > 0, "Missing exact sampling or readback.");
+            }
+            if (Starts("image.subresource_layout."))
+            {
+                Check(Has(@"Linear image rowPitch=[1-9]\d*") &&
+                    ImageUploads > 0 && ImageReads > 0 && Completions > 0,
+                    "Missing linear image layout or copy.");
             }
             if (Name.Contains(".core.blit_image."))
             {
@@ -58,7 +116,8 @@ namespace Yukari.Tests
                     ImageUploads > 0 && Blits == Count("Blit from="),
                     "Missing native blit or readback.");
             }
-            if (Is(@"\.(buffer_to_image|image_to_buffer)\.2d_images\."))
+            if (Is(@"\.(buffer_to_image|image_to_buffer)(_general_layout)?" +
+                @"\.2d_images\.") || Starts("image.queue_transfer."))
             {
                 Check(ImageUploads > 0 && ImageReads > 0 && Completions > 0,
                     "Missing image upload, readback or completion.");
@@ -68,7 +127,20 @@ namespace Yukari.Tests
                 CheckBlend();
             }
             if (Is(@"^dEQP-VK\.texture\.compressed\.(etc2|eac)_\w+_block_2d_" +
-                "(compute_)?n?pot(_mip1)?(_compute)?$")) { CheckEtc(); }
+                "(compute_)?n?pot(_mip1)?(_compute)?$") ||
+                Is(Pipeline + @"(image|image_view|sampler)\..+\.format\." +
+                    @"(etc2|eac)_\w+_block\."))
+            {
+                CheckEtc();
+            }
+            if (Starts("texture.filtering.") &&
+                Name.Contains(".formats.d32_sfloat_s8_uint_stencil."))
+            {
+                Check(Has(@"Typed view format=130 to=98 layers=[1-9]") &&
+                    Line(@"Sample slot=\d+ format=98") && ImageUploads > 0 &&
+                    Draws > 0 && ImageReads > 0 && Completions > 0,
+                    "Missing stencil view, integer sampling or readback.");
+            }
             CheckDrawInputs();
             CheckFan();
             CheckDepth();

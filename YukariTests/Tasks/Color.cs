@@ -27,21 +27,28 @@ namespace Yukari.Tests
                             @"Cube array cubes=[1-9]\d* levels=\d+ dimension=10")),
                     "Missing native array comparison sampling.");
             }
-            else if (Is(
-                @"\.view_type\.cube_array\.format\.r8g8b8a8_(unorm|uint)\." +
-                @"count_1\.size\.13x13_array_of_36$"))
+            else if (Starts("pipeline.monolithic.image.suballocation.") &&
+                Name.Contains(".view_type.cube_array."))
             {
-                int Dimension = Name.Contains("_uint.") ? 5 : 10;
-                Check(Line("Cube array cubes=6 levels=4 dimension=" +
-                    Dimension),
+                int Dimension = Is(@"_[us]int(_pack32)?\.count_") ? 5 : 10;
+                int Cubes = int.Parse(Leaf.Split('_').Last()) / 6;
+                int Levels = 0;
+                for (int Size = int.Parse(Leaf.Split('x')[0]); Size > 0;
+                    Size >>= 1)
+                {
+                    ++Levels;
+                }
+                Check(Line($"Cube array cubes={Cubes} levels={Levels} " +
+                    $"dimension={Dimension}"),
                     "Missing cube array or integer face SRV.");
             }
-            else if (Is(@"\.attachment_write_mask\.attachment_count_[24]\."))
+            else if (Name.Contains(".attachment_write_mask.attachment_count_"))
             {
-                Images = Name.Contains("attachment_count_2.") ? 2 : 4;
+                Images = int.Parse(Name.Split('.')[5].Split('_').Last());
                 Required = Images + 1;
                 string Device = Api == "D3D10" ? @"D3D10\.1" : Api;
-                Check(Line(Device + " independent blend targets=" + Images),
+                Check(Images == 1 || Line(Device +
+                    " independent blend targets=" + Images),
                     "Missing independent attachment states.");
             }
             else if (Is(@"\.multisample_shader_builtin\.sample_mask\." +
@@ -247,12 +254,28 @@ namespace Yukari.Tests
                     "etc2_r8g8b8a8_unorm",
                 "etc2_r8g8b8a8_srgb", "eac_r11_unorm", "eac_r11_snorm",
                 "eac_r11g11_unorm", "eac_r11g11_snorm" };
-            int Kind = Array.IndexOf(Kinds, Regex.Replace(Leaf, "_block_.*$",
-                ""));
+            var Token = Regex.Match(Name, @"\.((?:etc2|eac)_\w+)_block[._]");
+            int Kind = Array.IndexOf(Kinds, Token.Groups[1].Value);
             Check(Kind >= 0, "Unknown ETC block layout.");
             int Format = 147 + Kind;
             bool Wide = Kind == 4 || Kind == 5 || Kind == 8 || Kind == 9;
             int Raw = Wide ? 107 : 101;
+            if (Starts("pipeline.monolithic."))
+            {
+                // The sampling factories vary the mip range, face count and
+                // descriptor type, but must decode the selected block format.
+                var Bind = Name.Contains(".sampling_type.separate.") ?
+                    @"Graphics image t\d+ format=" + Format + " storage=0" :
+                    @"Sample slot=\d+ format=" + Format;
+                int Decoded = Count($"ETC decode format={Format} mip=");
+                var Decode = $"Blit from={Raw} to={Format} filter=0 ";
+                Check(Decoded > 0 && Blits >= Decoded &&
+                    Count(Decode) == Decoded && ImageUploads >= Decoded &&
+                    Line(Bind) && Draws > 0 &&
+                    ImageReads > 0 && Completions > 0,
+                    "Missing compressed image decode, sampling or readback.");
+                return;
+            }
             bool Npot = Name.Contains("_npot");
             int Width = Npot ? 51 : 128;
             int Height = Npot ? 65 : 64;

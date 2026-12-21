@@ -1,0 +1,506 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- The driver declarations select capabilities. These rules describe the
+       prerequisites of the pinned Khronos registrations, not test results.
+       Like (or Replace/With) requires an applicable sibling registration.
+       This preserves its format, stage, allocation and queue requirements
+       even when that sibling itself depends on another capability.
+       A Limit rule captures the required quantity in its only group.
+       Patterns ignore whitespace and match the entire registration suffix. -->
+  <ItemGroup>
+    <_CtsExtension Include="VK_KHR_get_physical_device_properties2;
+                            VK_KHR_device_group_creation;VK_KHR_surface"
+                   Kind="Instance" />
+    <_CtsExtension Include="VK_KHR_win32_surface" Kind="Instance"
+                   Depends="VK_KHR_surface" />
+    <_CtsExtension Include="VK_KHR_swapchain" Kind="Device"
+                   Depends="VK_KHR_surface" />
+    <_CtsExtension Include="VK_KHR_driver_properties" Kind="Device"
+                   Depends="VK_KHR_get_physical_device_properties2" />
+    <_CtsExtension Include="VK_EXT_host_query_reset" Kind="Device"
+                   Depends="VK_KHR_get_physical_device_properties2"
+                   Feature="hostQueryReset" />
+    <_CtsExtension Include="VK_EXT_pipeline_creation_cache_control"
+                   Kind="Device"
+                   Depends="VK_KHR_get_physical_device_properties2"
+                   Feature="pipelineCreationCacheControl" />
+    <_CtsExtension Include="VK_KHR_sampler_mirror_clamp_to_edge"
+                   Kind="Device" />
+  </ItemGroup>
+
+  <!-- vktApiFeatureInfo: the image format factories use custom instance
+       E060, including the original queries. Sparse queries may return zero.
+       Only the 185 core formats are in scope, not YCbCr conversions. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.info" List="api"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="(image_format_properties2?|
+                        sparse_image_format_properties2)\.
+                        [123]d\.(linear|optimal)\.(\w+)"
+               Like="api.info.format_properties.$3" Count="3330" />
+    <_CtsGroup Include="api.info.get_physical_device_properties2" List="api"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="features\.core" />
+    <_CtsGroup Include="api.info.get_physical_device_properties2" List="api"
+               Requires="VK_KHR_get_physical_device_properties2,
+                        VK_KHR_device_group_creation"
+               Pattern="(properties|format_properties|queue_family_properties|
+                        memory_properties)\.basic" />
+    <_CtsGroup Include="api.device_init.create_device_features2" List="api"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="basic" />
+    <_CtsGroup Include="info" List="info"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="device_mandatory_features" />
+    <_CtsGroup Include="api.buffer_memory_requirements.create_no_flags"
+               List="api" Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="ext_mem_flags_excluded\.method1\.
+                        (other|storage|transfer)_usage_bits" Count="3" />
+    <_CtsGroup Include="memory.allocation" List="memory"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="(basic|random)\..+" />
+    <_CtsGroup Include="memory.mapping.suballocation" List="memory"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="(full|sub)\.(?!.*map2).+" />
+    <_CtsGroup Include="synchronization.basic.event" List="synchronization"
+               Requires="VK_KHR_get_physical_device_properties2"
+               Pattern="multi_secondary_command_buffer" />
+    <_CtsGroup Include="info" List="info"
+               Requires="VK_KHR_device_group_creation"
+               Pattern="physical_device_groups" />
+    <!-- These factories explicitly create a group. AFR accepts one device;
+         SFR needs split-instance regions. The basic compute factory finds
+         any compute-capable queue, not a dedicated compute family. -->
+    <_CtsGroup Include="device_group" List="device-group"
+               Requires="VK_KHR_device_group_creation,SingleDeviceGroup"
+               Pattern="afr(_sys)?" Count="2" />
+    <_CtsGroup Include="compute.pipeline.device_group" List="compute"
+               Requires="VK_KHR_device_group_creation,SingleDeviceGroup"
+               Pattern="dispatch_base|device_index" Count="2" />
+    <_CtsGroup Include="api.driver_properties" List="api"
+               Requires="VK_KHR_driver_properties"
+               Pattern="\w+" Count="5" />
+    <_CtsGroup Include="api.extension_duplicates" List="api"
+               Requires="InstanceExtensions"
+               Pattern="instance\.by_(names|pointers)" />
+    <_CtsGroup Include="api.extension_duplicates" List="api"
+               Requires="DeviceExtensions"
+               Pattern="device\.by_(names|pointers)" />
+  </ItemGroup>
+
+  <!-- Device::Resources uses properties2. EnvClone creates a new device
+       with pipeline creation cache control in the allocator/thread tests. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.object_management" List="api"
+               Requires="VK_KHR_get_physical_device_properties2,
+                        VK_EXT_pipeline_creation_cache_control"
+               Pattern="(multithreaded_per_thread_device|
+                        single_alloc_callbacks|alloc_callback_fail)\.(\w+)"
+               Like="api.object_management.single.$2" />
+    <_CtsGroup Include="api.object_management" List="api"
+               Requires="VK_KHR_get_physical_device_properties2,
+                        VK_EXT_pipeline_creation_cache_control"
+               Pattern="(?!private_data\.)\w+\.device" />
+    <_CtsGroup Include="api.object_management" List="api"
+               Requires="VK_EXT_pipeline_creation_cache_control"
+               Pattern="(?!private_data\.)\w+\.merged_pipeline_cache(_\w+)?" />
+    <_CtsGroup Include="api.object_management" List="api"
+               Requires="VK_KHR_device_group_creation"
+               Pattern="(?!private_data\.|single_alloc_callbacks\.|
+                        alloc_callback_fail\.)\w+\.device_group" />
+    <_CtsGroup Include="api" List="api"
+               Requires="VK_EXT_pipeline_creation_cache_control"
+               Pattern="(info\.get_physical_device_properties2\.features|
+                        device_init\.create_device_unsupported_features)\.
+                        pipeline_creation_cache_control_features" />
+    <_CtsGroup Include="pipeline.monolithic.creation_cache_control"
+               List="pipeline/monolithic/creation-cache-control"
+               Requires="VK_EXT_pipeline_creation_cache_control"
+               Pattern="(compute|graphics)_pipelines\.(?!.*maintenance5)\w+"
+               Count="16" />
+    <_CtsGroup Include="pipeline.monolithic.cache.graphics_tests"
+               List="pipeline/monolithic/cache"
+               Requires="VK_EXT_pipeline_creation_cache_control"
+               Pattern="vertex_stage_fragment_stage_externally_synchronized" />
+    <_CtsGroup Include="api" List="api" Requires="VK_EXT_host_query_reset"
+               Pattern="(info\.get_physical_device_properties2\.features|
+                        device_init\.create_device_unsupported_features)\.
+                        host_query_reset_features" />
+    <_CtsGroup Include="query_pool.occlusion_query" List="query-pool"
+               Requires="VK_EXT_host_query_reset"
+               Pattern="get_reset_results_(?!precise_)\w+" Count="64" />
+  </ItemGroup>
+
+  <!-- vktPipelineImageUtil::isSupportedSamplableFormat queries features2
+       for compressed formats. Inherit the ordinary RGBA8 registration in
+       the same factory, including its queue, array and sampler conditions.
+       The ICD only accepts ETC2/EAC on 2D images (including cube faces). -->
+  <ItemGroup>
+    <_CtsGroup Include="pipeline.monolithic.image.suballocation"
+               List="pipeline/monolithic/image"
+               Requires="VK_KHR_get_physical_device_properties2,
+                         textureCompressionETC2"
+               Pattern="(sampling_type\.\w+\.view_type\.
+                        (?:2d|cube)(?:_array)?\.format)\.{Etc}\.(.+)"
+               Like="pipeline.monolithic.image.suballocation.$1.
+                     r8g8b8a8_unorm.$2" />
+    <_CtsGroup Include="pipeline.monolithic.image_view.view_type"
+               List="pipeline/monolithic/image-view"
+               Requires="VK_KHR_get_physical_device_properties2,
+                         textureCompressionETC2"
+               Pattern="((?:2d|cube)(?:_array)?)\.format\.{Etc}\.(.+)"
+               Like="pipeline.monolithic.image_view.view_type.$1.format.
+                     r8g8b8a8_unorm.$2" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.view_type"
+               List="pipeline/monolithic/sampler"
+               Requires="VK_KHR_get_physical_device_properties2,
+                         textureCompressionETC2"
+               Pattern="(2d(?:_array|_unnormalized)?|cube(?:_array)?)\.
+                        format\.{Etc}\.(.+)"
+               Like="pipeline.monolithic.sampler.view_type.$1.format.
+                     r8g8b8a8_unorm.$2" />
+  </ItemGroup>
+
+  <!-- MIRRORED_ONCE is distinct from mirrored repeat. The address tuples
+       in vktPipelineSamplerTests are not a Cartesian product. -->
+  <ItemGroup>
+    <_CtsGroup Include="glsl.texture_functions" List="glsl"
+               Requires="VK_KHR_sampler_mirror_clamp_to_edge"
+               Pattern="(\w+)\.mirrored\.(\w+)"
+               Like="glsl.texture_functions.$1.clamp_to_edge.$2" Count="334" />
+    <_CtsGroup Include="texture.filtering" List="texture"
+               Requires="VK_KHR_sampler_mirror_clamp_to_edge"
+               Pattern="\w+\.combinations\..*mirror_clamp_to_edge.*"
+               Replace="mirror_clamp_to_edge" With="clamp_to_edge" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.view_type"
+               List="pipeline/monolithic/sampler"
+               Requires="VK_KHR_sampler_mirror_clamp_to_edge"
+               Pattern="(\w+\.format\.\w+)\.address_modes\.
+                        (?!.*_compute$)\w*mirror_clamp_to_edge\w*"
+               Like="pipeline.monolithic.sampler.view_type.$1.address_modes.
+                        all_mode_clamp_to_edge" />
+  </ItemGroup>
+
+  <!-- Win32 only. The pinned create group additionally requires extended
+       flags and feedback loop layout, unlike simulate_oom. The reference
+       path does not request incremental present. Yukari exposes FIFO,
+       identity transform and opaque alpha. No desktop probe or skip list. -->
+  <ItemGroup>
+    <_CtsGroup Include="wsi.win32.surface" List="wsi"
+               Requires="VK_KHR_surface,VK_KHR_win32_surface"
+               Pattern="create(_custom_allocator|_simulate_oom)?|
+                        destroy_null_handle|initial_size|resize|
+                        query_(capabilities|formats|present_modes|
+                        presentation_support|support)" Count="11" />
+    <_CtsGroup Include="api.array.oversized_array.wsi.win32" List="api"
+               Requires="VK_KHR_win32_surface,VK_KHR_swapchain"
+               Pattern="get_physical_device_surface_(formats|present_modes)|
+                        get_swapchain_images" />
+    <_CtsGroup Include="wsi.win32.swapchain" List="wsi"
+               Requires="VK_KHR_win32_surface,VK_KHR_swapchain"
+               Pattern="(acquire|destroy|get_images)\.\w+|simulate_oom\.
+                        (?!image_swapchain_create_info)\w+|render\.(basic|
+                        2swapchains|10swapchains)" Count="22" />
+    <!-- AcquireNextImage2 and the single-device WSI queries are exported
+         with swapchain on the ICD's 1.1 path. Not a general 1.1 profile.
+         device_group2 needs two devices; image_swapchain_create_info
+         constructs a DeviceHelper requesting a second queue family. -->
+    <_CtsGroup Include="wsi.win32" List="wsi"
+               Requires="VK_KHR_win32_surface,VK_KHR_swapchain,
+                        VK_KHR_device_group_creation,GroupPresentation"
+               Pattern="surface\.query_devgroup_present_(capabilities|modes)|
+                        swapchain\.render\.((basic|2swapchains|10swapchains)2|
+                        device_group)" Count="6" />
+    <_CtsGroup Include="api.array.oversized_array.wsi.win32" List="api"
+               Requires="VK_KHR_win32_surface,VK_KHR_swapchain,
+                        GroupPresentation"
+               Pattern="get_physical_device_present_rectangles" />
+    <_CtsGroup Include="api.array.oversized_array.core" List="api"
+               Requires="VK_KHR_device_group_creation,GroupEnumeration"
+               Pattern="enumerate_physical_device_groups" />
+    <_CtsGroup Include="wsi.win32.incremental_present" List="wsi"
+               Requires="VK_KHR_win32_surface,VK_KHR_swapchain"
+               Pattern="scale_none\.{PresentMode}\.{Transform}\.{Alpha}\.
+                        reference" Count="1" />
+  </ItemGroup>
+
+  <!-- Core capabilities beyond the mandatory floor. Two queues in the same
+       family are not a second queue family or an exclusive compute queue. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.device_init.create_device_queue_priorities"
+               List="api"
+               Requires="TwoQueues" Pattern="concurrent_submission" />
+    <_CtsGroup Include="compute.pipeline.basic" List="compute"
+               Requires="TwoQueues" Pattern="concurrent_compute" />
+    <_CtsGroup Include="synchronization.basic.binary_semaphore"
+               List="synchronization"
+               Requires="TwoQueues" Pattern="multi_queue" />
+    <_CtsGroup Include="synchronization.op.multi_queue" List="synchronization"
+               Requires="TwoQueues"
+               Pattern="((binary_semaphore|fence)\..+)_exclusive"
+               Like="synchronization.op.single_queue.$1" />
+    <_CtsGroup Include="synchronization.signal_order.binary_semaphore"
+               List="synchronization" Requires="TwoQueues"
+               Pattern="(.+)"
+               Like="synchronization.op.single_queue.binary_semaphore.$1" />
+    <_CtsGroup Include="dynamic_state.monolithic.rs_state" List="dynamic-state"
+               Requires="depthBiasClamp"
+               Pattern="(nonzero_)?depth_bias_clamp" />
+    <_CtsGroup Include="draw.renderpass.inverted_depth_ranges" List="draw"
+               Requires="depthBiasClamp"
+               Pattern="nodepthclamp_\w+_bias_clamp_(pos|neg)" />
+    <_CtsGroup Include="spirv_assembly.instruction" List="spirv-assembly"
+               Requires="shaderInt16"
+               Pattern="compute\.opspecconstantop\.(shift\w+_i16|sconvert)|
+                        graphics\.opspecconstantop\.(shift\w+_i16|sconvert)_
+                        (vert|frag)" Count="21" />
+    <!-- Only the indices are narrow. PtrAccessChain needs variable pointers;
+         the graphics factory requires both graphics storage features. -->
+    <_CtsGroup Include="spirv_assembly.instruction.compute.indexing"
+               List="spirv-assembly" Requires="shaderInt16"
+               Pattern="input\.struct\.op(inbounds)?accesschain_[su]16"
+               Replace="16" With="32" Count="4" />
+  </ItemGroup>
+
+  <!-- vktShaderRenderLimitTests reserves four components for gl_Position.
+       Sampler mip bias parameters reach 5.0. The filter and storage bits
+       below are independent of the minimum Vulkan 1.0 format table. -->
+  <ItemGroup>
+    <_CtsGroup Include="glsl.limits.near_max.fragment_input" List="glsl"
+               Requires="VertexOutputs" Limit="VertexOutputs"
+               Pattern="components_(\d+)" />
+    <_CtsGroup Include="pipeline.monolithic.descriptor_limits"
+               List="pipeline/monolithic/descriptor-limits"
+               Requires="StorageBuffers" Limit="StorageBuffers"
+               Pattern="(?:fragment|compute)_shader\.storage_buffers_(\d+)" />
+    <_CtsGroup Include="pipeline.monolithic.descriptor_limits"
+               List="pipeline/monolithic/descriptor-limits"
+               Requires="StorageImages" Limit="StorageImages"
+               Pattern="(?:fragment|compute)_shader\.storage_images_(\d+)" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.view_type"
+               List="pipeline/monolithic/sampler" Requires="SamplerLodBias"
+               Pattern="(.+\.mipmap\.(nearest|linear)\.lod\.)select_bias_(2_1|
+                        2_5|3_7)"
+               Like="pipeline.monolithic.sampler.view_type.
+                     $1select_bias_3_1" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.view_type"
+               List="pipeline/monolithic/sampler" Requires="LinearFiltering"
+               Pattern="\w+\.format\.(d16_unorm|d32_sfloat|r32(g32b32a32)?
+                        _sfloat)\.((min|mag)_filter|mipmap)\.linear(\.lod\.
+                        \w+)?"
+               Replace=".linear" With=".nearest" />
+    <!-- vktTextureFilteringTests samples the stencil aspect as uint. -->
+    <_CtsGroup Include="texture.filtering" List="texture"
+               Requires="SampledDepthStencil" Count="4"
+               Pattern="(2d|unnormal)\.formats\.d32_sfloat_s8_uint_stencil\.
+                        nearest|cube\.formats\.d32_sfloat_s8_uint_stencil\.
+                        nearest\.seamless|2d_array\.formats\.
+                        (d32_sfloat_s8_uint_stencil)\.\2_nearest" />
+    <_CtsGroup Include="texture.shadow" List="texture"
+               Requires="SampledDepthStencil"
+               Pattern="(2d|2d_array|cube|cube_array)\.\w+\.
+                        \w+_d32_sfloat_s8_uint"
+               Replace="d32_sfloat_s8_uint" With="d32_sfloat" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.view_type"
+               List="pipeline/monolithic/sampler"
+               Requires="SampledDepthStencil"
+               Pattern="(\w+)\.format\.d32_sfloat_s8_uint\.(.+?)(_stencil)?"
+               Like="pipeline.monolithic.sampler.view_type.$1.format.
+                        d32_sfloat.$2" />
+    <!-- StoreTest always passes optimal tiling for single_layer, including
+         the _linear suffix. LoadStoreTest targets SPIR-V 1.3 instead. -->
+    <_CtsGroup Include="image.store.with_format" List="image/store"
+               Requires="PackedStorage"
+               Pattern="\w+\.a2b10g10r10_unorm_pack32\w*"
+               Replace="a2b10g10r10_unorm_pack32" With="r8g8b8a8_unorm" />
+    <_CtsGroup Include="api.buffer_view" List="api" Requires="PackedStorage"
+               Pattern="(create\.suballocation\.storage|access\.
+                        storage_texel_buffer)\.a2b10g10r10_unorm_pack32"
+               Count="2" />
+    <_CtsGroup Include="image.mismatched_formats"
+               List="image/mismatched-formats" Requires="PackedStorage"
+               Pattern="image_(read|write)\.a2b10g10r10_unorm_pack32_with_\w+"
+               Count="4" />
+    <_CtsGroup Include="robustness.buffer_access.compute.texel_copy"
+               List="robustness" Requires="PackedStorage"
+               Pattern="a2b10g10r10_unorm_pack32\.\w+\.\w+" />
+    <_CtsGroup Include="api.copy_and_blit.core" List="api"
+               Requires="LinearCopies"
+               Pattern="image_to_buffer(_general_layout)?\.2d_images\.
+                        (buffer_offset(_relaxed)?|larger_buffer|padding_bytes|
+                        regions|tightly_sized_buffer(_offset)?|
+                        whole(_unaligned)?)_linear" />
+    <_CtsGroup Include="api.copy_and_blit.core" List="api"
+               Requires="LinearCopies"
+               Pattern="image_to_image(_general_layout)?\.simple_tests\.
+                        (partial|whole)_image_linear" />
+    <_CtsGroup Include="api.image_clearing.core.clear_color_image" List="api"
+               Requires="LinearCopies"
+               Pattern="2d\.linear\.single_layer\.{Linear}(_\d+x\d+)?
+                        (_clamp_input)?" />
+  </ItemGroup>
+
+  <!-- {Name} expands to a parameter derived from the ICD. Unlike
+       blitting to a format, linear filtering depends on the source. In
+       one and three dimensions the factory uses identical formats. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats.color"
+               List="api" Requires="ColorTargets"
+               Pattern="2d\.(\w+)\.{AdditionalTarget}\.(\w+)"
+               Like="api.copy_and_blit.core.blit_image.all_formats.color.2d.$1.
+                        r8g8b8a8_unorm.$2" />
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats.color"
+               List="api" Requires="ColorTargets"
+               Pattern="([13]d)\.({AdditionalTarget})\.\2\.(\w+)"
+               Like="api.copy_and_blit.core.blit_image.all_formats.color.$1.
+                        r8g8b8a8_unorm.r8g8b8a8_unorm.$3" />
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats"
+               List="api" Requires="ColorTargets"
+               Pattern="generate_mipmaps\.(\w+\.\w+)\.
+                        {AdditionalTarget}\.(\w+)"
+               Like="api.copy_and_blit.core.blit_image.all_formats.
+                        generate_mipmaps.$1.r8g8b8a8_unorm.$2" />
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats"
+               List="api" Requires="LinearFiltering"
+               Pattern="(color\.[123]d|generate_mipmaps\.\w+\.\w+)\.
+                        r32(g32b32a32)?_sfloat\.(\w+\.)?(general|optimal)
+                        _(general|optimal)_linear(_stripes_[xyz])?"
+               Replace="_linear" With="_nearest" />
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats"
+               List="api" Requires="DepthBlit"
+               Pattern="depth_stencil\.2d\.(d16_unorm|d32_sfloat)_\1\.
+                        (general|optimal)_(general|optimal)_nearest"
+               Count="8" />
+    <_CtsGroup Include="api.granularity" List="api" Requires="ColorTargets"
+               Pattern="(single|multi|random|in_render_pass)\.
+                        {AdditionalTarget}" />
+    <_CtsGroup Include="pipeline.monolithic.blend"
+               List="pipeline/monolithic/blend" Requires="ColorTargets"
+               Pattern="format\.{AdditionalTarget}\.states\..+|
+                        clamp\.{AdditionalTarget}" />
+    <_CtsGroup Include="renderpasses.renderpass1.suballocation"
+               List="renderpasses" Requires="ColorTargets"
+               Pattern="(formats|multisample|multisample_resolve)\.
+                        {AdditionalTarget}\.(.+)"
+               Like="renderpasses.renderpass1.suballocation.$1.r8g8b8a8_unorm.
+                        $2" />
+    <_CtsGroup Include="draw.renderpass.multiple_clears_within_render_pass"
+               List="draw" Requires="ColorTargets"
+               Pattern="\w+_c_r8g8b8a8_snorm_\w+"
+               Replace="r8g8b8a8_snorm" With="r8g8b8a8_unorm" />
+  </ItemGroup>
+
+  <!-- queue_transfer uses the universal queue. The linear layout factory
+       requires both transfer bits. Optimal non-volume attachment clears
+       require create_renderpass2. The mutable factory checks for MSAA on
+       the base image even for single-sample cases, excluding storage usage
+       there; the texture download instead writes a separate storage image. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.command_buffers" List="api"
+               Requires="OptimalCopies" Count="4"
+               Pattern="record_many_draws_(primary|secondary)_[12]" />
+    <_CtsGroup Include="api.copy_and_blit.core" List="api"
+               Requires="OptimalCopies,textureCompressionETC2" Count="84"
+               Pattern="image_to_buffer(_general_layout)?\.2d_images\.
+                        mip_copies_(eac|etc2)
+                        _\w+_block_\d+x\d+(_\d+_layers)?" />
+    <_CtsGroup Include="rasterization.primitives.stride_zero"
+               List="rasterization" Requires="OptimalCopies"
+               Pattern="(single_point|four_points|many_points)" Count="3" />
+    <_CtsGroup Include="pipeline.monolithic.interface_matching"
+               List="pipeline/monolithic/interface-matching"
+               Requires="OptimalCopies" Count="28"
+               Pattern="shader_layout_component_matching\.vert_frag\.
+                        (in_block|loose_var)\.float32\.\w+\.\w+" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.exact_sampling"
+               List="pipeline/monolithic/sampler" Requires="OptimalCopies"
+               Pattern="({Attachment}\.gradient|{Filterable}\.solid_color)\.
+                        (un)?normalized_coords\.(centered|edge_left|
+                        edge_right)" />
+    <_CtsGroup Include="renderpasses.renderpass1.suballocation"
+               List="renderpasses" Requires="OptimalCopies" Count="9"
+               Pattern="subpass_dependencies\.late_fragment_tests\.
+                        \w+\.\w+\.d32_sfloat_s8_uint" />
+    <!-- Legacy FuzzTestBuilder seed 0xba5eba11: these three use image
+         clear but neither combined depth/stencil blit nor fragment stores. -->
+    <_CtsGroup Include="renderpasses.renderpass1.suballocation"
+               List="renderpasses" Requires="OptimalCopies" Count="4"
+               Pattern="low_resolution_z\.
+                        (cross_renderpass\.clear_invalidates|
+                         fuzz\.(1|9|14))" />
+    <_CtsGroup Include="image.queue_transfer" List="image/queue-transfer"
+               Requires="OptimalCopies"
+               Pattern="(2d(_array)?|3d)\.\w+\.{Color}" />
+    <_CtsGroup Include="image.subresource_layout.2d.1_level"
+               List="image/subresource-layout" Requires="LinearCopies"
+               Pattern="{Linear}(_offset)?" />
+    <_CtsGroup Include="api.image_clearing.core.clear_color_image"
+               List="api" Requires="OptimalCopies"
+               Pattern="(3d\.optimal\.single_layer\.{Color}|[12]d\.optimal\.
+                        (single_layer|multiple_layers|
+                        remaining_array_layers(_twostep)?)\.{SampleOnly})
+                        (_\d+(x\d+){0,2})?(_clamp_input)?
+                        (_multiple_subresourcerange)?" />
+    <_CtsGroup Include="image.mutable" List="image/mutable"
+               Requires="OptimalCopies,ColorTargets"
+               Pattern="2d(_array)?\.{Attachment}_{Attachment}_
+                        ((clear|copy|draw)_copy|draw_copy_(load_op_clear|
+                        resolve(_mutable_(color|resolve)_att)?))" />
+    <_CtsGroup Include="image.mutable" List="image/mutable"
+               Requires="OptimalCopies,ColorTargets"
+               Pattern="2d(_array)?\.{Storage}_{Storage}_
+                        (clear|copy|draw)_texture" />
+  </ItemGroup>
+
+  <!-- Cube arrays retain the other prerequisites of the corresponding
+       cube, array or storage registration. No hand-picked format sample. -->
+  <ItemGroup>
+    <_CtsGroup Include="renderpasses.renderpass1.suballocation"
+               List="renderpasses" Requires="independentBlend,ColorAttachments"
+               Limit="ColorAttachments"
+               Pattern="attachment_write_mask\.attachment_count_(\d+)\.
+                        start_index_\d+" />
+    <_CtsGroup Include="api.object_management" List="api"
+               Requires="imageCubeArray"
+               Pattern="(\w+)\.image_view_cube_arr"
+               Like="api.object_management.$1.image_view_cube" />
+    <_CtsGroup Include="binding_model.shader_access" List="binding-model"
+               Requires="imageCubeArray"
+               Pattern=".+\.cube_array(_base_(mip|slice))?"
+               Replace=".cube_array" With=".cube" />
+    <_CtsGroup Include="glsl.texture_functions" List="glsl"
+               Requires="imageCubeArray"
+               Pattern=".+samplercubearray\w*" Replace="samplercubearray"
+               With="samplercube" />
+    <_CtsGroup Include="texture.shadow.cube_array" List="texture"
+               Requires="imageCubeArray"
+               Pattern="(.+)" Like="texture.shadow.cube.$1" />
+    <_CtsGroup Include="image.image_size.cube_array" List="image/image-size"
+               Requires="imageCubeArray"
+               Pattern="(.+)x12" Like="image.image_size.cube.$1x6" />
+    <_CtsGroup Include="image.qualifiers" List="image/qualifiers"
+               Requires="imageCubeArray"
+               Pattern="\w+\.cube_array\.\w+" Replace=".cube_array."
+               With=".cube." />
+    <_CtsGroup Include="image.store.with_format.cube_array" List="image/store"
+               Requires="imageCubeArray"
+               Pattern="(\w+)" Like="image.store.with_format.cube.$1" />
+    <_CtsGroup Include="pipeline.monolithic.image.suballocation"
+               List="pipeline/monolithic/image" Requires="imageCubeArray"
+               Pattern="(sampling_type\.\w+\.view_type)\.cube_array\.(format\.
+                        \w+\.count_\d+\.size\.\d+x\d+)_array_of_\d+"
+               Like="pipeline.monolithic.image.suballocation.$1.cube.$2" />
+    <_CtsGroup Include="pipeline.monolithic.image_view.view_type.cube_array"
+               List="pipeline/monolithic/image-view"
+               Requires="imageCubeArray" Pattern="(.+)"
+               Like="pipeline.monolithic.image_view.view_type.2d_array.$1" />
+    <_CtsGroup Include="pipeline.monolithic.sampler.view_type.cube_array"
+               List="pipeline/monolithic/sampler"
+               Requires="imageCubeArray" Pattern="(.+)"
+               Like="pipeline.monolithic.sampler.view_type.cube.$1" />
+    <_CtsGroup Include="pipeline.monolithic.render_to_image.core.cube_array"
+               List="pipeline/monolithic/render-to-image"
+               Requires="imageCubeArray" Pattern="(.+)"
+               Like="pipeline.monolithic.render_to_image.core.2d_array.$1" />
+  </ItemGroup>
+</Project>

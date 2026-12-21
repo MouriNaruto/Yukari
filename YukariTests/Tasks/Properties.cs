@@ -147,16 +147,42 @@ namespace Yukari.Tests
             {
                 CheckFormat();
             }
+            if (Name == "dEQP-VK.info.instance_extensions" ||
+                Name == "dEQP-VK.info.device_extensions")
+            {
+                var Expected = Leaf == "instance_extensions" ?
+                    Test.Profile.InstanceExtensions :
+                    Test.Profile.DeviceExtensions;
+                var Observed = Regex.Matches(Node.InnerText,
+                    @"(?m)^[ \t]*extensionName = (VK_\w+)\r?$").Cast<Match>()
+                    .Select(Row => Row.Groups[1].Value).ToArray();
+                foreach (var Extension in Expected)
+                {
+                    Check(Observed.Count(Item => Item == Extension) == 1,
+                        "Missing or duplicate ICD extension: " + Extension);
+                }
+            }
             if (Name == "dEQP-VK.info.device_features")
             {
-                foreach (var Key in new[] { "robustBufferAccess",
-                    "textureCompressionETC2", "shaderInt16" })
+                var Observed = Regex.Matches(Table("VkPhysicalDeviceFeatures"),
+                    @"(?m)^[ \t]*(\w+) = ([01])\r?$").Cast<Match>()
+                    .ToDictionary(Row => Row.Groups[1].Value,
+                        Row => Row.Groups[2].Value == "1");
+                foreach (var Feature in Test.Profile.Features)
                 {
-                    var Rows = Regex.Matches(Node.InnerText,
-                        @"(?m)^\s*" + Key + @" = (\d+)\r?$");
-                    Check(Rows.Count == 1 && Rows[0].Groups[1].Value == "1",
-                        "Missing device feature: " + Key);
+                    Check(Observed.TryGetValue(Feature.Key, out bool Value) &&
+                        Value == Feature.Value,
+                        "Unexpected device feature: " + Feature.Key);
                 }
+            }
+            if (Name == "dEQP-VK.info.physical_device_groups" ||
+                Starts("device_group.") ||
+                Starts("compute.pipeline.device_group.") ||
+                Name == "dEQP-VK.wsi.win32.swapchain.render.device_group")
+            {
+                Check(Line("vkEnumeratePhysicalDeviceGroupsKHR " +
+                    "groups=1 devices=1"),
+                    "Missing single-device group enumeration.");
             }
             if (Name == "dEQP-VK.info.device_queue_family_properties")
             {

@@ -64,9 +64,22 @@
   <Target Name="PrepareTests"
           DependsOnTargets="_BuildTestTasks;_PrepareDependencies;_VerifyTests">
     <VulkanPlan Root="$(_Cts)" Plan="$(_TestSource)Vulkan10.plan"
-                Revision="$(_CtsCommit)" Extra="@(_ExtraCase)">
+                Revision="$(_CtsCommit)"
+                DriverSource="$(_TestSource)..\YukariCore"
+                Extensions="@(_CtsExtension)" Groups="@(_CtsGroup)">
       <Output TaskParameter="Key" PropertyName="_PlanKey" />
+      <Output TaskParameter="SourceFiles" ItemName="_ScopeInput" />
+      <Output TaskParameter="Checksums" ItemName="_PlanHash" />
     </VulkanPlan>
+    <!-- A runner regenerates the plans from its checkout. The artifact
+         carries ordered membership digests, never an editable case list. -->
+    <ReadLinesFromFile Condition="'$(TestActionsMatrix)' == 'true'"
+                       File="$(_TestTasks)Plans.sha256">
+      <Output TaskParameter="Lines" ItemName="_ExpectedPlanHash" />
+    </ReadLinesFromFile>
+    <Error Condition="'$(TestActionsMatrix)' == 'true' and
+                      '@(_PlanHash)' != '@(_ExpectedPlanHash)'"
+           Text="Vulkan CTS plans differ from BuildTests." />
     <RemoveDuplicates Inputs="@(_TestMode)">
       <Output TaskParameter="Filtered" ItemName="_DistinctModes" />
     </RemoveDuplicates>
@@ -80,8 +93,12 @@
     <PropertyGroup>
       <_Matrix>modes=[&quot;@(_TestMode, '&quot;,&quot;')&quot;]</_Matrix>
     </PropertyGroup>
-    <WriteLinesToFile Condition="'$(GITHUB_OUTPUT)' != ''" File="$(GITHUB_OUTPUT)"
-                      Encoding="ASCII" Lines="$(_Matrix)" />
+    <WriteLinesToFile Condition="'$(GITHUB_OUTPUT)' != ''"
+                      File="$(_TestTasks)Plans.sha256" Overwrite="true"
+                      Encoding="ASCII" Lines="@(_PlanHash)" />
+    <WriteLinesToFile Condition="'$(GITHUB_OUTPUT)' != ''"
+                      File="$(GITHUB_OUTPUT)" Encoding="ASCII"
+                      Lines="$(_Matrix)" />
   </Target>
 
   <Target Name="_ValidateYukariTest">
@@ -126,7 +143,10 @@
   <Target Name="Test"
           DependsOnTargets="_ValidateYukariTest;PrepareTests;_BuildTestDrivers">
     <ItemGroup>
-      <_PinnedInput Include="@(_TaskSource);$(_TestSource)*.props;$(_TestSource)*.targets;
+      <_PinnedInput Condition="'$(TestActionsMatrix)' == 'true'"
+                    Include="$(_TestTasks)Plans.sha256" />
+      <_PinnedInput Include="@(_TaskSource);@(_ScopeInput);
+                             $(_TestSource)*.props;$(_TestSource)*.targets;
                              $(_TestSource)Vulkan10.plan;$(_TestAssembly);
                              $(_Loader)\Manifest.json;$(_Loader)\vulkan-1.dll;
                              $(_Cts)\Manifest.json;$(_Cts)\BuildResults.json;$(_Cts)\deqp-vk.exe" />

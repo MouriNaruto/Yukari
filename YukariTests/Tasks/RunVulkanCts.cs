@@ -36,6 +36,7 @@ namespace Yukari.Tests
         public string AdapterIndex { get; set; }
         public bool DisableDirectCompute { get; set; }
 
+        internal VulkanScope.Profile Profile;
         internal string Library;
         internal string LoaderFile;
         internal string Executable;
@@ -197,10 +198,12 @@ namespace Yukari.Tests
             try
             {
                 Configure();
-                var Plans = (string[][])((IBuildEngine4)BuildEngine)
+                var Engine = (IBuildEngine4)BuildEngine;
+                var Plans = (Dictionary<string, VulkanScope.Profile>)Engine
                     .GetRegisteredTaskObject(PlanKey,
                         RegisteredTaskObjectLifetime.Build);
-                var Cases = Plans[Level == "10_0" ? 0 : 1];
+                Profile = Plans[Level];
+                var Cases = Profile.Cases;
                 var Remaining = new HashSet<string>(Cases,
                     StringComparer.Ordinal);
                 var Inputs = new[] { Library, Manifest, Executable, LoaderFile,

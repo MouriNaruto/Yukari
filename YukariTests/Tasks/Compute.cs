@@ -11,12 +11,22 @@ namespace Yukari.Tests
     {
         private void CheckWork()
         {
-            if (Name == "dEQP-VK.compute.pipeline.device_group.dispatch_base")
+            if (Starts("compute.pipeline.device_group."))
             {
-                Check(Has("vkCmdDispatchBase origin=.*[1-9]") &&
-                    Has("Compute uniform slot=") && Has(Submit) &&
-                        StorageReads > 0,
-                    "Missing dispatch origin, uniform, submit or GPU output.");
+                Check(Has("Compute uniform slot=") && Has(Submit) &&
+                    StorageReads > 0, "Missing group dispatch or GPU output.");
+                if (Leaf == "dispatch_base")
+                {
+                    Check(Has("vkCmdDispatchBase origin=.*[1-9]"),
+                        "Missing nonzero dispatch origin.");
+                }
+                if (Leaf == "device_index")
+                {
+                    Check(Has(Work + "2,4,1 ") && Line(Readback + 384) &&
+                        Line(@"Transfer Copy source=\d+ destination=\d+ " +
+                            "bytes=384"),
+                        "Missing device index output or verification copy.");
+                }
             }
             foreach (Match Draw in All(@"DrawInstanced groups=\d+,\d+,\d+ " +
                 @"expected=(\d+) VSInvocations=(\d+)"))
@@ -105,11 +115,9 @@ namespace Yukari.Tests
                 @"normal_img\.r32u?i_(end_result|intermediate_values)$");
             bool Qualifier =
                 Is(@"^dEQP-VK\.image\.qualifiers\.(coherent|volatile)\.2d\.r32u?i$");
-            bool Cube =
-                Is(@"^dEQP-VK\.image\.store\.with_format\.cube_array\.(r32_sfloat|r8g8b8a8_unorm)$");
-            bool Typed = Cube || (Format != 0 &&
+            bool Typed = Format != 0 &&
                 Is(@"^dEQP-VK\.image\.(load_store|store)\." +
-                @"with_format\.(1d|2d|3d|buffer|1d_array|2d_array|cube)\.\w+$"));
+                @"with_format\.((1d|2d|cube)(_array)?|3d|buffer)\.\w+$");
             bool Lookup =
                 Is(@"^dEQP-VK\.glsl\.opaque_type_indexing\.sampler\.const_(expression|literal)\." +
                 @"compute\.[iu]sampler(1d|2d|3d|cube)(array)?$");
@@ -132,7 +140,7 @@ namespace Yukari.Tests
             bool Views = Is(Access +
                 "((combined_image_sampler|sampler)_(im)?mutable|storage_image|" +
                 @"(uniform|storage)_texel_buffer)\.compute\..*\.(offset_(non)?zero|" +
-                "((1d|2d)(_array)?|cube|3d)(_base_(slice|mip))?)$");
+                "((1d|2d|cube)(_array)?|3d)(_base_(slice|mip))?)$");
             bool Extra =
                 Is(@"^dEQP-VK\.(compute\.pipeline\.builtin_var\.|pipeline\.monolithic\." +
                 @"spec_constant\.compute\.|spirv_assembly\.instruction\.compute\.(multiple_shaders|" +
@@ -316,18 +324,7 @@ namespace Yukari.Tests
             }
             Check(!Is(@"\.basic\.(ssbo_cmd|image)_barrier_") || Submitted == 2,
                 "Missing dependent dispatch.");
-            if (Cube)
-            {
-                const string View =
-                    "Compute image view type=6 first=0 layers=12 " +
-                    "base=0 planes=12 stride=16384 read=";
-                Check(Line(View + 1) && Line(View + 0) && Line(Work +
-                    "64,64,12 passes=1 batch=0") &&
-                    Line(Readback + 196608) && ImageUploads >= 12 &&
-                        ImageReads >= 12,
-                    "Missing cube array work, readback or publication.");
-            }
-            else if (Image) { CheckImage(Format, Atomic, Typed); }
+            if (Image) { CheckImage(Format, Atomic, Typed); }
         }
 
         private void CheckTranslation()

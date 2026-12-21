@@ -11,7 +11,8 @@ namespace Yukari.Tests
     internal sealed partial class Evidence
     {
         private int StorageFormat() => Regex.Replace(Leaf,
-            "(_constant|_single_layer|_minalign(_uniform)?)$", "") switch
+            "(_constant|_single_layer(_linear)?|_minalign(_uniform)?)$",
+            "") switch
         {
             "r8g8b8a8_uint" => 41, "r8g8b8a8_sint" => 42,
             "r8g8b8a8_unorm" => 37, "r8g8b8a8_snorm" => 38,
@@ -60,8 +61,8 @@ namespace Yukari.Tests
         private void CheckPlanes(int Format)
         {
             int Shape = ViewType(Name.Split('.')[4]);
-            int Total = new[] { 1, 1, 8, 6, 8, 8 }[Shape];
-            bool Layer = Name.EndsWith("_single_layer");
+            int Total = new[] { 1, 1, 8, 6, 8, 8, 12 }[Shape];
+            bool Layer = Is("_single_layer(_linear)?$");
             bool Load = Name.Contains(".load_store.");
             int Steps = Layer ? Total : 1;
             int Planes = Total / Steps;
@@ -227,8 +228,9 @@ namespace Yukari.Tests
                     "Missing typed texel output.");
                 return;
             }
-            if (Typed &&
-                Format is 38 or 41 or 42 or 64 or 95 or 96 or 97 or 101 or 102 or 103)
+            if (Typed && (Name.Contains(".cube_array.") ||
+                Format is 38 or 41 or 42 or 64 or 95 or 96 or 97 or
+                    101 or 102 or 103))
             {
                 CheckPlanes(Format);
             }

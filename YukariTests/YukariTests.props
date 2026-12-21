@@ -17,6 +17,7 @@
 
   <Import Project="YukariTests.Dependencies.props" />
   <Import Project="YukariTests.Requirements.props" />
+  <Import Project="YukariTests.Scope.props" />
 
   <!-- Test and the single Actions matrix read this same list. -->
   <ItemGroup>
@@ -31,21 +32,4 @@
                Driver="Yukari11" Level="10_1" DisableDirectCompute="true" />
   </ItemGroup>
 
-  <!-- These optional features are outside the core plan. All other cases,
-       including the full shadow, derivative and vertex groups in the plan,
-       are mandatory on every profile. -->
-  <PropertyGroup>
-    <_CubeView>dEQP-VK.pipeline.monolithic.image.suballocation.sampling_type.combined.view_type.cube_array.format</_CubeView>
-    <_Mask>dEQP-VK.renderpasses.renderpass1.suballocation.attachment_write_mask</_Mask>
-  </PropertyGroup>
-  <ItemGroup>
-    <_ExtraCase Include="dEQP-VK.texture.shadow.cube_array.linear.less_d32_sfloat" />
-    <_ExtraCase Include="$(_CubeView).r8g8b8a8_unorm.count_1.size.13x13_array_of_36" />
-    <_ExtraCase Include="$(_CubeView).r8g8b8a8_uint.count_1.size.13x13_array_of_36" />
-    <_ExtraCase Include="dEQP-VK.image.image_size.cube_array.readonly_12x12x12" />
-    <_ExtraCase Include="dEQP-VK.image.store.with_format.cube_array.r32_sfloat" />
-    <_ExtraCase Include="dEQP-VK.image.store.with_format.cube_array.r8g8b8a8_unorm" />
-    <_ExtraCase Include="$(_Mask).attachment_count_2.start_index_1" />
-    <_ExtraCase Include="$(_Mask).attachment_count_4.start_index_2" />
-  </ItemGroup>
 </Project>

@@ -82,11 +82,11 @@ namespace Yukari.Tests
             }
             string Kind = Regex.Replace(Leaf, "_base_(mip|slice)$", "");
             int View = ViewType(Kind);
-            int Dimension = new[] { 2, 4, 8, 9, 3, 5 }[View];
+            int Dimension = new[] { 2, 4, 8, 9, 3, 5, 10 }[View];
             int Mip = Leaf.EndsWith("_base_mip") ? 1 : 0;
-            int Start = Leaf.EndsWith("_base_slice") ? (View == 3 ? 6 : 1) : 0;
-            int Layers = View == 3 ? 6 : Kind.EndsWith("_array") ? 2 - Start :
-                1;
+            int Faces = View == 3 || View == 6 ? 6 : 1;
+            int Start = Leaf.EndsWith("_base_slice") ? Faces : 0;
+            int Layers = Kind.EndsWith("_array") ? 2 * Faces - Start : Faces;
             string Slice = $"type={View} first={Start} layers={Layers}";
             if (Type == 3)
             {
