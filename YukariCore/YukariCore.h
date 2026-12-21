@@ -75,7 +75,8 @@ namespace Yukari
     constexpr uint32_t TransferBytes = 1024 * 1024;
     constexpr uint32_t LocalMemory = 0;
     constexpr uint32_t VisibleMemory = 1;
-    constexpr uint32_t MemoryTypeCount = 2;
+    constexpr uint32_t LazyMemory = 2;
+    constexpr uint32_t MemoryTypeCount = 3;
 
     constexpr uint32_t BindingCount = 12;
     constexpr uint32_t ArrayTextures = 32;
@@ -469,6 +470,7 @@ struct VkDeviceMemory_T
     uint32_t MapBegin = 0;
     uint32_t MapEnd = 0;
     bool HostVisible = false;
+    bool Lazy = false;
     std::mutex ImageMutex;
     std::vector<std::weak_ptr<VkImage_T[]>> ImageAliases;
 

@@ -428,7 +428,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(
     pMemoryProperties->memoryHeapCount = 1;
     pMemoryProperties->memoryHeaps[0].size = physicalDevice->HeapBytes;
     pMemoryProperties->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
-    // Both types share the same heap. Vulkan orders the strict subset first.
+    // All types share one budget. Keep the strict subset first.
     pMemoryProperties->memoryTypeCount = Yukari::MemoryTypeCount;
     pMemoryProperties->memoryTypes[Yukari::LocalMemory].propertyFlags =
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -437,6 +437,9 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    pMemoryProperties->memoryTypes[Yukari::LazyMemory].propertyFlags =
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+        VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
@@ -565,7 +568,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
     {
         Supported |= Attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     }
-    // Transient is a lifetime hint. Keep a fully backed attachment.
+    // Only attachment uses are eligible for deferred backing.
     auto Attachments = Attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     if ((usage & Attachments) &&
         !(usage & ~(Attachments | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)))

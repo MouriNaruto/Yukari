@@ -1361,10 +1361,17 @@ VKAPI_ATTR void VKAPI_CALL vkGetImageMemoryRequirements(
     pMemoryRequirements->size = ((Bytes + 3) & ~VkDeviceSize(3)) *
         Image->Layers * Image->Samples;
     pMemoryRequirements->alignment = 4;
-    // Only linear subresources expose a host layout. Optimal images use
-    // native textures and can share either allocation type with buffers.
-    pMemoryRequirements->memoryTypeBits = Image->Linear ?
-        1u << Yukari::VisibleMemory : (1u << Yukari::MemoryTypeCount) - 1u;
+    // Ordinary optimal images can use either buffer-compatible type.
+    auto Bits = 1u << Yukari::VisibleMemory;
+    if (!Image->Linear)
+    {
+        Bits |= 1u << Yukari::LocalMemory;
+        if (Image->Usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)
+        {
+            Bits |= 1u << Yukari::LazyMemory;
+        }
+    }
+    pMemoryRequirements->memoryTypeBits = Bits;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetImageSparseMemoryRequirements(
@@ -1596,6 +1603,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
     ::vkGetImageMemoryRequirements(device, image, &Requirements);
     if (Image->Device != device || Image->Texture || Image->Backing ||
         Memory->Device != device ||
+        (Memory->Lazy && !(Requirements.memoryTypeBits &
+            (1u << Yukari::LazyMemory))) ||
         (Image->Linear && !Memory->HostVisible) ||
         memoryOffset % Requirements.alignment ||
         memoryOffset >= Memory->Size ||
@@ -1606,9 +1615,24 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
     auto Handle = Image;
     std::unique_lock<std::mutex> Lock;
     std::shared_ptr<VkImage_T[]> Backing;
-    if (Image->Flags & VK_IMAGE_CREATE_ALIAS_BIT)
+    if (Memory->Lazy || (Image->Flags & VK_IMAGE_CREATE_ALIAS_BIT))
     {
         Lock = std::unique_lock<std::mutex>(Memory->ImageMutex);
+    }
+    if (Memory->Lazy)
+    {
+        // Commit only the attachment's range. Committing a shared page
+        // again preserves its contents, including a live image alias.
+        if (!::VirtualAlloc(Memory->Host + memoryOffset,
+            static_cast<SIZE_T>(Requirements.size), MEM_COMMIT, PAGE_READWRITE))
+        {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        Yukari::Trace("Transient backing offset=%llu bytes=%llu format=%u",
+            memoryOffset, Requirements.size, Image->Format);
+    }
+    if (Image->Flags & VK_IMAGE_CREATE_ALIAS_BIT)
+    {
         auto& Aliases = Memory->ImageAliases;
         for (size_t N = 0; N < Aliases.size();)
         {

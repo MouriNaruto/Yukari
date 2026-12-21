@@ -145,8 +145,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
     Memory->Reserved = Reserved;
     Memory->Host = static_cast<uint8_t*>(::VirtualAlloc(
         nullptr, Reserved, MEM_RESERVE, PAGE_READWRITE));
-    if (!Memory->Host || !::VirtualAlloc(
-        Memory->Host, Size, MEM_COMMIT, PAGE_READWRITE))
+    // A lazily allocated type can back only transient attachments. Keep
+    // the reservation and budget charge, but defer commitment until bind.
+    // No buffer can use this allocation, so it needs no native buffers.
+    Memory->Lazy = pAllocateInfo->memoryTypeIndex == Yukari::LazyMemory;
+    if (!Memory->Host || (!Memory->Lazy && !::VirtualAlloc(
+        Memory->Host, Size, MEM_COMMIT, PAGE_READWRITE)))
     {
         Yukari::Free(Memory, pAllocator);
         return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -154,7 +158,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
     // A linear mapping spans multiple native buffers. Publish the handle
     // only after every part is backed, including the last partial part.
     constexpr auto Step = Yukari::PartBytes;
-    for (uint32_t At = 0; At < Size; At += Step)
+    for (uint32_t At = 0; !Memory->Lazy && At < Size; At += Step)
     {
         auto Bytes = ::BufferBytes(std::min(Size - At, Step));
         auto Result = Yukari::CreateBuffer(device->Native, Bytes, false,
@@ -191,8 +195,29 @@ VKAPI_ATTR void VKAPI_CALL vkGetDeviceMemoryCommitment(
     VkDeviceSize* pCommittedMemoryInBytes)
 {
     UNREFERENCED_PARAMETER(device);
-    *pCommittedMemoryInBytes = Yukari::FromHandle<VkDeviceMemory_T>(
-        memory)->Size;
+    auto Memory = Yukari::FromHandle<VkDeviceMemory_T>(memory);
+    std::lock_guard<std::mutex> Lock(Memory->ImageMutex);
+    // Count committed pages once even with overlapping bindings. The last
+    // page's alignment padding does not belong to the Vulkan allocation.
+    SIZE_T Total = 0;
+    for (SIZE_T At = 0; At < Memory->Size;)
+    {
+        MEMORY_BASIC_INFORMATION Region = {};
+        if (!::VirtualQuery(Memory->Host + At, &Region, sizeof(Region)))
+        {
+            Yukari::Trace("Commitment query failed: %lu", ::GetLastError());
+            *pCommittedMemoryInBytes = Memory->Size;
+            return;
+        }
+        auto Bytes = std::min<SIZE_T>(Memory->Size - At, Region.RegionSize);
+        if (Region.State == MEM_COMMIT)
+        {
+            Total += Bytes;
+        }
+        At += Bytes;
+    }
+    *pCommittedMemoryInBytes = Total;
+    Yukari::Trace("Memory commitment bytes=%zu size=%u", Total, Memory->Size);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(
@@ -340,7 +365,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(
     auto Buffer = Yukari::FromHandle<VkBuffer_T>(buffer);
     auto Memory = Yukari::FromHandle<VkDeviceMemory_T>(memory);
     if (!Buffer || Buffer->Device != device || Buffer->Memory ||
-        !Memory || Memory->Device != device || memoryOffset % 4 ||
+        !Memory || Memory->Device != device || Memory->Lazy ||
+        memoryOffset % 4 ||
         memoryOffset >= Memory->Size ||
         ::BindingBytes(*Buffer) > Memory->Size - memoryOffset)
     {
