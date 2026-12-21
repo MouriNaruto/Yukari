@@ -18,6 +18,11 @@ namespace
     }
 }
 
+void Yukari::FlushReleases(NativeDevice const& Native)
+{
+    static_cast<ID3D11DeviceContext*>(Native.Commands.Get())->Flush();
+}
+
 VkResult Yukari::CreateBuffer(
     NativeDevice const& Native,
     _In_ uint32_t Bytes,

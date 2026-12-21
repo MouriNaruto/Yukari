@@ -454,6 +454,9 @@ struct VkDevice_T
     std::atomic<bool> Lost = false;
     std::atomic<uint32_t> AllocationCount = 0;
     std::atomic<VkDeviceSize> AllocatedBytes = 0;
+    std::atomic<VkDeviceSize> RetiredBytes = 0;
+
+    void FlushRetired();
 };
 
 struct VkDeviceMemory_T
@@ -857,6 +860,7 @@ namespace Yukari
     };
 
     VkResult Complete(NativeDevice const& Native);
+    void FlushReleases(NativeDevice const& Native);
 
     VkResult CreateBuffer(
         NativeDevice const& Native,

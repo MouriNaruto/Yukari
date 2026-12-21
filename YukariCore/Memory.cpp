@@ -56,7 +56,15 @@ VkDeviceMemory_T::~VkDeviceMemory_T()
 {
     if (this->Host)
     {
-        ::VirtualFree(this->Host, 0, MEM_RELEASE);
+        if (!::VirtualFree(this->Host, 0, MEM_RELEASE))
+        {
+            Yukari::Trace("Allocation release failed: %lu", ::GetLastError());
+        }
+        else if (this->MapEnd)
+        {
+            Yukari::Trace("Implicit unmap offset=%u end=%u",
+                this->MapBegin, this->MapEnd);
+        }
     }
     if (this->Device)
     {
@@ -68,6 +76,16 @@ VkDeviceMemory_T::~VkDeviceMemory_T()
         --this->Device->AllocationCount;
         if (this->Size)
         {
+            // A sequence of mapped allocations may never submit GPU work.
+            // D3D can retain released resources until the next context flush.
+            if ((this->Device->RetiredBytes += this->Size) >= Yukari::PartBytes)
+            {
+                std::lock_guard<std::mutex> Lock(this->Device->SubmissionMutex);
+                if (!this->Device->Busy)
+                {
+                    this->Device->FlushRetired();
+                }
+            }
             Yukari::Trace("Free allocation bytes=%u reserved=%u",
                 this->Size, this->Reserved);
         }

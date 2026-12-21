@@ -29,10 +29,23 @@ Yukari::Submission::Submission(VkQueue Queue) : Device(Queue->Device)
     State.Busy = true;
 }
 
+// Called under the submission gate, either by the departing owner of the
+// immediate context or by a freeing thread while no submission owns it.
+void VkDevice_T::FlushRetired()
+{
+    if (this->RetiredBytes >= Yukari::PartBytes)
+    {
+        auto Bytes = this->RetiredBytes.exchange(0);
+        Yukari::FlushReleases(this->Native);
+        Yukari::Trace("Native release flush bytes=%llu", Bytes);
+    }
+}
+
 Yukari::Submission::~Submission()
 {
     auto& State = *this->Device;
     std::lock_guard<std::mutex> Lock(State.SubmissionMutex);
+    State.FlushRetired();
     State.Busy = false;
     State.Available.notify_all();
 }
