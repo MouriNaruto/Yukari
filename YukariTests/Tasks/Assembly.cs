@@ -17,7 +17,7 @@ namespace Yukari.Tests
 
         // Reconstruct shared words and the original call graph from the QPA,
         // independently of the compiler's chosen representation.
-        private void CheckSharedLayout()
+        private void CheckSharedLayout(bool Native)
         {
             var Words = new Dictionary<string, int>();
             var Sizes = new Dictionary<string, int>();
@@ -117,6 +117,22 @@ namespace Yukari.Tests
                     Line(
                         $@"SM4 helper blocks={Blocks} split=[1-9]\d* precise=0")),
                 "Missing helper graph or shared counter.");
+            if (Native)
+            {
+                var Shared = All(@"DXBC cs_5_0 shared=g\d+ bytes=(\d+)" + End);
+                int Bytes = Shared.Cast<Match>().Sum(Item => Number(Item, 1));
+                Check(Bytes >= Total * 4 && Bytes <= 32768 &&
+                    Line("DXBC cs_5_0 threads=1,1,1 uavMask=1 " +
+                        @"barriers=\d+ interlocked=0") &&
+                    this.Calls == 1 && StorageReads == 1 && Submitted == 1 &&
+                    Line("Compute UAV u0 set=0 binding=0 bytes=4" + Then +
+                        "Compute output set=0 binding=0 bytes=4" + Then +
+                        Work + Single + Then + "D3D11 native UAVs=1" + Then +
+                        Direct + Then + Event + Then + Readback + 4 + Then +
+                        Submit + 1),
+                    "Missing native shared layout or counter.");
+                return;
+            }
             Check(Line(
                 $"SM4 shared allocation bytes={Total * 4} capacity=32768" +
                 Then +
@@ -158,7 +174,9 @@ namespace Yukari.Tests
                         @"(?m)^OpExecutionMode %\d+ LocalSize 1 1 1" + End),
                     "Incorrect precision stride or local size.");
             }
-            int Total = (Remaining + 767) / 768;
+            // The CTS shader executor batches by maxComputeWorkGroupSize[0].
+            int Capacity = Model == "5_0" ? 1024 : 768;
+            int Total = (Remaining + Capacity - 1) / Capacity;
             var Outputs = All("Compute output set=");
             string Stage = Words > 1 ? Worker : Profile;
             Check(Outputs.Count == Total && StorageShaders == 1 &&
@@ -172,7 +190,7 @@ namespace Yukari.Tests
                     "Incomplete precision dispatches.");
             foreach (Match Output in Outputs)
             {
-                int Rows = Math.Min(768, Remaining);
+                int Rows = Math.Min(Capacity, Remaining);
                 Remaining -= Rows;
                 int Bytes = Rows * Stride;
                 string Grid = Rows + ",1,1";

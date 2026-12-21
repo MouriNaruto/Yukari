@@ -167,9 +167,17 @@ namespace Yukari.Tests
             // Shared, buffer and image atomics, barriers and storage fences.
             bool Pair = Name.EndsWith(".basic.write_ssbo_array");
             bool Shared = Name.Contains(".basic.shared_var_");
+            bool Workgroup = Group && Starts("spirv_assembly.");
+            bool Returns = Name.Contains(".opatomic_return_values.");
+            bool TwoOutputs = Returns || (Glsl && !Leaf.EndsWith("_shared"));
+            // An alias replay shader can be compiled without being used.
+            // Select the proof by actual UAV binding, not compilation alone.
             bool Native = Model == "5_0" && (Indirect || Pair || Shared ||
                 Is(@"\.basic\.(atomic_barrier_sum_small|shared_atomic_op_.+|ssbo_(cmd|local)_" +
-                    "barrier_.+|indirect_after_base_dispatch|empty_workgroup_.+)$"));
+                    "barrier_.+|indirect_after_base_dispatch|" +
+                    "empty_workgroup_.+)$") ||
+                ((Layout || Workgroup || TwoOutputs || Asm) &&
+                    Has("D3D11 native UAVs=")));
             string Plan = Layout ? "0 0 0 1 1" :
                 Fence ? "2 0 0 1 0" : Glsl ? (Leaf.EndsWith("_shared") ?
                     "3 0 0 2 0" : "0 3 0 0 0") :
@@ -187,8 +195,12 @@ namespace Yukari.Tests
                         "0 1 0 0 0" : null;
             if (Native)
             {
-                CheckNativeGroup(Pair ? "0 0 0 0 0" : Shared ? "0 0 0 1 0" :
-                    Plan, Pair);
+                CheckNativeGroup(Pair ? "0 0 0 0 0" : Shared || Workgroup ?
+                    "0 0 0 1 0" : Plan, Pair, TwoOutputs);
+                if (TwoOutputs)
+                {
+                    CheckAtomicOutputs(Glsl);
+                }
             }
             else if (Plan != null)
             {
@@ -212,7 +224,7 @@ namespace Yukari.Tests
             CheckBatches();
             if (Layout)
             {
-                CheckSharedLayout(); return;
+                CheckSharedLayout(Native); return;
             }
             if (Fence)
             {
@@ -305,9 +317,8 @@ namespace Yukari.Tests
                     !Name.EndsWith(".basic.webgl_spirv_loop")) ||
                     Has("SM4 private storage words forwarded")),
                         "Missing private word forwarding.");
-            bool Replay = Glsl || Name.Contains(".opatomic_return_values.") ||
-                (Pair && !Native) || (Atomic &&
-                    Leaf.EndsWith("_intermediate_values"));
+            bool Replay = (!Native && (Glsl || Returns || Pair)) ||
+                (Atomic && Leaf.EndsWith("_intermediate_values"));
             Check(StorageReads > 0 && Completions >= StorageReads &&
                 Calls >= StorageReads &&
                 (!Points || Regex.IsMatch(Text, @"PSInvocations=[1-9]\d*")) &&

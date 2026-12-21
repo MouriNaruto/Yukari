@@ -1942,6 +1942,9 @@ static VkResult CreateComputePipeline(VkDevice Device, VkPipelineCache Cache,
                         *Replay);
                     if (Status == VK_SUCCESS)
                     {
+                        Yukari::Trace("SM5 alias replay ready local=%u,%u,%u",
+                            Replay->LocalSizeX, Replay->LocalSizeY,
+                            Replay->LocalSizeZ);
                         Trial.Replay = std::move(Replay);
                     }
                     else if (Status != VK_ERROR_FEATURE_NOT_PRESENT)

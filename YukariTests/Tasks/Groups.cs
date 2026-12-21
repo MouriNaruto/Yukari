@@ -18,10 +18,37 @@ namespace Yukari.Tests
                 $"imageAtomics={Counts[2]} barriers={Counts[3]} storageFence={Counts[4]}";
         }
 
-        private void CheckNativeGroup(string Plan, bool Pair)
+        private void CheckAtomicOutputs(bool Glsl)
+        {
+            // GLSL: executor output plus the atomic test's 145-word block.
+            // Assembly: atomic destination plus 1024 returned values.
+            int Groups = Glsl ? 32 : 1024;
+            int Bytes = Glsl || Leaf == "compex" ? Groups * 4 : 4;
+            int Other = Glsl ? 145 * 4 : Groups * 4;
+            string First = "set=0 binding=1 bytes=" + Bytes;
+            string Second = (Glsl ? "set=1 binding=0" : "set=0 binding=2") +
+                " bytes=" + Other;
+            bool Reversed = Line("Compute UAV u0 " + Second);
+            Check(Calls == 1 && StorageReads == 1 &&
+                Line("Compute UAV u0 " + (Reversed ? Second : First)) &&
+                Line("Compute UAV u1 " + (Reversed ? First : Second)) &&
+                Line(Work + Groups + ",1,1 passes=1 batch=0" + Then +
+                    "D3D11 native UAVs=2" + Then +
+                    $"Dispatch groups={Groups},1,1 first=0 logical={Groups} " +
+                    "plane=0/1 planes=1 stripes=1" + Then + Event + Then +
+                    Readback + (Reversed ? Other : Bytes) + Then +
+                    "D3D11 additional UAV u1 readback bytes=" +
+                    (Reversed ? Bytes : Other) + Then + Submit + 1),
+                "Missing atomic outputs or returned values.");
+        }
+
+        private void CheckNativeGroup(
+            string Plan,
+            bool Pair,
+            bool TwoOutputs)
         {
             var Parts = Plan.Split(' ').Select(int.Parse).ToArray();
-            int Views = Pair ? 2 : 1;
+            int Views = Pair || TwoOutputs ? 2 : 1;
             var Code = All(@"DXBC cs_5_0 threads=(\d+,\d+,\d+) uavMask=" +
                 ((1 << Views) - 1) + @" barriers=(\d+) interlocked=(\d+)" +
                     End);
@@ -162,7 +189,10 @@ namespace Yukari.Tests
                     $"Dispatch groups={Actual} first=0 logical={X} " +
                     $"plane=0/{Z} planes={Z} stripes=1" + Then + Event + Next;
             }
-            Check(StorageReads == 1 && StorageShaders == 1 &&
+            int Replays = Native ? Count("SM5 alias replay ready local=" +
+                Local + End) : 0;
+            Check(StorageReads == 1 && Replays <= 1 &&
+                StorageShaders == 1 + Replays &&
                 Line(Path + Prefix + Readback + Bytes + Then + Submit + 1),
                 "Incorrect workgroup execution, replay or readback.");
         }
