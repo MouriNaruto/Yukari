@@ -822,6 +822,37 @@ static bool ValidSample(VkImageView_T const& View, VkImageLayout Layout)
     return true;
 }
 
+// FL10_0 cannot create an array SRV on a texture with the native cube
+// flag. Materialize just the requested faces as an ordinary array when
+// the stage needs individual depth taps. The SRV retains the snapshot.
+static VkResult SampleBinding(VkImageView_T const& View, uint64_t Faces,
+    uint32_t Slot, Yukari::ComPtr<IUnknown>& Binding)
+{
+    if (!(Faces & (uint64_t(1) << Slot)))
+    {
+        Binding = View.Sample;
+        return Yukari::PrepareSample(View);
+    }
+    if (View.Type != VK_IMAGE_VIEW_TYPE_CUBE &&
+        View.Type != VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
+    {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    auto Array = View;
+    Array.Type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    Array.Array.Reset();
+    Array.Sample.Reset();
+    auto Result = Yukari::CreateSampleView(Array);
+    if (Result != VK_SUCCESS)
+    {
+        return Result;
+    }
+    Binding = Array.Sample;
+    Yukari::Trace("Depth faces slot=%u layers=%u levels=%u", Slot,
+        Array.Layers, Array.Count);
+    return Yukari::PrepareSample(Array);
+}
+
 // Integer point sampling uses typed loads. Keep sampler state indexed by
 // the shader's mapped s-register, including immutable and separate samplers.
 struct SamplingTable
@@ -871,8 +902,9 @@ struct SamplingTable
         static_assert(Yukari::MaxVolume < 4096);
         bool Cube = View.Type == VK_IMAGE_VIEW_TYPE_CUBE ||
             View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
-        auto Depth = View.Image->Samples == VK_SAMPLE_COUNT_1_BIT ?
-            View.Image->Planes(View.Base) : View.Layers;
+        static_assert(Yukari::MaxLayers < 4096);
+        auto Depth = View.Image->Volume ? View.Image->Planes(View.Base) :
+            View.Layers;
         this->Views[Slot][3] = Components | (Cube ? 8u : 0u) |
             (Depth << 4) | (View.Count << 16);
         if (View.Channels)
@@ -979,13 +1011,13 @@ VkResult Yukari::GetComputeBindings(
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        auto Status = PrepareSample(*View);
+        auto Status = ::SampleBinding(*View, Pipeline.FaceViews, N,
+            Bindings.Textures[N]);
         if (Status != VK_SUCCESS)
         {
             return Status;
         }
         Table.Bind(N, *View);
-        Bindings.Textures[N] = View->Sample;
         Trace("Compute sample t%u format=%u base=%u levels=%u element=%u "
             "type=%u first=%u layers=%u", FirstTexture + N,
             View->Image->Format, View->Base, View->Count, Source.Element,
@@ -1722,12 +1754,12 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                         return Result;
                     }
                 }
-                if (!View.Sample || PrepareSample(View) != VK_SUCCESS)
+                if (!View.Sample || ::SampleBinding(View, Pipeline->FaceViews,
+                    Slot, Constants.Views[Slot]) != VK_SUCCESS)
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }
                 Table.Bind(Slot, View);
-                Constants.Views[Slot] = View.Sample;
                 Trace("Graphics image t%u format=%u storage=%u", Slot,
                     View.Image->Format, Storage ? 1u : 0u);
                 continue;
@@ -1758,7 +1790,9 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }
-                auto Result = PrepareSample(*View);
+                auto Texture = Length ? Base + I : Slot;
+                auto Result = ::SampleBinding(*View, Pipeline->FaceViews,
+                    Texture, Constants.Views[Texture]);
                 if (Result != VK_SUCCESS)
                 {
                     return Result;
@@ -1770,7 +1804,7 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                     Trace("Distinct array sampler states unsupported");
                     return VK_ERROR_DEVICE_LOST;
                 }
-                Table.Bind(Length ? Base + I : Slot, *View);
+                Table.Bind(Texture, *View);
                 Table.States[SamplerSlot] = StateObject->Point;
                 Samplers[I] = StateObject;
                 Views[I] = View;
@@ -1778,10 +1812,6 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
             if (Length)
             {
                 auto States = Shared ? 1u : Length;
-                for (uint32_t I = 0; I < Length; ++I)
-                {
-                    Constants.Views[Base + I] = Views[I]->Sample;
-                }
                 for (uint32_t I = 0; I < States; ++I)
                 {
                     Constants.Samplers[(Shared ? Slot : Base) + I] =
@@ -1792,7 +1822,6 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
             }
             else
             {
-                Constants.Views[Slot] = Views[0]->Sample;
                 Constants.Samplers[Slot] = Samplers[0]->State;
                 Trace("Sample slot=%u format=%u", Slot, Views[0]->Image->Format);
             }

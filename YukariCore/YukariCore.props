@@ -51,6 +51,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)UniformAccess.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PointSampling.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)TextureLod.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)ShadowOperands.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ViewMapping.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)IntegerDivision.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Integer16.h" />

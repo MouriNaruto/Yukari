@@ -150,7 +150,9 @@ namespace Yukari
             String const& Name,
             uint32_t Slot,
             bool Normalize,
-            bool ArrayShadow)
+            bool ArrayShadow,
+            bool Cube,
+            uint32_t& Shadows)
         {
             size_t At = 0;
             while ((At = Source.find(Name, At)) != None)
@@ -190,7 +192,8 @@ namespace Yukari
                     continue;
                 }
                 auto Method = Source.substr(Begin, Open - Begin);
-                if (ArrayShadow && Method == "SampleCmp")
+                if (((ArrayShadow || Cube) && Method == "SampleCmp") ||
+                    Method == "YukariCmpLod" || Method == "YukariCmpGrad")
                 {
                     size_t First;
                     uint32_t State;
@@ -198,7 +201,20 @@ namespace Yukari
                     {
                         return false;
                     }
-                    auto Call = "YukariArrayShadow(" +
+                    if (Cube)
+                    {
+                        Method = Method == "SampleCmp" ? "YukariFaceShadow" :
+                            Method == "YukariCmpGrad" ? "YukariFaceGrad" :
+                            "YukariFaceLod";
+                    }
+                    else if (Method == "SampleCmp")
+                    {
+                        Method = "YukariArrayShadow";
+                    }
+                    Shadows |= Cube ? 6u : Normalize ? 1u : 2u;
+                    Trace("Depth comparison %s t%u s%u", Method.c_str(),
+                        Slot, State);
+                    auto Call = Method + "(" +
                         Source.substr(Start, At - Start) + ", " + Index +
                         ", " + std::to_string(State) + "u";
                     Source.replace(Start, First - Start, Call);
@@ -248,6 +264,7 @@ namespace Yukari
         {
             auto First = Compute ? FirstTexture : 0u;
             auto Count = Compute ? SamplerSlots : FirstRead;
+            uint32_t Shadows = 0;
             String const Marker = " : register(t";
             size_t At = 0;
             while ((At = Source.find(Marker, At)) != None)
@@ -300,8 +317,19 @@ namespace Yukari
                     Type.find("Texture2D<") == 0;
                 bool Shadow = LegacyPixel &&
                     Type.find("Texture2DArray<float4>") == 0;
+                bool Cube = Type.find("TextureCube") == 0 &&
+                    Source.find(Name + ".YukariCmp") != None;
+                if (Cube)
+                {
+                    // TextureCube has no per-face Load. Select an array of
+                    // the view's faces in this stage only.
+                    Pipeline.FaceViews |= uint64_t(1) << (Slot - First);
+                    String Faces = "Texture2DArray<float4> ";
+                    Source.replace(Line, Type.size(), Faces);
+                    At = At - Type.size() + Faces.size();
+                }
                 if (!Name.empty() && !Access(Source, Pipeline, Name,
-                    Slot - First, Normalize, Shadow))
+                    Slot - First, Normalize, Shadow, Cube, Shadows))
                 {
                     return false;
                 }
@@ -370,14 +398,28 @@ float2 YukariCoords(float2 UV, uint I, uint S)
         UV / float2(YukariPointStates[I].yz) : UV;
 }
 )";
-            bool Shadow = Source.find("YukariArrayShadow(") != None;
-            if (Shadow || Source.find("YukariQueryLod(") != None)
+            if (Shadows || Source.find("YukariQueryLod(") != None)
             {
                 Body += TextureLod;
             }
-            if (Shadow)
+            if (Shadows & 1u)
+            {
+                Body += PlaneComparison;
+                Body += DepthComparison;
+            }
+            if (Shadows & 4u)
+            {
+                Body += CubeProjection;
+                Body += "#define YKCube 1\n";
+            }
+            if (Shadows & 2u)
             {
                 Body += ArrayComparison;
+                Body += DepthComparison;
+            }
+            if (Shadows & 4u)
+            {
+                Body += CubeComparison;
             }
             Source.insert(0, Body);
             return true;

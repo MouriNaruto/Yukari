@@ -629,6 +629,7 @@ namespace Yukari
         uint32_t PointMask = 0;
         uint32_t CoordinateMask = 0;
         bool ViewTable = false;
+        uint64_t FaceViews = 0;
         uint32_t Multisampled = 0;
         uint32_t PairedEnd = 0;
         uint32_t SeparateImages = 0;

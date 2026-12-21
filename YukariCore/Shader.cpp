@@ -25,6 +25,7 @@
 #include "GraphicsReads.h"
 #include "Coverage.h"
 #include "PointSampling.h"
+#include "ShadowOperands.h"
 #include "StageInterface.h"
 #include "FineDerivatives.h"
 #include "FragmentLoops.h"
@@ -490,7 +491,13 @@ namespace Yukari
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
+            ShadowOperands Shadows;
+            if (!Shadows.Capture(Words))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
             SampleCompiler Compiler(std::move(Words));
+            Shadows.Pin(Compiler);
             if (Mask.Id())
             {
                 Compiler.set_name(Mask.Id(), "YukariCoverage");
@@ -818,6 +825,7 @@ namespace Yukari
             Compiler.set_hlsl_options(Options);
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
+                !Shadows.Restore(Compiler, Source) ||
                 !PackInterface(Compiler, Resources.stage_inputs, Source,
                     true, false, Vertex ? nullptr : &FragmentInputs) ||
                 !PackInterface(Compiler, Resources.stage_outputs, Source,
@@ -1436,7 +1444,13 @@ namespace
             }
             // Naming, liveness and specialization must use the same IDs
             // as Cross, after entry selection and pointer lowering.
+            Yukari::ShadowOperands Shadows;
+            if (!Shadows.Capture(Words))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
             Yukari::SubgroupCompiler Compiler(Words);
+            Shadows.Pin(Compiler);
             Compiler.Program.Ordered = Subgroups;
             Compiler.Program.Parallel = Pipeline.CheckpointWords != 0;
             Arrays.Decorate(Compiler);
@@ -1684,6 +1698,7 @@ namespace
             Compiler.set_hlsl_options(Options);
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
+                !Shadows.Restore(Compiler, Source) ||
                 (Options.shader_model == 40 &&
                     !Yukari::Coverage::Loads(Source)) ||
                 (Pipeline.SampleCount &&

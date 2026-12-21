@@ -297,6 +297,12 @@ namespace Yukari
     public:
         using UniformCompiler::UniformCompiler;
 
+        void PinShadow(uint32_t Id)
+        {
+            this->set_name(Id, "YukariDref" + std::to_string(Id));
+            this->forced_temporaries.insert(Id);
+        }
+
         // Use the same sanitized identifiers and implicit member locations
         // as the HLSL interface emitted by Cross.
         std::string InterfaceName(uint32_t Id) const
