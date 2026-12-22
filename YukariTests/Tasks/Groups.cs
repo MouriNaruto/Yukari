@@ -21,8 +21,9 @@ namespace Yukari.Tests
         private void CheckAtomicOutputs(bool Glsl, bool Load)
         {
             // GLSL: executor output plus the atomic test's 145-word block.
-            // Assembly: 1024 returned values, or equal input/output for Load.
-            int Groups = Glsl ? 32 : 1024;
+            // createOpAtomicGroup uses 65535 elements for ordinary loads.
+            // Only the separate return-value group uses 1024 elements.
+            int Groups = Glsl ? 32 : Load ? 65535 : 1024;
             int Bytes = Glsl || Load || Leaf == "compex" ? Groups * 4 : 4;
             int Other = Glsl ? 145 * 4 : Groups * 4;
             string First = "set=0 binding=1 bytes=" + Bytes;
