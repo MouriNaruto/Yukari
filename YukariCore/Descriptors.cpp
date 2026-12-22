@@ -1680,6 +1680,18 @@ VkResult Yukari::BindResources(
             return Result;
         }
     }
+    if (Pipeline->LineGeometry)
+    {
+        auto const& View = State.Viewport;
+        float Size[4] = { View.width, View.height };
+        auto Result = CreateConstants(Native, Constants.LineViewport, Size,
+            sizeof(Size));
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
+        Trace("Line rectangle viewport=%gx%g samples=4", Size[0], Size[1]);
+    }
     if (Pipeline->VertexBase || Pipeline->DepthDirection)
     {
         // Native IA offsets affect fetches, not the SM4 system IDs.

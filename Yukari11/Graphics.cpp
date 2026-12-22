@@ -646,7 +646,7 @@ VkResult Yukari::CreateGraphicsState(
     _In_ ID3DBlob* Vertex,
     _In_opt_ ID3DBlob* Pixel,
     VkPipeline_T& Pipeline,
-    _In_opt_ ID3DBlob* MaskCode)
+    GeneratedStages const& Stages)
 {
     auto Device = ::GetDevice(Native);
     ComPtr<ID3D11VertexShader> Vs;
@@ -659,12 +659,19 @@ VkResult Yukari::CreateGraphicsState(
         Result = Device->CreatePixelShader(Pixel->GetBufferPointer(),
             Pixel->GetBufferSize(), nullptr, &Ps);
     }
-    if (SUCCEEDED(Result) && MaskCode)
+    if (SUCCEEDED(Result) && Stages.Coverage)
     {
         ComPtr<ID3D11PixelShader> Mask;
-        Result = Device->CreatePixelShader(MaskCode->GetBufferPointer(),
-            MaskCode->GetBufferSize(), nullptr, &Mask);
+        Result = Device->CreatePixelShader(Stages.Coverage->GetBufferPointer(),
+            Stages.Coverage->GetBufferSize(), nullptr, &Mask);
         Pipeline.CoverageShader = Mask;
+    }
+    if (SUCCEEDED(Result) && Stages.Lines)
+    {
+        ComPtr<ID3D11GeometryShader> Lines;
+        Result = Device->CreateGeometryShader(Stages.Lines->GetBufferPointer(),
+            Stages.Lines->GetBufferSize(), nullptr, &Lines);
+        Pipeline.LineGeometry = Lines;
     }
     auto const& Layout = *Info.pVertexInputState;
     if (SUCCEEDED(Result) && Layout.vertexAttributeDescriptionCount)
@@ -996,6 +1003,13 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
             Context->IASetVertexBuffers(N, 1, Inputs[Binding].GetAddressOf(),
                 &Pipeline->Stride[Binding], &Offset);
         }
+    }
+    if (Pipeline->LineGeometry)
+    {
+        auto Size = static_cast<ID3D11Buffer*>(Constants.LineViewport.Get());
+        Context->GSSetConstantBuffers(0, 1, &Size);
+        Context->GSSetShader(static_cast<ID3D11GeometryShader*>(
+            Pipeline->LineGeometry.Get()), nullptr, 0);
     }
     Context->VSSetShader(static_cast<ID3D11VertexShader*>(
         Pipeline->Shader.Get()), nullptr, 0);

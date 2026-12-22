@@ -679,6 +679,7 @@ struct VkPipeline_T : Yukari::StageMap
     bool Coverage = false;
     bool CoverageInput = false;
     Yukari::ComPtr<IUnknown> CoverageShader;
+    Yukari::ComPtr<IUnknown> LineGeometry;
     Yukari::ResourceSlot Loads[Yukari::InputAttachments];
     bool Strip = false;
     bool PrimitiveRestart = false;

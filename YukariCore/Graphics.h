@@ -655,6 +655,7 @@ namespace Yukari
         ComPtr<IUnknown> Buffers[PushSlot + 1];
         ComPtr<IUnknown> VertexPush;
         ComPtr<IUnknown> VertexBase;
+        ComPtr<IUnknown> LineViewport;
         ComPtr<IUnknown> Reads[BindingCount];
         ComPtr<IUnknown> Attachments[InputAttachments];
         StageViews Vertex;
@@ -909,6 +910,16 @@ namespace Yukari
         VkFramebuffer_T::Attachment const& Target,
         VkClearValue const& Value,
         VkImageAspectFlags Aspects);
+
+    struct GeneratedStages
+    {
+        ComPtr<ID3DBlob> Stores;
+        ComPtr<ID3DBlob> Coverage;
+        ComPtr<ID3DBlob> Lines;
+        bool PrimitiveId = false;
+        bool FragmentPosition = false;
+    };
+
     VkResult TranslateGraphics(
         NativeDevice const& Native,
         VkPipelineShaderStageCreateInfo const& Stage,
@@ -917,7 +928,7 @@ namespace Yukari
         VkPipelineCache Cache,
         uint64_t& FragmentInputs,
         ComPtr<ID3DBlob>& Code,
-        ComPtr<ID3DBlob>& Stores);
+        GeneratedStages& Stages);
     VkResult CompileCached(
         NativeDevice const& Native,
         VkPipelineCache Cache,
@@ -938,7 +949,7 @@ namespace Yukari
         _In_ ID3DBlob* Vertex,
         _In_opt_ ID3DBlob* Pixel,
         VkPipeline_T& Pipeline,
-        _In_opt_ ID3DBlob* MaskCode = nullptr);
+        GeneratedStages const& Stages = {});
     VkResult ExecuteDraw(
         NativeDevice const& Native,
         Draw const& Command);

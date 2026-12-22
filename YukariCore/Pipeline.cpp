@@ -793,7 +793,7 @@ namespace
         }
         Yukari::ComPtr<ID3DBlob> Vertex;
         Yukari::ComPtr<ID3DBlob> Pixel;
-        Yukari::ComPtr<ID3DBlob> Stores;
+        Yukari::GeneratedStages Stages;
         // DXBC links by physical register, not TEXCOORD number. Determine
         // the consumer's locations before emitting the vertex signature.
         uint64_t FragmentInputs = UINT64_MAX;
@@ -815,7 +815,7 @@ namespace
                 std::swap(Map, Pipeline.VertexMap);
             }
             VkResult Result = Yukari::TranslateGraphics(Device->Native,
-                Stage, *Layout, Pipeline, Cache, FragmentInputs, Code, Stores);
+                Stage, *Layout, Pipeline, Cache, FragmentInputs, Code, Stages);
             if (IsVertex)
             {
                 std::swap(Map, Pipeline.VertexMap);
@@ -851,14 +851,13 @@ namespace
             Yukari::Trace("Depth rasterization without pixel shader colors=%u",
                 Phase.ColorCount);
         }
-        Yukari::ComPtr<ID3DBlob> Coverage;
         if (Pipeline.CoverageInput)
         {
             constexpr char Mark[] =
                 "float4 main() : SV_Target0 { return 1.0f.xxxx; }";
             auto Result = Yukari::CompileCached(Device->Native, Cache,
                 Pipeline.CachedOnly, VK_SHADER_STAGE_FRAGMENT_BIT, Mark,
-                sizeof(Mark) - 1, Coverage);
+                sizeof(Mark) - 1, Stages.Coverage);
             if (Result != VK_SUCCESS)
             {
                 return Result;
@@ -874,18 +873,27 @@ namespace
         {
             NativeInfo.pVertexInputState = &NoFetch;
         }
-        if (Stores)
+        if (Stages.Stores)
         {
             auto Result = ::CreateVertexWriter(Device, Cache,
-                NativeInfo.pVertexInputState, Stores.Get(), Pipeline);
+                NativeInfo.pVertexInputState, Stages.Stores.Get(), Pipeline);
             if (Result != VK_SUCCESS)
             {
                 return Result;
             }
         }
+        auto LineRaster = Raster;
+        if (Stages.Lines)
+        {
+            // Vulkan lines are front-facing even though the internal
+            // geometry stage emits triangles. Application culling is inert.
+            LineRaster.cullMode = VK_CULL_MODE_NONE;
+            LineRaster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            NativeInfo.pRasterizationState = &LineRaster;
+        }
         return Yukari::CreateGraphicsState(
             Device->Native, NativeInfo, Vertex.Get(), Pixel.Get(), Pipeline,
-            Coverage.Get());
+            Stages);
     }
 }
 

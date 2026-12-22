@@ -47,6 +47,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)SampleArray.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Etc.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PrimitiveList.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)LineRaster.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PackedColor.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)UniformAccess.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PointSampling.h" />

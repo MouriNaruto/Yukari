@@ -32,6 +32,7 @@
 #include "LoopSampling.h"
 #include "FragmentStore.h"
 #include "VertexStore.h"
+#include "LineRaster.h"
 #include <bit>
 #include <cstring>
 #include <cwchar>
@@ -462,7 +463,7 @@ namespace Yukari
         VkPipelineCache Cache,
         uint64_t& FragmentInputs,
         ComPtr<ID3DBlob>& Code,
-        ComPtr<ID3DBlob>& Stores)
+        GeneratedStages& Stages)
     {
         auto Module = FromHandle<VkShaderModule_T>(Stage.module);
         if (!Module || Stage.flags)
@@ -1043,10 +1044,32 @@ namespace Yukari
             if (Vertex && Pipeline.VertexWords)
             {
                 auto Result = CompileVertexStores(Native, Cache, Pipeline,
-                    Source, Stores);
+                    Source, Stages.Stores);
                 if (Result != VK_SUCCESS)
                 {
                     return Result;
+                }
+            }
+            if (!Pipeline.Discard &&
+                Pipeline.RasterSamples == VK_SAMPLE_COUNT_4_BIT &&
+                (Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ||
+                    Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP))
+            {
+                if (Vertex)
+                {
+                    auto Status = CompileLineRasterizer(Native, Cache,
+                        Pipeline, Source, Stages);
+                    if (Status != VK_SUCCESS)
+                    {
+                        return Status;
+                    }
+                }
+                else
+                {
+                    Stages.PrimitiveId = Source.find(" : SV_PrimitiveID") !=
+                        std::string::npos;
+                    Stages.FragmentPosition = Source.find(" : SV_Position") !=
+                        std::string::npos;
                 }
             }
             auto Result = CompileCached(Native, Cache, Pipeline.CachedOnly,
