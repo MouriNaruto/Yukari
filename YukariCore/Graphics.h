@@ -320,6 +320,7 @@ struct VkImageView_T
     VkImage_T* Image = nullptr;
     VkImage_T* Original = nullptr;
     bool RawStencil = false;
+    bool SamplePlanes = false;
     uint32_t Channels = 0;
 
     VkImage_T* Source() const
@@ -706,8 +707,10 @@ namespace Yukari
         VkFilter Filter = VK_FILTER_NEAREST;
         bool Words = false;
         bool Decode = false;
+        bool ExtractSample = false;
     };
 
+    VkResult DrawSampleArray(VkImageView_T const& View);
     VkResult RoundTargets(GraphicsState const& State);
     VkResult BlitImage(Blit const& Command);
     VkResult CreateAttachment(

@@ -10,6 +10,7 @@
 
 #include <spirv.hpp>
 #include <cctype>
+#include <charconv>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -153,7 +154,10 @@ namespace Yukari
         // SM4 requires a declared sample count and a literal Load index.
         // Pass the original operands as function parameters so both are
         // evaluated once, including for a computed subpass sample index.
-        static bool Loads(std::string& Source)
+        static bool Loads(
+            std::string& Source,
+            StageMap* Planes = nullptr,
+            uint32_t First = 0)
         {
             std::string Prefix = "Texture2DMS";
             size_t Start = 0;
@@ -183,7 +187,8 @@ namespace Yukari
                     Start = End + 1;
                     continue;
                 }
-                auto Reg = Source.find(" : register(t", End);
+                constexpr char Register[] = " : register(t";
+                auto Reg = Source.find(Register, End);
                 auto Close = Source.find(';', End);
                 if (End == std::string::npos || Reg >= Close ||
                     Close == std::string::npos || End + 2 >= Reg)
@@ -199,6 +204,7 @@ namespace Yukari
                 }
                 auto Load = Name + ".Load(";
                 auto Call = "YukariReadMS_" + Name + "(";
+                bool Read = false;
                 size_t Use = Close + 1;
                 while ((Use = Source.find(Load, Use)) != std::string::npos)
                 {
@@ -210,9 +216,41 @@ namespace Yukari
                     }
                     Source.replace(Use, Load.size(), Call);
                     Use += Call.size();
+                    Read = true;
+                }
+                if (!Read)
+                {
+                    Source.insert(End, ", 4");
+                    Start = Close + 4;
+                    continue;
                 }
                 auto Helper = "\n" + Type + " " + Call +
                     (Array ? "int3" : "int2") + " P, int I)\n{\n";
+                if (Planes)
+                {
+                    // VS/GS/CS 4.0 cannot issue ld_ms. The physical array
+                    // contains four slices per logical layer. Size queries
+                    // have already been mapped to the original view.
+                    auto Begin = Source.data() + Reg + sizeof(Register) - 1;
+                    uint32_t Slot = 0;
+                    auto Result = std::from_chars(Begin,
+                        Source.data() + Close, Slot);
+                    if (Result.ec != std::errc() || *Result.ptr != ')' ||
+                        Slot < First || Slot - First >= SamplerSlots)
+                    {
+                        return false;
+                    }
+                    Planes->SamplePlanes |= uint64_t(1) << (Slot - First);
+                    Helper += "    return uint(I) < 4u ? " + Load +
+                        (Array ? "int4(P.xy, P.z * 4 + I, 0)" :
+                            "int4(P, I, 0)") + ") : (" + Type + ")0;\n}\n";
+                    Source.insert(Close + 1, Helper);
+                    constexpr char Texture[] = "Texture2DArray";
+                    Source.replace(Start, At - Start, Texture);
+                    Start = Close + 1 + Helper.size() + sizeof(Texture) - 1 -
+                        (At - Start);
+                    continue;
+                }
                 Helper += "    return ";
                 for (int I = 0; I < 4; ++I)
                 {

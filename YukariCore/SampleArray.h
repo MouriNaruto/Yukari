@@ -63,8 +63,23 @@ namespace Yukari
             // TextureCube has no Load method, so expose the six array slices.
             if (Image->Samples != VK_SAMPLE_COUNT_1_BIT)
             {
-                Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURE2DMSARRAY;
-                Sample.Texture2DMSArray.ArraySize = View.Layers;
+                if (Image->Device->Native.Options.ShaderModel() == 40)
+                {
+                    Info.BindFlags |= Api::RenderTarget;
+                }
+                if (View.SamplePlanes)
+                {
+                    Info.ArraySize *= Info.SampleDesc.Count;
+                    Info.SampleDesc.Count = 1;
+                    Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURE2DARRAY;
+                    Sample.Texture2DArray.ArraySize = Info.ArraySize;
+                    Sample.Texture2DArray.MipLevels = 1;
+                }
+                else
+                {
+                    Sample.ViewDimension = D3D_SRV_DIMENSION_TEXTURE2DMSARRAY;
+                    Sample.Texture2DMSArray.ArraySize = View.Layers;
+                }
             }
             else if ((View.Type == VK_IMAGE_VIEW_TYPE_CUBE ||
                 View.Type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) &&
@@ -117,6 +132,11 @@ namespace Yukari
         if (!Target)
         {
             return VK_SUCCESS;
+        }
+        if (View.Image->Samples != VK_SAMPLE_COUNT_1_BIT &&
+            View.Image->Device->Native.Options.ShaderModel() == 40)
+        {
+            return DrawSampleArray(View);
         }
         for (uint32_t N = 0; N < View.Layers; ++N)
         {

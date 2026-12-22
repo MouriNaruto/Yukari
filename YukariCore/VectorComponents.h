@@ -57,7 +57,9 @@ namespace Yukari
     // shared or external storage, where another lane may own a component.
     // A matrix is handled as a composite of columns. SPIR-V 1.0 requires
     // the vector select condition to have as many lanes as the column.
-    inline bool LowerComponents(std::vector<uint32_t>& Words)
+    inline bool LowerComponents(
+        std::vector<uint32_t>& Words,
+        bool Vertex = false)
     {
         struct Vector
         {
@@ -126,10 +128,19 @@ namespace Yukari
             {
                 Types[C[1]] = { C[1], C[2], C[3], Types.at(C[2]).Width };
             }
-            if (Op == spv::OpTypePointer && Size == 4 &&
-                C[2] == spv::StorageClassFunction && Types.count(C[3]))
+            // A vertex invocation owns its whole output until it returns.
+            // Treat dynamically indexed output components like temporaries,
+            // not like potentially shared resource stores.
+            if (Op == spv::OpTypePointer && Size == 4 && Types.count(C[3]) &&
+                (C[2] == spv::StorageClassFunction ||
+                    (Vertex && C[2] == spv::StorageClassOutput)))
             {
                 Types[C[1]] = Types.at(C[3]);
+            }
+            if (Vertex && Op == spv::OpVariable && Size >= 4 &&
+                C[3] == spv::StorageClassOutput && Types.count(C[1]))
+            {
+                Types[C[2]] = Types.at(C[1]);
             }
             if (Op == spv::OpVariable && Size >= 4 &&
                 (C[3] == spv::StorageClassPrivate ||

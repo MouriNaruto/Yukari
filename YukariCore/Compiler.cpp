@@ -693,7 +693,11 @@ static VkResult Compile(
                 D3D_SRV_DIMENSION_TEXTURE1DARRAY :
                 View == VK_IMAGE_VIEW_TYPE_2D_ARRAY ?
                 D3D_SRV_DIMENSION_TEXTURE2DARRAY : D3D_SRV_DIMENSION_BUFFER;
-            if (Pipeline->Multisampled & (1u << Slot))
+            if (Pipeline->SamplePlanes & (uint64_t(1) << Slot))
+            {
+                Expected = D3D_SRV_DIMENSION_TEXTURE2DARRAY;
+            }
+            else if (Pipeline->Multisampled & (1u << Slot))
             {
                 Expected = View == VK_IMAGE_VIEW_TYPE_2D ?
                     D3D_SRV_DIMENSION_TEXTURE2DMS :

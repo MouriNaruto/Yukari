@@ -825,20 +825,29 @@ static bool ValidSample(VkImageView_T const& View, VkImageLayout Layout)
 // FL10_0 cannot create an array SRV on a texture with the native cube
 // flag. Materialize just the requested faces as an ordinary array when
 // the stage needs individual depth taps. The SRV retains the snapshot.
-static VkResult SampleBinding(VkImageView_T const& View, uint64_t Faces,
-    uint32_t Slot, Yukari::ComPtr<IUnknown>& Binding)
+static VkResult SampleBinding(
+    VkImageView_T const& View,
+    Yukari::StageMap const& Pipeline,
+    uint32_t Slot,
+    Yukari::ComPtr<IUnknown>& Binding)
 {
-    if (!(Faces & (uint64_t(1) << Slot)))
+    auto Bit = uint64_t(1) << Slot;
+    bool Planes = (Pipeline.SamplePlanes & Bit) != 0;
+    if (!Planes && !(Pipeline.FaceViews & Bit))
     {
         Binding = View.Sample;
         return Yukari::PrepareSample(View);
     }
-    if (View.Type != VK_IMAGE_VIEW_TYPE_CUBE &&
-        View.Type != VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
+    if (Planes ? (View.Image->Samples != VK_SAMPLE_COUNT_4_BIT ||
+        (View.Type != VK_IMAGE_VIEW_TYPE_2D &&
+            View.Type != VK_IMAGE_VIEW_TYPE_2D_ARRAY)) :
+        (View.Type != VK_IMAGE_VIEW_TYPE_CUBE &&
+            View.Type != VK_IMAGE_VIEW_TYPE_CUBE_ARRAY))
     {
         return VK_ERROR_DEVICE_LOST;
     }
     auto Array = View;
+    Array.SamplePlanes = Planes;
     Array.Type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     Array.Array.Reset();
     Array.Sample.Reset();
@@ -848,8 +857,9 @@ static VkResult SampleBinding(VkImageView_T const& View, uint64_t Faces,
         return Result;
     }
     Binding = Array.Sample;
-    Yukari::Trace("Depth faces slot=%u layers=%u levels=%u", Slot,
-        Array.Layers, Array.Count);
+    Yukari::Trace("%s slot=%u layers=%u levels=%u",
+        Planes ? "Sample planes" : "Depth faces", Slot, Array.Layers,
+        Array.Count);
     return Yukari::PrepareSample(Array);
 }
 
@@ -1013,8 +1023,7 @@ VkResult Yukari::GetComputeBindings(
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        auto Status = ::SampleBinding(*View, Pipeline.FaceViews, N,
-            Bindings.Textures[N]);
+        auto Status = ::SampleBinding(*View, Pipeline, N, Bindings.Textures[N]);
         if (Status != VK_SUCCESS)
         {
             return Status;
@@ -1571,8 +1580,18 @@ VkResult Yukari::BindResources(
         Trace("Subpass input index=%u attachment=%u t%u", Source.Image,
             Ref.attachment, FirstAttachment + N);
     }
-    // Preparing a multisampled aspect can itself draw and clear native
-    // state. Bind all SRVs only after every projection has completed.
+    // Array and depth projections can draw and clear native state. Finish
+    // them before binding any constant buffers or read-only resources.
+    auto Status = PrepareStage(Native, State, &Pipeline->VertexMap,
+        Constants.Vertex);
+    if (Status == VK_SUCCESS)
+    {
+        Status = PrepareStage(Native, State, Pipeline, Constants.Pixel);
+    }
+    if (Status != VK_SUCCESS)
+    {
+        return Status;
+    }
     for (uint32_t N = 0; N < Pipeline->LoadCount; ++N)
     {
         BindReadOnly(Native, FirstAttachment + N,
@@ -1644,10 +1663,7 @@ VkResult Yukari::BindResources(
         BindReadOnly(Native, FirstRead + I, Read.View.Get());
         Trace("Graphics storage t%u bytes=%u", FirstRead + I, Span.Bytes);
     }
-    auto Result = PrepareStage(Native, State, &Pipeline->VertexMap,
-        Constants.Vertex);
-    return Result == VK_SUCCESS ?
-        PrepareStage(Native, State, Pipeline, Constants.Pixel) : Result;
+    return VK_SUCCESS;
 }
 
 VkResult Yukari::PrepareStage(NativeDevice const& Native,
@@ -1756,8 +1772,8 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                         return Result;
                     }
                 }
-                if (!View.Sample || ::SampleBinding(View, Pipeline->FaceViews,
-                    Slot, Constants.Views[Slot]) != VK_SUCCESS)
+                if (!View.Sample || ::SampleBinding(View, *Pipeline, Slot,
+                    Constants.Views[Slot]) != VK_SUCCESS)
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }
@@ -1806,8 +1822,8 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                         View->Base, (Modes >> 14) & 1u);
                 }
                 auto Texture = Length ? Base + I : Slot;
-                auto Result = ::SampleBinding(*View, Pipeline->FaceViews,
-                    Texture, Constants.Views[Texture]);
+                auto Result = ::SampleBinding(*View, *Pipeline, Texture,
+                    Constants.Views[Texture]);
                 if (Result != VK_SUCCESS)
                 {
                     return Result;

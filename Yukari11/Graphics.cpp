@@ -25,6 +25,7 @@ namespace
         using View = ID3D11ShaderResourceView;
         static constexpr UINT Cube = D3D11_RESOURCE_MISC_TEXTURECUBE;
         static constexpr UINT ShaderResource = D3D11_BIND_SHADER_RESOURCE;
+        static constexpr UINT RenderTarget = D3D11_BIND_RENDER_TARGET;
 
         static HRESULT CreateView(ID3D11Device* Device, Resource* Texture,
             Description const& Info, Yukari::ComPtr<View>& Access)
@@ -269,9 +270,26 @@ VkResult Yukari::CreateAttachment(
     {
         D3D11_RENDER_TARGET_VIEW_DESC View = {};
         View.Format = TextureFormat(Image);
-        View.ViewDimension = Image.Samples == VK_SAMPLE_COUNT_1_BIT ?
-            D3D11_RTV_DIMENSION_TEXTURE2D : D3D11_RTV_DIMENSION_TEXTURE2DMS;
-        View.Texture2D.MipSlice = Level;
+        if (Slice == UINT32_MAX)
+        {
+            View.ViewDimension = Image.Samples == VK_SAMPLE_COUNT_1_BIT ?
+                D3D11_RTV_DIMENSION_TEXTURE2D :
+                D3D11_RTV_DIMENSION_TEXTURE2DMS;
+            View.Texture2D.MipSlice = Level;
+        }
+        else if (Image.Samples == VK_SAMPLE_COUNT_1_BIT)
+        {
+            View.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            View.Texture2DArray.MipSlice = Level;
+            View.Texture2DArray.FirstArraySlice = Slice;
+            View.Texture2DArray.ArraySize = 1;
+        }
+        else
+        {
+            View.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
+            View.Texture2DMSArray.FirstArraySlice = Slice;
+            View.Texture2DMSArray.ArraySize = 1;
+        }
         ComPtr<ID3D11RenderTargetView> Color;
         Result = Device->CreateRenderTargetView(Texture, &View, &Color);
         Target = Color;

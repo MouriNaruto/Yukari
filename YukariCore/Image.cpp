@@ -253,7 +253,7 @@ namespace
         bool ReadStencil = Aspect && Integer;
         bool ReadDepth = Aspect && !Integer;
         bool Clone = !Aspect && Multisample && Blit &&
-            Target.Samples == VK_SAMPLE_COUNT_4_BIT;
+            (Target.Samples == VK_SAMPLE_COUNT_4_BIT || Blit->ExtractSample);
         bool Write = Blit && Target.Stencil() && !Source.Depth();
         bool Words = Blit && Blit->Words;
         auto Layout = Yukari::Packed16(Words && Integer ? Source.Format :
@@ -355,7 +355,7 @@ namespace
         }
         VkPipeline_T Pipeline;
         Pipeline.RasterSamples = Target.Samples;
-        if (Clone)
+        if (Clone && !Blit->ExtractSample)
         {
             Pipeline.SampleMask = 1u << Plane;
         }
@@ -702,6 +702,56 @@ VkResult Yukari::ClearRegion(VkImage_T& Target, uint32_t Level, uint32_t Slice,
         Clear(View, Value, Aspects);
     }
     return Result;
+}
+
+// FL10_0 cannot copy MS subresources into an array. Use the same typed
+// per-sample pixel loads as a color copy. For stages without ld_ms, expose
+// each sample as a separate single-sample slice in layer-major order.
+VkResult Yukari::DrawSampleArray(VkImageView_T const& View)
+{
+    auto Image = View.Image;
+    if (Image->Depth() || Image->Samples != VK_SAMPLE_COUNT_4_BIT ||
+        View.Base || View.Count != 1 || !View.Array)
+    {
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    VkImage_T Target;
+    Target.Device = Image->Device;
+    Target.Format = Image->Format;
+    Target.Size = Image->Size;
+    Target.Texture = View.Array;
+    Target.Samples = View.SamplePlanes ? VK_SAMPLE_COUNT_1_BIT : Image->Samples;
+    Blit Operation;
+    Operation.Target = &Target;
+    Operation.ExtractSample = View.SamplePlanes;
+    Operation.Region.srcOffsets[1] = { static_cast<int32_t>(Target.Size.width),
+        static_cast<int32_t>(Target.Size.height), 1 };
+    Operation.Region.dstOffsets[1] = Operation.Region.srcOffsets[1];
+    for (uint32_t N = 0; N < View.Layers; ++N)
+    {
+        Operation.Source = Image->Layer(N);
+        for (uint32_t Lane = 0; Lane < 4; ++Lane)
+        {
+            if (!Lane || View.SamplePlanes)
+            {
+                auto Slice = View.SamplePlanes ? N * 4 + Lane : N;
+                auto Status = CreateAttachment(Target, 0, Target.Target, Slice);
+                if (Status != VK_SUCCESS)
+                {
+                    return Status;
+                }
+            }
+            auto Status = ::DrawTexture(*Operation.Source, Target, &Operation,
+                nullptr, 0, Lane);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+        }
+    }
+    Trace("SM4 sample array first=%u layers=%u samples=4 planes=%u",
+        View.FirstLayer, View.Layers, View.SamplePlanes ? 1u : 0u);
+    return Complete(Image->Device->Native);
 }
 
 VkResult Yukari::ResolveImage(TextureCopy const& Copy)

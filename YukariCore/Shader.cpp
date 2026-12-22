@@ -485,7 +485,7 @@ namespace Yukari
             bool ReplayMask = Legacy || Pipeline.AlphaToCoverage;
             if (Words.empty() ||
                 (!Vertex && ReplayMask && !Mask.Lower(Words)) ||
-                !LowerComponents(Words) ||
+                !LowerComponents(Words, Vertex) ||
                 !Arrays.Split(Words, false) || !Reads.Lower(Words) ||
                 (!Vertex && Native.Options.ShaderModel() < 50 &&
                     !FineDerivatives::Lower(Words)))
@@ -859,7 +859,7 @@ namespace Yukari
                 !PackInterface(Compiler, Resources.stage_outputs, Source,
                     false, !Vertex, Vertex ? &FragmentInputs : nullptr) ||
                 (Vertex && !VertexOrder(Source, Pipeline.BgraInputs)) ||
-                (Legacy && !Coverage::Loads(Source)))
+                (Legacy && !Vertex && !Coverage::Loads(Source)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
@@ -950,6 +950,10 @@ namespace Yukari
             }
             if ((Pipeline.SampleCount || Pipeline.ViewTable) &&
                 !ViewMapping::Apply(Source, Pipeline, false, !Vertex && Legacy))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            if (Vertex && Legacy && !Coverage::Loads(Source, &Pipeline))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
@@ -1770,10 +1774,10 @@ namespace
             std::string Source;
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
                 !Shadows.Restore(Compiler, Source) ||
-                (Options.shader_model == 40 &&
-                    !Yukari::Coverage::Loads(Source)) ||
                 (Pipeline.SampleCount &&
-                    !Yukari::ViewMapping::Apply(Source, Pipeline, true)))
+                    !Yukari::ViewMapping::Apply(Source, Pipeline, true)) ||
+                (Options.shader_model == 40 && !Yukari::Coverage::Loads(
+                    Source, &Pipeline, Yukari::FirstTexture)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
