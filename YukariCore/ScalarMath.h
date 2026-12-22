@@ -109,8 +109,37 @@ namespace Yukari
             Flip ? 1u : 0u, NaN ? 1u : 0u);
     }
 
+    // FXC can turn twice a two-lane dot product into dp4(I.xxyy,N.xxyy).
+    // That intermediate can overflow even when dot, the projection and
+    // the final result are all finite. Double only after multiplying by N.
+    inline void ReflectVector(std::string& Source)
+    {
+        if (Source.find("reflect(") == std::string::npos)
+        {
+            return;
+        }
+        std::string Name = "YukariReflect";
+        while (Source.find(Name) != std::string::npos)
+        {
+            Name += '_';
+        }
+        std::string Helpers;
+        for (uint32_t Width = 1; Width <= 4; ++Width)
+        {
+            std::string Type = Width == 1 ? "float" :
+                "float" + std::to_string(Width);
+            Helpers += Type + " " + Name + "(" + Type + " I, " + Type +
+                " N)\n{\n    precise float D = dot(N, I);\n    precise " +
+                Type + " Projection = N * D;\n    precise " + Type +
+                " R = I - Projection * 2.0f;\n    return R;\n}\n";
+        }
+        Source.insert(0, Helpers + "#define reflect " + Name + "\n");
+        Trace("SM4 ordered reflection projection");
+    }
+
     inline void ExtendArithmetic(std::string& Source)
     {
+        ReflectVector(Source);
         BitOperations(Source);
         std::string Helpers;
         bool Product = ReplaceAccess(Source, "umulExtended(",
