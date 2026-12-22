@@ -7,14 +7,52 @@
  */
 
 #include "Graphics.h"
+#include <bit>
+#include <type_traits>
 
-VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
+// Keep the lifetime of a view independent of the first and last use of
+// the same attachment by other views. A view-local dependency is ordered
+// by finishing the entire producing subpass before the consuming one.
+static void TrackUses(VkRenderPass_T& Pass, uint32_t Plane)
+{
+    VkRenderPass_T::Phase* Last[VkRenderPass_T::MaxAttachments] = {};
+    uint32_t Slot[VkRenderPass_T::MaxAttachments] = {};
+    for (uint32_t N = 0; N < Pass.PhaseCount; ++N)
+    {
+        auto& Part = Pass.Phases[N];
+        if (Plane && !(Part.ViewMask & (1u << (Plane - 1))))
+        {
+            continue;
+        }
+        auto& Use = Pass.Use(N, Plane);
+        Use.Last = Part.Active;
+        for (auto Bits = Part.Active; Bits; Bits &= Bits - 1)
+        {
+            auto K = static_cast<uint32_t>(std::countr_zero(Bits));
+            auto I = Part.Ref(K).attachment;
+            if (auto Prior = Last[I])
+            {
+                Use.Previous[K] = Prior->Ref(Slot[I]).layout;
+                Pass.Use(Prior->Index, Plane).Last &= ~(1u << Slot[I]);
+            }
+            else
+            {
+                Use.Previous[K] = Pass.Attachments[I].initialLayout;
+                Use.First |= 1u << K;
+            }
+            Last[I] = &Part;
+            Slot[I] = K;
+        }
+    }
+}
+
+template<typename Info>
+static VkResult CreatePass(
     VkDevice device,
-    VkRenderPassCreateInfo const* pCreateInfo,
+    Info const* pCreateInfo,
     VkAllocationCallbacks const* pAllocator,
     VkRenderPass* pRenderPass)
 {
-    UNREFERENCED_PARAMETER(device);
     *pRenderPass = VK_NULL_HANDLE;
     auto Count = pCreateInfo->attachmentCount;
     auto Steps = pCreateInfo->subpassCount;
@@ -22,6 +60,52 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
         Count > VkRenderPass_T::MaxAttachments)
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    uint32_t Masks[VkRenderPass_T::MaxPhases] = {};
+    if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo>)
+    {
+        auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
+        for (; Next; Next = Next->pNext)
+        {
+            if (Next->sType !=
+                VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO)
+            {
+                continue;
+            }
+            using Views = VkRenderPassMultiviewCreateInfo;
+            auto Multi = reinterpret_cast<Views const*>(Next);
+            if (Multi->subpassCount && (Multi->subpassCount != Steps ||
+                !Multi->pViewMasks))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            for (uint32_t N = 0; N < Multi->subpassCount; ++N)
+            {
+                Masks[N] = Multi->pViewMasks[N];
+            }
+        }
+    }
+    else
+    {
+        if (!device->RenderPass2)
+        {
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        }
+        for (uint32_t N = 0; N < Steps; ++N)
+        {
+            Masks[N] = pCreateInfo->pSubpasses[N].viewMask;
+        }
+    }
+    uint32_t Views = 0;
+    for (uint32_t N = 0; N < Steps; ++N)
+    {
+        if ((Masks[N] == 0) != (Masks[0] == 0) ||
+            (Masks[N] && !device->Multiview) ||
+            (Masks[N] >> Yukari::MaxViews))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        Views |= Masks[N];
     }
     // A feedback input must use a snapshot, never the bound RTV or DSV.
     for (uint32_t N = 0; N < Count; ++N)
@@ -64,9 +148,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
         }
     }
     using Phase = VkRenderPass_T::Phase;
+    using Access = VkRenderPass_T::Access;
     static_assert(alignof(Phase) == alignof(VkAttachmentDescription));
+    static_assert(alignof(Phase) == alignof(Access));
+    uint32_t Planes = 1 + std::bit_width(Views);
     auto Pass = Yukari::Allocate<VkRenderPass_T>(pAllocator,
         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Steps * sizeof(Phase) +
+            Steps * Planes * sizeof(Access) +
             Count * sizeof(VkAttachmentDescription));
     if (!Pass)
     {
@@ -74,22 +162,35 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
     }
     Pass->Count = Count;
     Pass->PhaseCount = Steps;
+    Pass->ViewMask = Views;
     Pass->Phases = ::new (Pass + 1) Phase[Steps];
-    Pass->Attachments = ::new (Pass->Phases + Steps)
+    Pass->Uses = ::new (Pass->Phases + Steps) Access[Steps * Planes];
+    Pass->Attachments = ::new (Pass->Uses + Steps * Planes)
         VkAttachmentDescription[Count];
     for (uint32_t N = 0; N < Count; ++N)
     {
-        Pass->Attachments[N] = pCreateInfo->pAttachments[N];
+        auto const& From = pCreateInfo->pAttachments[N];
+        auto& To = Pass->Attachments[N];
+        To.flags = From.flags;
+        To.format = From.format;
+        To.samples = From.samples;
+        To.loadOp = From.loadOp;
+        To.storeOp = From.storeOp;
+        To.stencilLoadOp = From.stencilLoadOp;
+        To.stencilStoreOp = From.stencilStoreOp;
+        To.initialLayout = From.initialLayout;
+        To.finalLayout = From.finalLayout;
     }
-    // Track actual first and last use. Preserved attachments retain the
-    // same native storage across intervening subpasses.
-    Phase* Last[VkRenderPass_T::MaxAttachments] = {};
-    uint32_t Slot[VkRenderPass_T::MaxAttachments] = {};
+    auto Reference = [](auto const& Ref) -> VkAttachmentReference
+    {
+        return { Ref.attachment, Ref.layout };
+    };
     for (uint32_t N = 0; N < Steps; ++N)
     {
         auto const& Step = pCreateInfo->pSubpasses[N];
         auto& Part = Pass->Phases[N];
         Part.Index = N;
+        Part.ViewMask = Masks[N];
         for (auto& Resolve : Part.Resolves)
         {
             Resolve.attachment = VK_ATTACHMENT_UNUSED;
@@ -98,20 +199,20 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
         for (uint32_t K = 0; K < Part.ColorCount; ++K)
         {
             auto& Output = K ? Part.More[K - 1] : Part.Color;
-            Output = Step.pColorAttachments[K];
+            Output = Reference(Step.pColorAttachments[K]);
             if (Step.pResolveAttachments)
             {
-                Part.Resolves[K] = Step.pResolveAttachments[K];
+                Part.Resolves[K] = Reference(Step.pResolveAttachments[K]);
             }
         }
         if (Step.pDepthStencilAttachment)
         {
-            Part.Depth = *Step.pDepthStencilAttachment;
+            Part.Depth = Reference(*Step.pDepthStencilAttachment);
         }
         Part.InputCount = Step.inputAttachmentCount;
         for (uint32_t K = 0; K < Part.InputCount; ++K)
         {
-            Part.Inputs[K] = Step.pInputAttachments[K];
+            Part.Inputs[K] = Reference(Step.pInputAttachments[K]);
         }
         for (uint32_t K = 0; K < Part.FirstInput + Part.InputCount; ++K)
         {
@@ -128,9 +229,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
                 Yukari::Free(Pass, pAllocator);
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            auto Prior = Last[I];
-            auto Before = Slot[I];
-            if (Prior == &Part)
+            uint32_t Before = 0;
+            while (Before < K && Part.Ref(Before).attachment != I)
+            {
+                ++Before;
+            }
+            if (Before < K)
             {
                 if (K < Part.FirstInput ||
                     Part.Ref(Before).layout != Ref.layout)
@@ -144,29 +248,40 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
                 }
                 continue;
             }
-            auto Bit = 1u << K;
-            Part.Active |= Bit;
-            Part.Last |= Bit;
-            if (Prior)
-            {
-                Part.Previous[K] = Prior->Ref(Before).layout;
-                Prior->Last &= ~(1u << Before);
-            }
-            else
-            {
-                Part.Previous[K] = Pass->Attachments[I].initialLayout;
-                Part.First |= Bit;
-            }
-            Last[I] = &Part;
-            Slot[I] = K;
+            Part.Active |= 1u << K;
+            Pass->AttachmentViews[I] |= Masks[N] ? Masks[N] : 1u;
         }
     }
-    for (uint32_t I = 0; I < Count; ++I)
+    for (uint32_t Plane = 0; Plane < Planes; ++Plane)
     {
-        Pass->Unused[I] = !Last[I];
+        ::TrackUses(*Pass, Plane);
+    }
+    if (Views || std::is_same_v<Info, VkRenderPassCreateInfo2>)
+    {
+        Yukari::Trace("Render pass version=%u subpasses=%u views=0x%X",
+            std::is_same_v<Info, VkRenderPassCreateInfo> ? 1u : 2u,
+            Steps, Views);
     }
     *pRenderPass = Yukari::ToHandle<VkRenderPass>(Pass);
     return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
+    VkDevice device,
+    VkRenderPassCreateInfo const* pCreateInfo,
+    VkAllocationCallbacks const* pAllocator,
+    VkRenderPass* pRenderPass)
+{
+    return ::CreatePass(device, pCreateInfo, pAllocator, pRenderPass);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass2KHR(
+    VkDevice device,
+    VkRenderPassCreateInfo2 const* pCreateInfo,
+    VkAllocationCallbacks const* pAllocator,
+    VkRenderPass* pRenderPass)
+{
+    return ::CreatePass(device, pCreateInfo, pAllocator, pRenderPass);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkDestroyRenderPass(
@@ -221,6 +336,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    if (Pass->ViewMask)
+    {
+        if (Layers != 1)
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        Layers = std::bit_width(Pass->ViewMask);
+    }
     using Target = VkFramebuffer_T::Attachment;
     static_assert(alignof(VkFramebuffer_T) >= alignof(Target));
     auto Slots = Pass->Count * Layers;
@@ -235,23 +358,26 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
     Frame->Targets = ::new (Frame + 1) Target[Slots];
     Frame->Count = Pass->Count;
     Frame->Layers = Layers;
+    Frame->ViewMask = Pass->ViewMask;
     for (uint32_t Index = 0; Index < Pass->Count; ++Index)
     {
         auto View = Yukari::FromHandle<VkImageView_T>(
             pCreateInfo->pAttachments[Index]);
         auto Image = View->Source()->Depth() ? View->Source() : View->Image;
         auto Size = Image->Extent(View->Base);
+        auto Required = Pass->ViewMask ?
+            uint32_t(std::bit_width(Pass->AttachmentViews[Index])) : Layers;
         if (!Image->Target || Image->Device != device || View->Count != 1 ||
             Image->Format != Pass->Attachments[Index].format ||
             Image->Samples != Pass->Attachments[Index].samples ||
-            View->Layers < Layers || View->Type == VK_IMAGE_VIEW_TYPE_3D ||
+            View->Layers < Required || View->Type == VK_IMAGE_VIEW_TYPE_3D ||
             Size.width < Frame->Size.width ||
             Size.height < Frame->Size.height)
         {
             Yukari::Free(Frame, pAllocator);
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
-        for (uint32_t N = 0; N < Layers; ++N)
+        for (uint32_t N = 0; N < Layers && N < View->Layers; ++N)
         {
             auto& Item = Frame->At(Index, N);
             auto Plane = Image->Volume ? View->FirstLayer + N : UINT32_MAX;

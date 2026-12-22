@@ -85,6 +85,7 @@ namespace Yukari
     constexpr uint32_t DynamicSlots = 8 + 4;
     constexpr uint32_t SamplerSlots = 16;
     constexpr uint32_t StorageImages = 12;
+    constexpr uint32_t MaxViews = 6;
     constexpr uint32_t ColorSlots = 4;
     constexpr uint32_t InputAttachments = 4;
     constexpr uint32_t FirstAttachment = 64;
@@ -452,6 +453,8 @@ struct VkDevice_T
     Yukari::ComPtr<ID3DBlob> ListVertex[3][2];
     bool Swapchain = false;
     bool MirrorClamp = false;
+    bool Multiview = false;
+    bool RenderPass2 = false;
     bool HostResetExtension = false;
     bool HostQueryReset = false;
     bool Robust = false;
@@ -675,6 +678,7 @@ struct VkPipeline_T : Yukari::StageMap
     uint32_t AttributeOffset[Yukari::VertexSlots] = {};
     uint32_t BgraInputs = 0;
     uint32_t Subpass = 0;
+    uint32_t ViewMask = 0;
     uint32_t LoadCount = 0;
     bool AlphaToCoverage = false;
     bool Coverage = false;

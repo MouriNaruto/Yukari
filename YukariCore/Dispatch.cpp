@@ -126,6 +126,14 @@ namespace
         YukariEntry(vkResetQueryPoolEXT),
     };
 
+    Entry const g_RenderPass2Commands[] =
+    {
+        YukariEntry(vkCreateRenderPass2KHR),
+        YukariEntry(vkCmdBeginRenderPass2KHR),
+        YukariEntry(vkCmdNextSubpass2KHR),
+        YukariEntry(vkCmdEndRenderPass2KHR),
+    };
+
     Entry const g_SwapchainCommands[] =
     {
         YukariEntry(vkCreateSwapchainKHR),
@@ -338,6 +346,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     {
         Address = ::Lookup(g_HostResetCommands, pName);
     }
+    if (!Address && device->RenderPass2)
+    {
+        Address = ::Lookup(g_RenderPass2Commands, pName);
+    }
     if (!Address && device->Native.Options.GuardPolygonMode)
     {
         Address = ::Lookup(g_GuardedCommands, pName);
@@ -378,6 +390,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
     if (!Address)
     {
         Address = ::Lookup(g_HostResetCommands, pName);
+    }
+    if (!Address)
+    {
+        Address = ::Lookup(g_RenderPass2Commands, pName);
     }
     if (!Address)
     {

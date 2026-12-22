@@ -238,7 +238,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginQuery(
     if (auto Item = Yukari::RecordQuery(commandBuffer))
     {
         *Item = { Yukari::QueryCommand::Operation::Begin,
-            Yukari::FromHandle<VkQueryPool_T>(queryPool), query, 1 };
+            Yukari::FromHandle<VkQueryPool_T>(queryPool), query,
+            Yukari::QueryViews(commandBuffer) };
         Item->Flags = flags;
     }
 }
@@ -251,7 +252,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndQuery(
     if (auto Item = Yukari::RecordQuery(commandBuffer))
     {
         *Item = { Yukari::QueryCommand::Operation::End,
-            Yukari::FromHandle<VkQueryPool_T>(queryPool), query, 1 };
+            Yukari::FromHandle<VkQueryPool_T>(queryPool), query,
+            Yukari::QueryViews(commandBuffer) };
     }
 }
 
@@ -266,7 +268,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdWriteTimestamp(
     if (auto Item = Yukari::RecordQuery(commandBuffer))
     {
         *Item = { Yukari::QueryCommand::Operation::Timestamp,
-            Yukari::FromHandle<VkQueryPool_T>(queryPool), query, 1 };
+            Yukari::FromHandle<VkQueryPool_T>(queryPool), query,
+            Yukari::QueryViews(commandBuffer) };
     }
 }
 
@@ -305,15 +308,19 @@ VkResult Yukari::QueryCommand::Execute(QueryState& State) const
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
-        State = { Pool, First, 0 };
+        State = { Pool, First, Count };
         Trace("Query begin index=%u", First);
         return VK_SUCCESS;
     case Operation::End:
-        if (State.Active != Pool || State.Index != First)
+        if (State.Active != Pool || State.Index != First ||
+            State.Count != Count)
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        Pool->Publish(First, State.Samples);
+        for (uint32_t I = 0; I < Count; ++I)
+        {
+            Pool->Publish(First + I, State.Samples[I]);
+        }
         State = {};
         return VK_SUCCESS;
     case Operation::Timestamp:
@@ -324,7 +331,10 @@ VkResult Yukari::QueryCommand::Execute(QueryState& State) const
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        Pool->Publish(First, Ticks);
+        for (uint32_t I = 0; I < Count; ++I)
+        {
+            Pool->Publish(First + I, Ticks);
+        }
         return VK_SUCCESS;
     }
     case Operation::Copy:

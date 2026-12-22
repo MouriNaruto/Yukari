@@ -108,6 +108,11 @@ namespace Yukari.Tests
             ReadTable(Source, "g_Extensions", "Instance", Names);
             ReadTable(Source, "Extensions", "Device", Names);
             var Features = Read(Directory, "Properties2.cpp");
+            if (Extensions.ContainsKey("VK_KHR_multiview"))
+            {
+                Declaration(Features,
+                    @"maxMultiviewViewCount\s*=\s*Yukari::MaxViews;");
+            }
             var Rules = Definitions.ToDictionary(Item => Item.ItemSpec,
                 StringComparer.Ordinal);
             KnownExtensions.UnionWith(Rules.Keys);
@@ -237,6 +242,23 @@ namespace Yukari.Tests
                     All : 0;
             Capabilities.Add("GroupEnumeration", Promoted);
             var Dispatch = Read(Directory, "Dispatch.cpp");
+            if (Extensions.ContainsKey("VK_KHR_multiview"))
+            {
+                var Views = Declaration(Header, @"\bMaxViews\s*=\s*(\d+);");
+                Check(int.Parse(Views.Groups[1].Value) == 6,
+                    "Review the multiview masks and limits.");
+            }
+            if (Extensions.ContainsKey("VK_KHR_create_renderpass2"))
+            {
+                Check(int.Parse(Api.Groups[1].Value) >= 1,
+                    "Render pass 2 requires maintenance2.");
+                foreach (var Name in new[] { "CreateRenderPass2",
+                    "CmdBeginRenderPass2", "CmdNextSubpass2",
+                    "CmdEndRenderPass2" })
+                {
+                    Declaration(Dispatch, @"YukariEntry\(vk" + Name + @"KHR\)");
+                }
+            }
             Declaration(Dispatch,
                 @"YukariEntry\(vkEnumeratePhysicalDeviceGroupsKHR\)");
             Declaration(Read(Directory, "Device.cpp"),

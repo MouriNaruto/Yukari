@@ -755,7 +755,7 @@ VkResult Yukari::TransferFragmentOutput(
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        auto const& Target = State.Frame->Targets[I];
+        auto const& Target = State.Target(I);
         auto Image = Target.Original ? Target.Original : Target.Image;
         if (Image->Memory == View->Source()->Memory)
         {
@@ -1534,25 +1534,29 @@ VkResult Yukari::BindResources(
         auto Slot = Set->Layout.FirstSlot[Source.Binding] + Source.Element;
         auto const& Info = Set->Images[Slot];
         auto View = FromHandle<VkImageView_T>(Info.imageView);
-        auto const& Target = State.Frame->Targets[Ref.attachment];
+        auto const& Target = State.Target(Ref.attachment);
         auto Image = Target.Original ? Target.Original : Target.Image;
-        if (!View || View->Source() != Image || View->Base != Target.Level ||
+        auto Layer = Image->Volume ? 0u : State.ViewIndex;
+        if (!View || State.ViewIndex >= View->Layers ||
+            View->Source()->Layer(Layer) != Image ||
+            View->Base != Target.Level ||
             (!Image->Depth() && View->Image->Format != Target.Image->Format) ||
             !(Image->Usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) ||
             Ref.layout != Info.imageLayout ||
             Image->Layouts[Target.Level] != Ref.layout ||
-            (Image->Volume && View->FirstLayer != Target.Slice))
+            (Image->Volume && View->FirstLayer + State.ViewIndex !=
+                Target.Slice))
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        // Without a Layer export, fragments address the first view layer.
+        // Select the same relative layer as the output and depth targets.
         if (Image->Depth() && View->Original &&
             RefreshView(*View) != VK_SUCCESS)
         {
             return VK_ERROR_DEVICE_LOST;
         }
         VkImageView_T Read;
-        Read.Image = Image->Depth() ? View->Image : Target.Image;
+        Read.Image = Image->Depth() ? View->Image->Layer(Layer) : Target.Image;
         Read.Base = Target.Level;
         Read.Layers = 1;
         Read.Count = 1;
@@ -1948,6 +1952,7 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
     {
         Table.Raster[0] = State.Frame->Size.width;
         Table.Raster[1] = State.Frame->Size.height;
+        Table.Raster[2] = State.ViewIndex;
         Table.Viewport[0] = State.Viewport.x;
         Table.Viewport[1] = State.Viewport.y;
         Table.Viewport[2] = State.Viewport.width;

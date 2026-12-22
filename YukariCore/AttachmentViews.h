@@ -31,7 +31,7 @@ namespace Yukari
             bool Found = Depth != VK_ATTACHMENT_UNUSED;
             if (Found)
             {
-                auto& Target = State.Frame->Targets[Depth];
+                auto& Target = State.Target(Depth);
                 Common = Target.Image->Extent(Target.Level);
             }
             for (uint32_t I = 0; I < State.Pass->ColorCount; ++I)
@@ -41,7 +41,7 @@ namespace Yukari
                 {
                     continue;
                 }
-                auto& Target = State.Frame->Targets[Index];
+                auto& Target = State.Target(Index);
                 auto Extent = Target.Image->Extent(Target.Level);
                 if (Found && (Extent.width != Common.width ||
                     Extent.height != Common.height))
@@ -68,7 +68,7 @@ namespace Yukari
                 {
                     continue;
                 }
-                auto& Target = State.Frame->Targets[Index];
+                auto& Target = State.Target(Index);
                 auto Extent = Target.Image->Extent(Target.Level);
                 if (Extent.width == Common.width &&
                     Extent.height == Common.height)

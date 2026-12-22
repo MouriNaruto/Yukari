@@ -18,7 +18,8 @@ namespace Yukari
     {
         VkQueryPool_T* Active = nullptr;
         uint32_t Index = 0;
-        uint64_t Samples = 0;
+        uint32_t Count = 0;
+        uint64_t Samples[MaxViews] = {};
     };
 
     struct QueryCommand
@@ -44,6 +45,7 @@ namespace Yukari
         VkResult Execute(QueryState& State) const;
     };
 
+    uint32_t QueryViews(VkCommandBuffer Commands);
     QueryCommand* RecordQuery(VkCommandBuffer Commands);
     VkResult CollectSamples(NativeDevice const& Native, uint64_t& Total);
     VkResult ReadTimestamp(NativeDevice const& Native, uint64_t& Ticks);

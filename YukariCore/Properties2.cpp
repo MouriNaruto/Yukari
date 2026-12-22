@@ -73,8 +73,13 @@ namespace
             break;
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES:
-            ::ClearProperties<VkPhysicalDeviceMultiviewProperties>(Next);
+        {
+            auto& Views = ::ClearProperties<
+                VkPhysicalDeviceMultiviewProperties>(Next);
+            Views.maxMultiviewViewCount = Yukari::MaxViews;
+            Views.maxMultiviewInstanceIndex = INT32_MAX;
             break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES:
         {
             auto& Group = ::ClearProperties<
@@ -130,7 +135,8 @@ static void QueryFeatures(
             ::ClearProperties<VkPhysicalDeviceVariablePointersFeatures>(Next);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES:
-            ::ClearProperties<VkPhysicalDeviceMultiviewFeatures>(Next);
+            ::ClearProperties<VkPhysicalDeviceMultiviewFeatures>(Next)
+                .multiview = VK_TRUE;
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES:
             ::ClearProperties<VkPhysicalDeviceProtectedMemoryFeatures>(Next);

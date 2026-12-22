@@ -66,7 +66,7 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
     {
         auto Info = reinterpret_cast<VkPhysicalDeviceMultiviewFeatures const*>(
             Next);
-        return Info->multiview || Info->multiviewGeometryShader ||
+        return Info->multiviewGeometryShader ||
             Info->multiviewTessellationShader;
     }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES:
@@ -99,6 +99,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
 {
     *pDevice = VK_NULL_HANDLE;
     bool Swapchain = false;
+    bool Multiview = false;
+    bool RenderPass2 = false;
     bool ControlExtension = false;
     bool CacheControl = false;
     bool MirrorClamp = false;
@@ -111,9 +113,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         {
             Swapchain = true;
         }
-        else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME))
+        else if (!::strcmp(Name, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME))
         {
-            // Physical device queries only; no device commands to enable.
+            RenderPass2 = true;
+        }
+        else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) ||
+            !::strcmp(Name, VK_KHR_MULTIVIEW_EXTENSION_NAME))
+        {
+            // Neither extension adds device commands.
             continue;
         }
         else if (!::strcmp(Name,
@@ -159,6 +166,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         {
             Requested = &reinterpret_cast<VkPhysicalDeviceFeatures2 const*>(
                 Next)->features;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES)
+        {
+            using Features = VkPhysicalDeviceMultiviewFeatures;
+            Multiview = reinterpret_cast<Features const*>(Next)->multiview != 0;
         }
         else if (Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES)
@@ -241,6 +254,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     Device->PhysicalDevice = physicalDevice;
     Device->Swapchain = Swapchain;
     Device->MirrorClamp = MirrorClamp;
+    Device->Multiview = Multiview;
+    Device->RenderPass2 = RenderPass2;
     Device->HostResetExtension = HostResetExtension;
     Device->HostQueryReset = HostQueryReset;
     Device->CacheControl = CacheControl;

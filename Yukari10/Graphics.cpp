@@ -917,7 +917,7 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
         if (Index != VK_ATTACHMENT_UNUSED)
         {
             auto View = Command.Colors[I] ? Command.Colors[I] :
-                State.Frame->Targets[Index].View.Get();
+                State.Target(Index).View.Get();
             Targets[I] = static_cast<ID3D10RenderTargetView*>(View);
         }
     }
@@ -925,7 +925,7 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
     if (!Pipeline->Discard &&
         State.Pass->Depth.attachment != VK_ATTACHMENT_UNUSED)
     {
-        auto const& Image = State.Frame->Targets[State.Pass->Depth.attachment];
+        auto const& Image = State.Target(State.Pass->Depth.attachment);
         Depth = static_cast<ID3D10DepthStencilView*>(Image.View.Get());
     }
     auto const& View = State.Viewport;

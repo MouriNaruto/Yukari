@@ -383,14 +383,12 @@ struct VkRenderPass_T
         static constexpr uint32_t FirstResolve = Yukari::ColorSlots + 1;
         static constexpr uint32_t FirstInput = FirstResolve +
             Yukari::ColorSlots;
-        VkImageLayout Previous[FirstInput + Yukari::InputAttachments] = {};
+        uint32_t ViewMask = 0;
         uint32_t ColorCount = 1;
         uint32_t InputCount = 0;
         uint32_t Index = 0;
         uint32_t Active = 0;
         uint32_t Feedback = 0;
-        uint32_t First = 0;
-        uint32_t Last = 0;
 
         // Image stores use target zero; buffer stores append a record
         // after the application's only color attachment.
@@ -421,13 +419,36 @@ struct VkRenderPass_T
         }
     };
 
+    // Plane zero tracks the whole attachment (including 3D mip layouts).
+    // Additional planes track the lifetimes of individual multiview slices.
+    struct Access
+    {
+        static constexpr uint32_t Slots = Phase::FirstInput +
+            Yukari::InputAttachments;
+        VkImageLayout Previous[Slots] = {};
+        uint32_t First = 0;
+        uint32_t Last = 0;
+    };
+
+    Access& Use(uint32_t PhaseIndex, uint32_t Plane)
+    {
+        return this->Uses[Plane * this->PhaseCount + PhaseIndex];
+    }
+
+    Access const& Use(uint32_t PhaseIndex, uint32_t Plane = 0) const
+    {
+        return this->Uses[Plane * this->PhaseCount + PhaseIndex];
+    }
+
     static constexpr uint32_t MaxPhases = 256;
     static constexpr uint32_t MaxAttachments = 2 * MaxPhases;
     uint32_t Count = 0;
     uint32_t PhaseCount = 0;
     VkAttachmentDescription* Attachments = nullptr;
     Phase* Phases = nullptr;
-    bool Unused[MaxAttachments] = {};
+    Access* Uses = nullptr;
+    uint32_t ViewMask = 0;
+    uint32_t AttachmentViews[MaxAttachments] = {};
 };
 
 struct VkFramebuffer_T
@@ -450,9 +471,10 @@ struct VkFramebuffer_T
     Attachment* Targets = this->Local;
     uint32_t Count = 0;
     uint32_t Layers = 1;
+    uint32_t ViewMask = 0;
 
-    // Without a shader exporting Layer, draws and input attachments use
-    // layer zero. Load, clear, resolve and store address individual layers.
+    // Non-multiview drawing uses layer zero. Otherwise use the actual
+    // view bit, even when masks have gaps or change between subpasses.
     Attachment& At(uint32_t Index, uint32_t Layer)
     {
         return this->Targets[Layer * this->Count + Index];
@@ -501,6 +523,16 @@ namespace Yukari
     {
         VkRenderPass_T::Phase const* Pass = nullptr;
         VkFramebuffer_T* Frame = nullptr;
+        uint32_t ViewIndex = 0;
+
+        VkFramebuffer_T::Attachment& Target(uint32_t Index) const
+        {
+            // Internal coverage and storage draws have their own single
+            // target but still execute the application's current view.
+            return this->Frame->At(Index,
+                this->Frame->Layers == 1 ? 0 : this->ViewIndex);
+        }
+
         VkRect2D Area = {};
         VkPipeline_T* Pipeline = nullptr;
         VkBuffer_T* Vertices[VertexSlots] = {};

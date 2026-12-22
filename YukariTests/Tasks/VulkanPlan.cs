@@ -70,7 +70,7 @@ namespace Yukari.Tests
                     or "ssbo" or "synchronization" or "ubo" =>
                     Category.Resources,
                 "texture" or "ycbcr" => Category.Sampling,
-                "clipping" or "draw" or "dynamic_state" or
+                "clipping" or "draw" or "dynamic_state" or "multiview" or
                     "fragment_operations" or "query_pool" or "rasterization"
                     or "renderpasses" => Category.Rendering,
                 "pipeline" when Parts[2] == "monolithic" => Parts[3] switch

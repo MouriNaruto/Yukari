@@ -10,6 +10,7 @@
 #include "AttachmentViews.h"
 #include "PrimitiveList.h"
 #include "Queries.h"
+#include <bit>
 #include <cstring>
 
 struct VkCommandPool_T
@@ -479,6 +480,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(
     return commandBuffer->Status;
 }
 
+uint32_t Yukari::QueryViews(VkCommandBuffer Commands)
+{
+    auto Pass = Commands->Graphics.Pass;
+    return Pass && Pass->ViewMask ? std::popcount(Pass->ViewMask) : 1u;
+}
+
 Yukari::QueryCommand* Yukari::RecordQuery(VkCommandBuffer Commands)
 {
     auto Item = Commands->Append(CommandType::Query, sizeof(QueryCommand));
@@ -500,7 +507,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdExecuteCommands(
             Child->State != CommandState::Executable ||
             (Child->Graphics.Pass != nullptr) != (State.Pass != nullptr) ||
             (State.Pass && (!commandBuffer->SecondaryPass ||
-                State.Pass->Index != Child->Inherited.Index)))
+                State.Pass->Index != Child->Inherited.Index ||
+                State.Pass->ViewMask != Child->Inherited.ViewMask)))
         {
             commandBuffer->Status = VK_ERROR_INITIALIZATION_FAILED;
             return;
@@ -841,6 +849,12 @@ namespace
     {
         auto const& State = Commands->Graphics;
         auto const& Step = *State.Pass;
+        if (Step.ViewMask && !(Step.ViewMask & (1u << Layer)))
+        {
+            return;
+        }
+        auto const& Use = Commands->Render->Use(Step.Index,
+            Step.ViewMask ? Layer + 1 : 0);
         if (!Begin)
         {
             for (uint32_t I = 0; I < Step.ColorCount; ++I)
@@ -882,7 +896,7 @@ namespace
         for (uint32_t I = 0; I < Step.FirstInput + Step.InputCount; ++I)
         {
             auto Bit = 1u << I;
-            if (!((Begin ? Step.Active : Step.Last) & Bit))
+            if (!((Begin ? Step.Active : Use.Last) & Bit))
             {
                 continue;
             }
@@ -892,15 +906,18 @@ namespace
             auto const& Item = Commands->Render->Attachments[N];
             auto Image = Target.Original ? Target.Original : Target.Image;
             // All W slices share one mip layout. Transition it only once.
-            bool Change = !Image->Volume || !Layer;
+            auto const& Layout = Image->Volume ?
+                Commands->Render->Use(Step.Index) : Use;
+            auto First = Step.ViewMask ? std::countr_zero(Step.ViewMask) : 0;
+            bool Change = !Image->Volume || Layer == uint32_t(First);
             if (Begin)
             {
                 if (Change)
                 {
-                    Commands->Transition(Image, Step.Previous[I], Ref.layout,
+                    Commands->Transition(Image, Layout.Previous[I], Ref.layout,
                         Target.Level);
                 }
-                if (!(Step.First & Bit))
+                if (!(Use.First & Bit))
                 {
                     continue;
                 }
@@ -923,7 +940,7 @@ namespace
             }
             if (!Begin)
             {
-                if (Change)
+                if (Change && (Layout.Last & Bit))
                 {
                     Commands->Transition(Image, Ref.layout, Item.finalLayout,
                         Target.Level);
@@ -983,6 +1000,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(
         contents == VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS;
     if (commandBuffer->Secondary || (!commandBuffer->SecondaryPass &&
         contents != VK_SUBPASS_CONTENTS_INLINE) ||
+        Pass->Count != Frame->Count || Pass->ViewMask != Frame->ViewMask ||
         !::Contains({ {}, Frame->Size }, Area))
     {
         commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
@@ -1063,7 +1081,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer commandBuffer)
     auto Pass = commandBuffer->Render;
     for (uint32_t I = 0; I < Pass->Count; ++I)
     {
-        if (!Pass->Unused[I])
+        if (Pass->AttachmentViews[I])
         {
             continue;
         }
@@ -1071,8 +1089,14 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer commandBuffer)
         for (uint32_t Layer = 0; Layer < State.Frame->Layers; ++Layer)
         {
             auto& Target = State.Frame->At(I, Layer);
+            if (!Target.Image || (Pass->ViewMask &&
+                !(Pass->ViewMask & (1u << Layer))))
+            {
+                continue;
+            }
             auto Image = Target.Original ? Target.Original : Target.Image;
-            if (!Image->Volume || !Layer)
+            auto First = Pass->ViewMask ? std::countr_zero(Pass->ViewMask) : 0;
+            if (!Image->Volume || Layer == uint32_t(First))
             {
                 commandBuffer->Transition(Image, Info.initialLayout,
                     Info.finalLayout, Target.Level);
@@ -1083,6 +1107,32 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer commandBuffer)
     commandBuffer->Render = nullptr;
     State.Pass = nullptr;
     State.Frame = nullptr;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass2KHR(
+    VkCommandBuffer commandBuffer,
+    VkRenderPassBeginInfo const* pRenderPassBegin,
+    VkSubpassBeginInfo const* pSubpassBeginInfo)
+{
+    ::vkCmdBeginRenderPass(commandBuffer, pRenderPassBegin,
+        pSubpassBeginInfo->contents);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdNextSubpass2KHR(
+    VkCommandBuffer commandBuffer,
+    VkSubpassBeginInfo const* pSubpassBeginInfo,
+    VkSubpassEndInfo const* pSubpassEndInfo)
+{
+    UNREFERENCED_PARAMETER(pSubpassEndInfo);
+    ::vkCmdNextSubpass(commandBuffer, pSubpassBeginInfo->contents);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass2KHR(
+    VkCommandBuffer commandBuffer,
+    VkSubpassEndInfo const* pSubpassEndInfo)
+{
+    UNREFERENCED_PARAMETER(pSubpassEndInfo);
+    ::vkCmdEndRenderPass(commandBuffer);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(
@@ -1445,6 +1495,12 @@ VKAPI_ATTR void VKAPI_CALL vkCmdClearAttachments(
         {
             auto const& Rect = pRects[K];
             auto Base = Rect.baseArrayLayer;
+            auto Mask = State.Pass->ViewMask;
+            if (Mask && (Base || Rect.layerCount != 1))
+            {
+                commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
+                return;
+            }
             if (commandBuffer->Secondary)
             {
                 auto Item = commandBuffer->Append(CommandType::AttachmentClear);
@@ -1467,8 +1523,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdClearAttachments(
                 commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
                 return;
             }
-            for (uint32_t I = 0; I < Rect.layerCount; ++I)
+            auto Layers = Mask ? State.Frame->Layers : Rect.layerCount;
+            for (uint32_t I = 0; I < Layers; ++I)
             {
+                if (Mask && !(Mask & (1u << I)))
+                {
+                    continue;
+                }
                 auto Item = commandBuffer->Append(CommandType::Clear);
                 if (!Item)
                 {
@@ -1532,6 +1593,7 @@ namespace
         bool Robust = Device->Robust;
         if (!Pipeline || !State.Pass ||
             Pipeline->Subpass != State.Pass->Index ||
+            Pipeline->ViewMask != State.Pass->ViewMask ||
             (Pipeline->DynamicPolygonMode &&
                 State.PolygonMode != VK_POLYGON_MODE_FILL) ||
             // Core robustness does not permit reading outside the bound
@@ -1910,7 +1972,7 @@ namespace
             {
                 auto Slot = Original.Pass->Ref(N).attachment;
                 if (Slot != VK_ATTACHMENT_UNUSED && Yukari::Packed16(
-                    Original.Frame->Targets[Slot].Image->Format))
+                    Original.Target(Slot).Image->Format))
                 {
                     Packed = true;
                 }
@@ -2108,9 +2170,39 @@ namespace
                 return VK_ERROR_DEVICE_LOST;
             }
             ClipDraw(Draw.State);
-            Draw.Samples = Query.Active ? &Query.Samples : nullptr;
-            return Draw.State.Pipeline->VertexWriter ?
-                DrawVertexStores(Device, Draw) : IssueDraw(Device, Draw);
+            auto Mask = Draw.State.Pass->ViewMask;
+            uint32_t Slot = 0;
+            // Keep the original vertex and instance ranges. Sparse view
+            // bits select relative layers, not consecutive instance IDs.
+            do
+            {
+                if (Mask)
+                {
+                    Draw.State.ViewIndex = std::countr_zero(Mask);
+                    Mask &= Mask - 1;
+                    Yukari::Trace("Multiview subpass=%u view=%u",
+                        Draw.State.Pass->Index, Draw.State.ViewIndex);
+                }
+                if (Query.Active)
+                {
+                    if (Slot >= Query.Count)
+                    {
+                        return VK_ERROR_DEVICE_LOST;
+                    }
+                    Draw.Samples = &Query.Samples[Slot];
+                    if (Query.Count > 1)
+                    {
+                        ++Slot;
+                    }
+                }
+                auto Result = Draw.State.Pipeline->VertexWriter ?
+                    DrawVertexStores(Device, Draw) : IssueDraw(Device, Draw);
+                if (Result != VK_SUCCESS)
+                {
+                    return Result;
+                }
+            } while (Mask);
+            return VK_SUCCESS;
         };
         auto Buffer = Item.Indirect;
         if (!Buffer)
@@ -2559,7 +2651,14 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
     {
         return;
     }
-    if (dependencyFlags & ~VK_DEPENDENCY_BY_REGION_BIT)
+    VkDependencyFlags Supported = VK_DEPENDENCY_BY_REGION_BIT;
+    auto Pass = commandBuffer->Graphics.Pass;
+    if (Pass && Pass->ViewMask)
+    {
+        // All views of one draw finish before the next draw starts.
+        Supported |= VK_DEPENDENCY_VIEW_LOCAL_BIT;
+    }
+    if (dependencyFlags & ~Supported)
     {
         commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
         return;
@@ -2807,8 +2906,14 @@ static VkResult ClearInherited(RecordedCommand const& Item,
         return VK_ERROR_DEVICE_LOST;
     }
     auto Ref = Call->Phase.Ref(Item.X);
-    for (uint32_t I = 0; I < Item.Z; ++I)
+    auto Mask = Call->Phase.ViewMask;
+    auto Layers = Mask ? Call->Frame->Layers : Item.Z;
+    for (uint32_t I = 0; I < Layers; ++I)
     {
+        if (Mask && !(Mask & (1u << I)))
+        {
+            continue;
+        }
         auto& Target = Call->Frame->At(Ref.attachment, Item.Y + I);
         if (!Target.Original && Target.Image->Layouts[Target.Level] !=
             Ref.layout)

@@ -209,6 +209,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
     constexpr VkExtensionProperties Extensions[] =
     {
         { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION },
+        { VK_KHR_MULTIVIEW_EXTENSION_NAME, VK_KHR_MULTIVIEW_SPEC_VERSION },
+        {
+            VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
+            VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION
+        },
         {
             VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME,
             VK_KHR_DRIVER_PROPERTIES_SPEC_VERSION

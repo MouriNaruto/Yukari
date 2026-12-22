@@ -110,6 +110,7 @@ struct VkShaderModule_T
                         !::memcmp(Code + 1, Name, sizeof(Name));
                 };
                 if (!Matches("SPV_KHR_bfloat16") &&
+                    !Matches("SPV_KHR_multiview") &&
                     !Matches("SPV_KHR_device_group"))
                 {
                     return false;
@@ -125,6 +126,7 @@ struct VkShaderModule_T
                     Code[1] != spv::CapabilityGroupNonUniformArithmetic &&
                     Code[1] != spv::CapabilityGroupNonUniformBallot &&
                     Code[1] != spv::CapabilityDeviceGroup &&
+                    Code[1] != spv::CapabilityMultiView &&
                     Code[1] != spv::CapabilityInputAttachment &&
                     Code[1] != spv::CapabilityImage1D &&
                     Code[1] != spv::CapabilitySampled1D &&
@@ -537,6 +539,27 @@ namespace Yukari
             }
             SeparateConstants(Compiler);
             auto Active = Compiler.get_active_interface_variables();
+            // SM4/5 have no native view semantic. Keep ViewIndex out of
+            // the interstage signature and read the per-draw view instead.
+            uint32_t ViewId = 0;
+            for (auto Id : Compiler.get_entry_point(Stage.pName, Model)
+                .interface_variables)
+            {
+                if (Active.count(Id) && Compiler.get_decoration(Id,
+                    spv::DecorationBuiltIn) == spv::BuiltInViewIndex)
+                {
+                    if (ViewId || !Layout.Device->Multiview)
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
+                    ViewId = Id;
+                    Active.erase(Id);
+                    Compiler.unset_decoration(Id, spv::DecorationBuiltIn);
+                    Compiler.set_name(Id, "YukariViewIndex");
+                    Compiler.set_remapped_variable_state(Id, true);
+                    Pipeline.ViewTable = true;
+                }
+            }
             bool Points = Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
             bool Point = Vertex && Points && FragmentInputs != UINT64_MAX &&
                 (FragmentInputs & (uint64_t(1) << PointLocation));
@@ -921,6 +944,12 @@ namespace Yukari
                 (Legacy && !Vertex && !Coverage::Loads(Source)))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            if (ViewId)
+            {
+                Source.insert(0, "#define " + Compiler.InterfaceName(ViewId) +
+                    " int(YukariPointStates[64].z)\n");
+                Trace("View index stage=%u", Stage.stage);
             }
             if (Early)
             {

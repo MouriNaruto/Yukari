@@ -15,6 +15,11 @@
                    Depends="VK_KHR_surface" />
     <_CtsExtension Include="VK_KHR_swapchain" Kind="Device"
                    Depends="VK_KHR_surface" />
+    <_CtsExtension Include="VK_KHR_multiview" Kind="Device"
+                   Depends="VK_KHR_get_physical_device_properties2"
+                   Feature="multiview" />
+    <_CtsExtension Include="VK_KHR_create_renderpass2" Kind="Device"
+                   Depends="VK_KHR_multiview" />
     <_CtsExtension Include="VK_KHR_driver_properties" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2" />
     <_CtsExtension Include="VK_EXT_host_query_reset" Kind="Device"
@@ -137,6 +142,64 @@
     <_CtsGroup Include="query_pool.occlusion_query" List="query-pool"
                Requires="VK_EXT_host_query_reset"
                Pattern="get_reset_results_(?!precise_)\w+" Count="64" />
+  </ItemGroup>
+
+  <!-- vktMultiViewRenderTests: six views cover the largest fixed mask.
+       No geometry, tessellation, nested commands, large points, precise
+       queries or timestamps. Indirect draws have a single-draw path. -->
+  <ItemGroup>
+    <_CtsGroup Include="api" List="api" Requires="VK_KHR_multiview"
+               Pattern="(info\.get_physical_device_properties2\.features|
+                        device_init\.create_device_unsupported_features)\.
+                        multiview_features|info\.vulkan1p2_limits_validation\.
+                        khr_multiview" Count="3" />
+    <_CtsGroup Include="multiview" List="multiview"
+               Requires="VK_KHR_multiview"
+               Pattern="((clear_attachments|depth|depth_without_fragment_shader|
+                        draw_indexed|draw_indirect(_indexed)?|input_attachments|
+                        input_instance|instanced|masks|multisample(_resolve)?|
+                        index\.(vertex|fragment)_shader|readback_(explicit|
+                        implicit)_clear|secondary_cmd_buffer|stencil)\.
+                        no_queries|non_precise_queries(_with_availability)?\.
+                        (get_query_pool_results|cmd_copy_query_pool_results)|
+                        view_mask_iteration)\.\w+" />
+    <_CtsGroup Include="multiview.renderpass2" List="multiview"
+               Requires="VK_KHR_multiview,VK_KHR_create_renderpass2"
+               Pattern="(.+)" Like="multiview.$1" />
+    <_CtsGroup Include="pipeline.monolithic.no_position"
+               List="pipeline/monolithic/no-position"
+               Requires="VK_KHR_multiview"
+               Pattern="(im|ex)plicit_declarations\.basic\.multiview\.v[01]"
+               Count="4" />
+    <_CtsGroup Include="draw.renderpass.instanced" List="draw"
+               Requires="VK_KHR_multiview" Pattern="(\w+)_multiview"
+               Like="draw.renderpass.instanced.$1" />
+    <_CtsGroup Include="draw.renderpass.indirect_draw" List="draw"
+               Requires="VK_KHR_multiview"
+               Pattern="\w+\.indirect_draw_multiview\.triangle_list" />
+    <_CtsGroup Include="renderpasses.renderpass2" List="renderpasses"
+               Requires="VK_KHR_create_renderpass2" Pattern="(.+)"
+               Like="renderpasses.renderpass1.$1" />
+  </ItemGroup>
+
+  <!-- Non-volume attachment clears create a version 2 render pass even
+       for image clears. Keep the transfer-only registrations separately. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.image_clearing.core" List="api"
+               Requires="VK_KHR_create_renderpass2,ColorTargets"
+               Pattern="(clear_color_image\.[12]d\.optimal\.(single_layer|
+                        multiple_layers|remaining_array_layers(_twostep)?)|
+                        (partial_)?clear_color_attachment\.(single_layer|
+                        multiple_layers|cube_layers))\.{Attachment}
+                        (_\d+x\d+)?(_clamp_input)?(_multiple_subresourcerange|
+                        _sample_count_4)?" />
+    <_CtsGroup Include="api.image_clearing.core" List="api"
+               Requires="VK_KHR_create_renderpass2,SampledDepthStencil"
+               Pattern="(clear_depth_stencil_image\.2d\.(single_layer|
+                        multiple_layers|remaining_array_layers(_twostep)?)|
+                        (partial_)?clear_depth_stencil_attachment\.
+                        (single_layer|multiple_layers|cube_layers))\.
+                        (d16_unorm|d32_sfloat(_s8_uint)?)(_\d+x\d+)?" />
   </ItemGroup>
 
   <!-- vktPipelineImageUtil::isSupportedSamplableFormat queries features2

@@ -622,6 +622,7 @@ namespace
         Pipeline.Discard = Raster.rasterizerDiscardEnable != VK_FALSE;
         auto Pass = Yukari::FromHandle<VkRenderPass_T>(Info.renderPass);
         auto const& Phase = Pass->Phases[Info.subpass];
+        Pipeline.ViewMask = Phase.ViewMask;
         // Unused attachment slots preserve locations but require no blend
         // state. Exclude depth, resolve and input references from the mask.
         bool Color = (Phase.Active & ((1u << Yukari::ColorSlots) - 1)) != 0;

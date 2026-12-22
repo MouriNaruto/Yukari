@@ -869,7 +869,7 @@ VkResult Yukari::RoundTargets(GraphicsState const& State)
         {
             continue;
         }
-        auto& Target = State.Frame->Targets[Index];
+        auto& Target = State.Target(Index);
         auto Image = Target.Image;
         if (!Packed16(Image->Format))
         {
