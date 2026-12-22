@@ -740,6 +740,10 @@ namespace
                     Pipeline.DynamicBlend = true;
                     break;
                 case VK_DYNAMIC_STATE_POLYGON_MODE_EXT:
+                    if (!Device->Native.Options.GuardPolygonMode)
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
                     Pipeline.DynamicPolygonMode = true;
                     break;
                 case VK_DYNAMIC_STATE_LINE_WIDTH:

@@ -210,6 +210,7 @@ namespace Yukari
     {
         D3D_FEATURE_LEVEL Level = D3D_FEATURE_LEVEL_10_0;
         bool DisableDirectCompute = false;
+        bool GuardPolygonMode = false;
 
         uint32_t ShaderModel() const
         {

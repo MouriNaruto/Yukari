@@ -138,9 +138,9 @@ namespace
         YukariEntry(vkQueuePresentKHR),
     };
 
-    // A loader may supply a trampoline for an unenabled extension. Guard
-    // only its device dispatch slot, not the public instance lookup. This
-    // does not advertise extended dynamic state 3 or fillModeNonSolid.
+    // The loader uses the same slot for its trampoline and public GDPA.
+    // Only opt in for clients which call an unenabled fill-mode command.
+    // This does not advertise extended dynamic state 3 or fillModeNonSolid.
     Entry const g_GuardedCommands[] =
     {
         YukariEntry(vkCmdSetPolygonModeEXT),
@@ -338,7 +338,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     {
         Address = ::Lookup(g_HostResetCommands, pName);
     }
-    if (!Address)
+    if (!Address && device->Native.Options.GuardPolygonMode)
     {
         Address = ::Lookup(g_GuardedCommands, pName);
     }

@@ -32,6 +32,7 @@ namespace
         Yukari::DeviceOptions& Options)
     {
         wchar_t Disable[2] = {};
+        wchar_t Guard[2] = {};
         wchar_t Level[8] = {};
         wchar_t Backend[16] = {};
         wchar_t Index[16] = {};
@@ -40,12 +41,15 @@ namespace
                 ::wcscmp(Level, L"10_1") && ::wcscmp(Level, L"11_0")) ||
             !::ReadSetting(L"YUKARI_DISABLE_DIRECTCOMPUTE", Disable) ||
             (Disable[0] && Disable[0] != L'0' && Disable[0] != L'1') ||
+            !::ReadSetting(L"YUKARI_GUARD_POLYGON_MODE", Guard) ||
+            (Guard[0] && Guard[0] != L'0' && Guard[0] != L'1') ||
             !::ReadSetting(L"YUKARI_BACKEND", Backend) ||
             !::ReadSetting(L"YUKARI_ADAPTER_INDEX", Index))
         {
             return E_INVALIDARG;
         }
         Options.DisableDirectCompute = Disable[0] == L'1';
+        Options.GuardPolygonMode = Guard[0] == L'1';
         if (!::wcscmp(Level, L"10_1"))
         {
             Options.Level = D3D_FEATURE_LEVEL_10_1;
