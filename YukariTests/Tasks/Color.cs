@@ -147,6 +147,7 @@ namespace Yukari.Tests
             {
                 "r5g6b5_unorm_pack16" => 1,
                 "a1r5g5b5_unorm_pack16" => 2,
+                "b4g4r4a4_unorm_pack16" => 3,
                 _ => 0
             };
             int Blends = Layout == 0 ? 4 : 8;
@@ -157,7 +158,7 @@ namespace Yukari.Tests
             {
                 return;
             }
-            int Format = Layout == 1 ? 4 : 8;
+            int Format = Layout == 1 ? 4 : Layout == 2 ? 8 : 3;
             string Draw = Api + " draw vertices=3 " + Normal;
             string Blit = Api + " blit vertices=3 " + Normal;
             var Expected = new List<string>

@@ -367,7 +367,11 @@ namespace Yukari.Tests
                 @"!Yukari::SampleOnlyColor\(format\)\)\s*\{[^{}]+" +
                 @"VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;");
             var Additional = Targets.Where(Name =>
-                Regex.IsMatch(Name, @"_snorm(_pack32)?$|_ufloat_pack32$"));
+                Regex.IsMatch(Name, @"_snorm(_pack32)?$|_ufloat_pack32$") ||
+                Name == "b4g4r4a4_unorm_pack16" ||
+                Name == "r16g16b16a16_unorm");
+            Parameter("WideUnorm", Targets.Where(Name =>
+                Name == "r16g16b16a16_unorm"));
             Parameter("AdditionalTarget", Additional);
             Capabilities.Add("ColorTargets", All);
             Check(Formats.Contains("VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT") &&

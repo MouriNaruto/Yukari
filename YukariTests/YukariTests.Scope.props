@@ -411,6 +411,34 @@
                         (_clamp_input)?" />
   </ItemGroup>
 
+  <!-- The new 64-bit normalized color has the same image copy class as
+       RGBA16 float and follows non-integer color sampling registrations. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.buffer_view" List="api" Requires="OptimalCopies"
+               Pattern="(access\.uniform_texel_buffer|
+                        create\.suballocation\.uniform)\.{WideUnorm}"
+               Replace="r16g16b16a16_unorm" With="r16g16b16a16_sfloat" />
+    <_CtsGroup Include="pipeline.monolithic.image.suballocation"
+               List="pipeline/monolithic/image" Requires="OptimalCopies"
+               Pattern=".+\.format\.{WideUnorm}\..+"
+               Replace="r16g16b16a16_unorm" With="r16g16b16a16_sfloat" />
+    <_CtsGroup Include="pipeline.monolithic.image_view.view_type"
+               List="pipeline/monolithic/image-view" Requires="OptimalCopies"
+               Pattern="\w+\.format\.{WideUnorm}\..+"
+               Replace="r16g16b16a16_unorm" With="r16g16b16a16_sfloat" />
+    <_CtsGroup Include="texture.swizzle" List="texture" Requires="OptimalCopies"
+               Pattern=".+\.{WideUnorm}_\w+"
+               Replace="r16g16b16a16_unorm" With="r16g16b16a16_sfloat" />
+    <_CtsGroup Include="api.copy_and_blit.core.image_to_image.all_formats.color"
+               List="api" Requires="OptimalCopies"
+               Pattern="\w+\.({WideUnorm}\.\w+|\w+\.{WideUnorm})\.\w+"
+               Replace="r16g16b16a16_unorm" With="r16g16b16a16_sfloat" />
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats.color"
+               List="api" Requires="ColorTargets"
+               Pattern="2d\.{WideUnorm}\.\w+\.\w+"
+               Replace="r16g16b16a16_unorm" With="r8g8b8a8_unorm" />
+  </ItemGroup>
+
   <!-- {Name} expands to a parameter derived from the ICD. Unlike
        blitting to a format, linear filtering depends on the source. In
        one and three dimensions the factory uses identical formats. -->

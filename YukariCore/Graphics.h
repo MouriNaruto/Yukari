@@ -62,8 +62,7 @@ namespace Yukari
 
     constexpr bool SampleOnlyColor(VkFormat Format)
     {
-        return Etc(Format) || Format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 ||
-            Format == VK_FORMAT_B4G4R4A4_UNORM_PACK16;
+        return Etc(Format) || Format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
     }
 
     constexpr bool BgraOrder(VkFormat Format)
@@ -166,6 +165,7 @@ namespace Yukari
         case VK_FORMAT_R16G16B16A16_UINT:
         case VK_FORMAT_R16G16B16A16_SINT:
         case VK_FORMAT_R16G16B16A16_SFLOAT:
+        case VK_FORMAT_R16G16B16A16_UNORM:
             return 8;
         case VK_FORMAT_R16G16_SFLOAT:
         case VK_FORMAT_R16G16_UINT:
