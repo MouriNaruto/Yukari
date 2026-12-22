@@ -32,6 +32,52 @@ namespace Yukari
             return this->m_Input;
         }
 
+        // A rectangular line is one Vulkan primitive, not two separate
+        // triangle masks. Even SM5 needs their union at the shared edge.
+        // Retain native coverage for early/per-sample execution and cases
+        // that cannot be replayed as individual primitives.
+        static bool CaptureLine(std::vector<uint32_t> const& Words)
+        {
+            uint32_t MaskId = 0;
+            for (size_t I = 5; I < Words.size(); I += Words[I] >> 16)
+            {
+                auto C = Words.data() + I;
+                auto Op = C[0] & 0xffff;
+                auto Size = C[0] >> 16;
+                if ((Op == spv::OpExecutionMode && Size >= 3 &&
+                    C[2] == spv::ExecutionModeEarlyFragmentTests) ||
+                    (Op == spv::OpDecorate && Size == 3 &&
+                        (C[2] == spv::DecorationBufferBlock ||
+                            C[2] == spv::DecorationSample)) ||
+                    (Op == spv::OpMemberDecorate && Size == 4 &&
+                        C[3] == spv::DecorationSample) ||
+                    (Op == spv::OpVariable && Size >= 4 &&
+                        C[3] == spv::StorageClassStorageBuffer))
+                {
+                    return false;
+                }
+                if (Op == spv::OpDecorate && Size == 4 &&
+                    C[2] == spv::DecorationBuiltIn)
+                {
+                    switch (C[3])
+                    {
+                    case spv::BuiltInSampleMask:
+                        if (MaskId)
+                        {
+                            return false;
+                        }
+                        MaskId = C[1];
+                        break;
+                    case spv::BuiltInSampleId:
+                    case spv::BuiltInSamplePosition:
+                    case spv::BuiltInPrimitiveId:
+                        return false;
+                    }
+                }
+            }
+            return MaskId != 0;
+        }
+
         bool Lower(
             std::vector<uint32_t>& Words,
             bool LowerInput,
@@ -323,8 +369,8 @@ namespace Yukari
             return true;
         }
 
-        // SM4 has no PS coverage input. Fetch the current primitive's
-        // rasterized mask before calling the original fragment function.
+        // When a native input cannot describe the current primitive, fetch
+        // its rasterized mask before calling the fragment function.
         // Use the unmodified position from the signature, not a user value.
         bool Read(std::string& Source, VkSampleCountFlagBits Samples) const
         {

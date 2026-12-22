@@ -486,7 +486,12 @@ namespace Yukari
             // intersects the two masks. Keep hardware alpha-to-coverage
             // and apply the shader mask per sample in this combination.
             bool ReplayMask = Legacy || Pipeline.AlphaToCoverage;
-            bool ReadMask = Native.Options.ShaderModel() < 50;
+            bool Lines = !Pipeline.Discard &&
+                Pipeline.RasterSamples == VK_SAMPLE_COUNT_4_BIT &&
+                (Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ||
+                    Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
+            bool ReadMask = Native.Options.ShaderModel() < 50 ||
+                (!Vertex && Lines && Coverage::CaptureLine(Words));
             if (Words.empty() ||
                 (!Vertex && (ReplayMask || ReadMask) &&
                     !Mask.Lower(Words, ReadMask, ReplayMask)) ||
@@ -1050,10 +1055,7 @@ namespace Yukari
                     return Result;
                 }
             }
-            if (!Pipeline.Discard &&
-                Pipeline.RasterSamples == VK_SAMPLE_COUNT_4_BIT &&
-                (Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ||
-                    Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP))
+            if (Lines)
             {
                 if (Vertex)
                 {
