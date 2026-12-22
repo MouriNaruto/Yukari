@@ -9,6 +9,8 @@
 #include "YukariCore.h"
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+#include <io.h>
 
 namespace
 {
@@ -43,6 +45,45 @@ void Yukari::Trace(
     ::fprintf(stderr, "[%s] %s\n", Backend.Name, Message);
 }
 
+// The loader writes its prefix, message and newline separately. During
+// concurrent discovery an ICD record can begin in the middle of any of
+// those writes. Delimit both ends in one pipe write; do not relax the
+// reader's requirements for complete, independently countable lines.
+void Yukari::TraceIdentity(
+    char const* Format,
+    ...)
+{
+    if (!::IsTracing())
+    {
+        return;
+    }
+    char Line[4160] = {};
+    auto Prefix = ::sprintf_s(Line, "\r\n[%s] ", Backend.Name);
+    if (Prefix < 0 || Prefix > 60)
+    {
+        return;
+    }
+    va_list Arguments;
+    va_start(Arguments, Format);
+    ::_vsnprintf_s(Line + Prefix, 4096, _TRUNCATE, Format, Arguments);
+    va_end(Arguments);
+    int File = ::_fileno(stderr);
+    if (File >= 0)
+    {
+        auto Pipe = reinterpret_cast<HANDLE>(::_get_osfhandle(File));
+        if (::GetFileType(Pipe) == FILE_TYPE_PIPE)
+        {
+            auto Length = static_cast<DWORD>(::strlen(Line));
+            Line[Length++] = '\r';
+            Line[Length++] = '\n';
+            DWORD Written = 0;
+            ::WriteFile(Pipe, Line, Length, &Written, nullptr);
+            return;
+        }
+    }
+    ::fprintf(stderr, "%s\n", Line + 2);
+}
+
 void Yukari::TraceModule(
     char const* Stage,
     HMODULE Module)
@@ -64,7 +105,7 @@ void Yukari::TraceModule(
             nullptr,
             nullptr))
     {
-        Trace("Module %s %s", Stage, Text);
+        TraceIdentity("Module %s %s", Stage, Text);
     }
 }
 

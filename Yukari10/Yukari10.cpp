@@ -68,7 +68,7 @@ HRESULT Yukari::CreateNativeDevice(
     }
     auto Level = Extended ? Extended->GetFeatureLevel() :
         D3D10_FEATURE_LEVEL_10_0;
-    Trace("D3D10CreateDevice%s requested=0x%04X actual=0x%04X",
+    TraceIdentity("D3D10CreateDevice%s requested=0x%04X actual=0x%04X",
         Requested == D3D_FEATURE_LEVEL_10_1 ? "1" : "", Requested, Level);
     if (static_cast<D3D_FEATURE_LEVEL>(Level) != Requested)
     {

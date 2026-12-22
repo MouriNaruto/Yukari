@@ -281,6 +281,9 @@ namespace Yukari
     void Trace(
         char const* Format,
         ...);
+    void TraceIdentity(
+        char const* Format,
+        ...);
     void TraceModule(
         char const* Stage,
         HMODULE Module);

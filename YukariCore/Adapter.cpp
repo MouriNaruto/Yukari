@@ -64,7 +64,7 @@ namespace
             {
                 return E_INVALIDARG;
             }
-            Yukari::Trace("Selected warp");
+            Yukari::TraceIdentity("Selected warp");
             return S_OK;
         }
         if (Backend[0] && ::wcscmp(Backend, L"hardware"))
@@ -91,7 +91,7 @@ namespace
         auto Module = ::GetModuleHandleW(L"dxgi.dll");
         auto Create = reinterpret_cast<decltype(&::CreateDXGIFactory1)>(
             ::GetProcAddress(Module, "CreateDXGIFactory1"));
-        Yukari::Trace("Selected hardware index=%u", Ordinal);
+        Yukari::TraceIdentity("Selected hardware index=%u", Ordinal);
         if (Create)
         {
             Yukari::ComPtr<IDXGIFactory1> Factory;
@@ -159,7 +159,7 @@ VkResult Yukari::OpenAdapter(
     }
     if (FAILED(Result))
     {
-        Trace("Native device creation failed: 0x%08lX", Result);
+        TraceIdentity("Native device creation failed: 0x%08lX", Result);
         return Result == E_OUTOFMEMORY ? VK_ERROR_OUT_OF_HOST_MEMORY :
             VK_ERROR_INITIALIZATION_FAILED;
     }
@@ -170,7 +170,7 @@ VkResult Yukari::OpenAdapter(
     if (Software != !PhysicalDevice->Adapter ||
         (PhysicalDevice->IdentityKnown && !SameAdapter))
     {
-        Trace("Unexpected adapter; no fallback");
+        TraceIdentity("Unexpected adapter; no fallback");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (!PhysicalDevice->IdentityKnown)
@@ -202,7 +202,7 @@ VkResult Yukari::OpenAdapter(
         ::sprintf_s(PhysicalDevice->Name, "%s (%.*s%s", Backend.DisplayName,
             static_cast<int>(Limit), Name, Suffix);
     }
-    Trace(
+    TraceIdentity(
         "Adapter type=%s vendor=0x%04X device=0x%04X "
         "luid=%08lX:%08lX compute=%u name=%s",
         Software ? "warp" : "hardware",
@@ -221,8 +221,8 @@ VkResult Yukari::OpenAdapter(
     {
         Mode = "direct-compute";
     }
-    Trace("Compute mode=%s", Mode);
-    Trace("BGRA storage=%s", Native.Bgra ? "native" : "rgba-swizzle");
+    TraceIdentity("Compute mode=%s", Mode);
+    TraceIdentity("BGRA storage=%s", Native.Bgra ? "native" : "rgba-swizzle");
     return VK_SUCCESS;
 }
 
@@ -243,7 +243,7 @@ VkResult Yukari::DiscoverAdapter(VkPhysicalDevice PhysicalDevice)
     }
     if (FAILED(Result))
     {
-        Trace("Adapter selection failed: 0x%08lX", Result);
+        TraceIdentity("Adapter selection failed: 0x%08lX", Result);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     NativeDevice Probe;

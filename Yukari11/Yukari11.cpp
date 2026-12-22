@@ -36,7 +36,7 @@ HRESULT Yukari::CreateNativeDevice(
     {
         return Result;
     }
-    Trace("D3D11CreateDevice requested=0x%04X actual=0x%04X",
+    TraceIdentity("D3D11CreateDevice requested=0x%04X actual=0x%04X",
         Requested, Actual);
     if (Actual != Requested || Device->GetFeatureLevel() != Requested)
     {
@@ -89,7 +89,7 @@ HRESULT Yukari::CreateNativeDevice(
     }
     bool Supported = SUCCEEDED(Result) &&
         Options.ComputeShaders_Plus_RawAndStructuredBuffers_Via_Shader_4_x;
-    Trace("DirectCompute 4.x supported=%u disabled=%u", Supported,
+    TraceIdentity("DirectCompute 4.x supported=%u disabled=%u", Supported,
         Native.Options.DisableDirectCompute);
     if (Supported && !Native.Options.DisableDirectCompute)
     {

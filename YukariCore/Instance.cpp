@@ -129,7 +129,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
         return Result;
     }
     Yukari::TraceModules("instance");
-    Yukari::Trace(
+    Yukari::TraceIdentity(
         "vkCreateInstance api=1.%u properties2=%u deviceGroups=%u "
         "surface=%u win32=%u",
         VK_API_VERSION_MINOR(Yukari::ApiVersion), Properties2 ? 1u : 0u,
@@ -159,7 +159,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDevices(
             return VK_INCOMPLETE;
         }
         pPhysicalDevices[0] = &instance->PhysicalDevice;
-        Yukari::Trace("vkEnumeratePhysicalDevices count=1");
+        Yukari::TraceIdentity("vkEnumeratePhysicalDevices count=1");
     }
     *pPhysicalDeviceCount = 1;
     return VK_SUCCESS;

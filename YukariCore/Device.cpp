@@ -274,7 +274,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     }
     Yukari::TraceModules("device");
     Yukari::Trace("Device robustBufferAccess=%u", Device->Robust ? 1u : 0u);
-    Yukari::Trace(
+    Yukari::TraceIdentity(
         "vkCreateDevice queues=%u compute=%u swapchain=%u cacheControl=%u",
         Device->QueueCount,
         Device->Native.Compute != Yukari::ComputeMode::Unavailable ? 1u : 0u,
