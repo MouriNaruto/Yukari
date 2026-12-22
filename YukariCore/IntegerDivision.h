@@ -125,7 +125,8 @@ namespace Yukari
             Offset += Length;
             bool EmptyStep = Op == spv::OpExtInst && Length == 8 &&
                 Standard && Code[3] == Standard &&
-                Code[4] == GLSLstd450SmoothStep && Edges.Equal(Code[5], Code[6]);
+                Code[4] == GLSLstd450SmoothStep &&
+                Edges.Equal(Code[5], Code[6]);
             Edges.Observe(Op, Code, Length);
             if (Op == spv::OpExtInstImport && Length == 6 &&
                 !::memcmp(Code + 2, "GLSL.std.450", sizeof("GLSL.std.450")))
@@ -380,11 +381,12 @@ namespace Yukari
                 continue;
             }
             // Cross omits returns of OpUndef. Materialize an allowed value
-            // for a scalar numeric return rather than falling off the end
-            // of a non-void HLSL function (X3507).
-            if (Op == spv::OpUndef && Length == 3 && (Code[1] == Float ||
-                Code[1] == Unsigned || (Integers.count(Code[1]) &&
-                    Integers.at(Code[1]).Count == 1)))
+            // for a scalar or vector numeric return rather than falling
+            // off the end of a non-void HLSL function (X3507).
+            if (Op == spv::OpUndef && Length == 3 && Code[1] &&
+                (Integers.count(Code[1]) || Code[1] == Unsigned ||
+                    std::find(FloatTypes + 1, FloatTypes + 5, Code[1]) !=
+                        FloatTypes + 5))
             {
                 Undefined[Code[2]] = Code[1];
             }

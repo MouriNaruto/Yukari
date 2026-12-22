@@ -70,7 +70,8 @@ namespace Yukari
                 auto const& Loop = N == Stack.size() ? Inner : Stack[N];
                 std::string Counter, Start, Limit;
                 if (!UniformRange(Code, Loop.Statement, Counter, Start,
-                    Limit) || Contains(Body, Counter) || Contains(Init, Counter))
+                    Limit) || Contains(Body, Counter) ||
+                    Contains(Init, Counter))
                 {
                     break;
                 }
@@ -289,6 +290,14 @@ namespace Yukari
                     auto Head = Item.Statement;
                     bool Once = Head == "do" && (Line == "} while(false);" ||
                         Line == "} while (false);");
+                    // FXC propagates an enclosing if into an identical
+                    // post-test, leaving a cycle with no visible exit.
+                    auto Parent = Stack.empty() ? Text() :
+                        Stack.back().Statement;
+                    bool Repeated = Head == "do" &&
+                        Parent.starts_with("if (") && Line.starts_with(
+                            "} while (") && Line.ends_with(");") &&
+                        Parent.substr(3) == Line.substr(8, Line.size() - 9);
                     if (Line == "}" && CompactNest(Code, Stack, Item, At,
                         Edits))
                     {
@@ -296,7 +305,15 @@ namespace Yukari
                         Header = At;
                         continue;
                     }
-                    if (!Item.Flag.empty())
+                    if (Previous == "discard;" && !Stack.empty() &&
+                        Stack.back().Switch && (Head.starts_with("case ") ||
+                            Head == "default:"))
+                    {
+                        // discard terminates the invocation but FXC still
+                        // diagnoses fall-through at the next case label.
+                        Edits.push_back({ At, 0, "break; " });
+                    }
+                    else if (!Item.Flag.empty())
                     {
                         Edits.push_back({ Item.Header, 0,
                             "bool " + Item.Flag + " = false; " });
@@ -319,8 +336,8 @@ namespace Yukari
                     else if (Head == "do" && !Item.Continue &&
                         Line.starts_with("} while (") && Line.ends_with(");") &&
                         Line != "} while (true);" &&
-                        Code.substr(Item.Body, At - Item.Body).find("return") !=
-                            Text::npos)
+                        Contains(Code.substr(Item.Body, At - Item.Body),
+                            "return"))
                     {
                         // FXC can peel the first iteration of a post-test
                         // loop and lose its return flag at the next header.
@@ -334,8 +351,9 @@ namespace Yukari
                     else if (ViewTable && Item.Loop && !Item.Break &&
                         !Stack.empty() && (Head == "for (;;)" ||
                             Head == "while (true)" ||
+                            Head == "for (; true; )" ||
                             (Head.starts_with("while (") && Item.Continue) ||
-                            (Head == "do" && (Previous == "{" ||
+                            (Head == "do" && (Repeated || Previous == "{" ||
                                 Line == "} while (true);"))))
                     {
                         // FXC needs a visible exit even for unreachable

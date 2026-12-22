@@ -7,6 +7,7 @@
  */
 
 #include "Graphics.h"
+#include "LoopRanges.h"
 #include <Mile.Helpers.Base.h>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
@@ -166,8 +167,71 @@ static bool BoundIndex(std::string& Source, size_t Offset)
     return true;
 }
 
+// FXC can validate a partially initialized temporary on an edge that
+// copies several Phi values before breaking. Predicate only a simple
+// tuple of copies, never stores, calls, discards or an alternate branch.
+static bool PredicateExit(std::string& Source)
+{
+    std::string_view Code(Source);
+    for (size_t I = 0; (I = Code.find("if (", I)) != Code.npos; I += 4)
+    {
+        auto Start = Code.rfind('\n', I);
+        auto Open = Code.find_first_of("{};", I);
+        if (Start == Code.npos || Code.find_first_not_of(" \t", Start + 1) != I ||
+            Open == Code.npos || Code[Open] != '{')
+        {
+            continue;
+        }
+        auto End = Code.find_first_of("{}", Open + 1);
+        if (End == Code.npos || Code[End] != '}')
+        {
+            continue;
+        }
+        auto After = Code.find_first_not_of(" \t\n", End + 1);
+        if (After == Code.npos || Code.substr(After).starts_with("else"))
+        {
+            continue;
+        }
+        auto At = Code.find_first_not_of(" \t\n", Open + 1);
+        unsigned Copies = 0;
+        while (At < End)
+        {
+            auto Stop = Code.find(';', At);
+            if (Stop >= End)
+            {
+                break;
+            }
+            auto Line = Code.substr(At, Stop - At);
+            At = Code.find_first_not_of(" \t\n", Stop + 1);
+            if (Line == "break" && At == End && Copies > 1)
+            {
+                Source.insert(I, "[flatten] ");
+                Yukari::Trace("FXC predicate loop exit copies=%u", Copies);
+                return true;
+            }
+            auto Assign = Line.find(" = ");
+            if (Assign == Line.npos ||
+                !Yukari::FragmentLoops::Token(Line.substr(0, Assign)) ||
+                !Yukari::FragmentLoops::Token(Line.substr(Assign + 3)))
+            {
+                break;
+            }
+            ++Copies;
+        }
+    }
+    return false;
+}
+
 static bool RequestLoopHint(std::string& Source, char const* Diagnostic)
 {
+    if (::strstr(Diagnostic, "error X8000: Validation Error: source component") &&
+        ::strstr(Diagnostic, "not initialized") &&
+        Source.find("void frag_main()") != std::string::npos &&
+        Source.find("[flatten]") == std::string::npos &&
+        PredicateExit(Source))
+    {
+        return true;
+    }
     // In pure fragment code FXC can cycle while optimizing a conditional
     // array assignment, or lose the fall-through return of a helper. Try
     // predication without changing the compiler flags or suppressing /WX.
