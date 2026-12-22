@@ -48,6 +48,53 @@ namespace Yukari::FragmentLoops
             Count > 1 && Count <= 64;
     }
 
+    inline bool UniformElement(Text Code, Text Value)
+    {
+        auto Open = Value.find('[');
+        if (Open == Text::npos || !Token(Value.substr(0, Open)) ||
+            !Value.ends_with(']') || Value.size() <= Open + 2 ||
+            Value.find_first_not_of("0123456789", Open + 1) != Value.size() - 1)
+        {
+            return false;
+        }
+        auto Name = std::string(Value.substr(0, Open));
+        auto At = Code.find("\n    int " + Name + "[");
+        return At != Text::npos && Code.find("] : packoffset(", At) <
+            Code.find(';', At);
+    }
+
+    inline bool UniformRange(
+        Text Code,
+        Text Header,
+        std::string& Counter,
+        std::string& Start,
+        std::string& Limit)
+    {
+        if (!Header.starts_with("for (int "))
+        {
+            return false;
+        }
+        auto From = Header.find(" = ", 9);
+        auto To = Header.find(';', From);
+        if (To == Text::npos || !Token(Header.substr(9, From - 9)))
+        {
+            return false;
+        }
+        Counter = Header.substr(9, From - 9);
+        auto Middle = "; " + Counter + " < ";
+        auto Tail = "; " + Counter + "++)";
+        if (!Header.substr(To).starts_with(Middle) ||
+            !Header.ends_with(Tail) ||
+            Header.size() <= To + Middle.size() + Tail.size())
+        {
+            return false;
+        }
+        Start = Header.substr(From + 3, To - From - 3);
+        Limit = Header.substr(To + Middle.size(),
+            Header.size() - To - Middle.size() - Tail.size());
+        return UniformElement(Code, Start) && UniformElement(Code, Limit);
+    }
+
     // Only a local counter initialized to zero with a unit increment.
     inline bool Range(Text Header, std::string& Counter, std::string& Limit)
     {

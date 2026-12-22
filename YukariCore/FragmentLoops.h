@@ -38,6 +38,75 @@ namespace Yukari
             std::string Text;
         };
 
+        // Collapse only a perfect rectangular nest with private, unused
+        // counters and immutable scalar bounds. Carry from the innermost
+        // counter instead of multiplying trip counts (which can overflow).
+        // The inner body and the order of its side effects stay intact.
+        inline bool CompactNest(
+            Text Code,
+            std::vector<Block> const& Stack,
+            Block const& Inner,
+            size_t Close,
+            std::vector<Edit>& Edits)
+        {
+            constexpr size_t Minimum = 8;
+            if (Stack.size() < Minimum ||
+                !Inner.Statement.starts_with("for (int "))
+            {
+                return false;
+            }
+            auto Body = Code.substr(Inner.Body, Close - Inner.Body);
+            if (Body.find("for (") != Text::npos || Contains(Body, "break") ||
+                Contains(Body, "continue"))
+            {
+                return false;
+            }
+            std::string Init, Test, Carry;
+            size_t Last = Close;
+            auto First = Inner.Header;
+            size_t Count = 0;
+            for (auto N = Stack.size(); N; --N)
+            {
+                auto const& Loop = N == Stack.size() ? Inner : Stack[N];
+                std::string Counter, Start, Limit;
+                if (!UniformRange(Code, Loop.Statement, Counter, Start,
+                    Limit) || Contains(Body, Counter) || Contains(Init, Counter))
+                {
+                    break;
+                }
+                if (Count)
+                {
+                    auto Next = Code.find_first_not_of(" \t\r\n", Last + 1);
+                    if (Next == Text::npos || Code[Next] != '}' ||
+                        Code.find_first_not_of(" \t\r\n", Loop.Body) != First)
+                    {
+                        break;
+                    }
+                    Last = Next;
+                }
+                First = Loop.Header;
+                ++Count;
+                Init += "int " + Counter + " = " + Start + ";\n";
+                if (!Test.empty())
+                {
+                    Test += " && ";
+                }
+                Test += Counter + " < " + Limit;
+                Carry += "if (++" + Counter + " < " + Limit +
+                    ") continue;\n" + Counter + " = " + Start + ";\n";
+            }
+            if (Count < Minimum)
+            {
+                return false;
+            }
+            Edits.push_back({ First, Inner.Body - First,
+                "{\n" + Init + "if (" + Test + ")\n[loop] for (;;)\n{" });
+            Edits.push_back({ Close, Last + 1 - Close,
+                Carry + "break;\n}\n}" });
+            Trace("SM4 rectangular loop depth=%zu", Count);
+            return true;
+        }
+
         // An unused induction variable cannot escape or be mutated by the
         // body. Preserve Cross's simultaneous Phi updates in their original
         // order after the body, outside its lexical scope.
@@ -220,6 +289,13 @@ namespace Yukari
                     auto Head = Item.Statement;
                     bool Once = Head == "do" && (Line == "} while(false);" ||
                         Line == "} while (false);");
+                    if (Line == "}" && CompactNest(Code, Stack, Item, At,
+                        Edits))
+                    {
+                        Previous = Line;
+                        Header = At;
+                        continue;
+                    }
                     if (!Item.Flag.empty())
                     {
                         Edits.push_back({ Item.Header, 0,
@@ -240,30 +316,42 @@ namespace Yukari
                             "} }" : "} break; }";
                         Edits.push_back({ At, Line.size(), Close });
                     }
-                    else if (ViewTable && Item.Loop && !Item.Break &&
-                        (Head == "for (;;)" || Head == "do" ||
-                            Head.substr(0, 7) == "while ("))
+                    else if (Head == "do" && !Item.Continue &&
+                        Line.starts_with("} while (") && Line.ends_with(");") &&
+                        Line != "} while (true);" &&
+                        Code.substr(Item.Body, At - Item.Body).find("return") !=
+                            Text::npos)
                     {
-                        // FXC rejects even conditionally unreachable cycles
-                        // with no visible exit. Predicate these loops on a
-                        // nonempty raster domain. Valid framebuffers always
-                        // have both dimensions, so this never limits a live
-                        // invocation's iterations or changes its back edge.
-                        *ViewTable = true;
-                        Edits.push_back({ Item.Body, 0,
-                            " if (any(YukariPointStates[64].xy == 0u))"
-                            " { discard; break; }" });
-                        if (Head == "while (true)" && Stack.size() == 1 &&
-                            Code.substr(End, 2) == "\n}")
+                        // FXC can peel the first iteration of a post-test
+                        // loop and lose its return flag at the next header.
+                        // Keep the body scope and the test on the same edge.
+                        auto Test = Line.substr(9, Line.size() - 11);
+                        Edits.push_back({ Item.Header, Head.size(),
+                            "for (;;) {" });
+                        Edits.push_back({ At, Line.size(),
+                            "} if (!(" + std::string(Test) + ")) break; }" });
+                    }
+                    else if (ViewTable && Item.Loop && !Item.Break &&
+                        !Stack.empty() && (Head == "for (;;)" ||
+                            Head == "while (true)" ||
+                            (Head.starts_with("while (") && Item.Continue) ||
+                            (Head == "do" && (Previous == "{" ||
+                                Line == "} while (true);"))))
+                    {
+                        // FXC needs a visible exit even for unreachable
+                        // cycles. Return from the enclosing function only
+                        // for an empty raster domain. A discard followed by
+                        // break can leave helper lanes on a live back edge.
+                        auto Signature = Stack.front().Statement;
+                        auto Type = Signature.substr(0, Signature.find(' '));
+                        if (Token(Type) && Signature.find('(') != Text::npos)
                         {
-                            auto Signature = Stack.front().Statement;
-                            auto Type = Signature.substr(0,
-                                Signature.find(' '));
-                            if (Type != "void" && !Type.empty())
-                            {
-                                Edits.push_back({ At + 1, 0,
-                                    " return (" + std::string(Type) + ")0;" });
-                            }
+                            *ViewTable = true;
+                            auto Value = Type == "void" ? std::string() :
+                                " (" + std::string(Type) + ")0";
+                            Edits.push_back({ Item.Body, 0,
+                                " if (YukariPointStates[64].x == 0u) return" +
+                                Value + ";" });
                         }
                     }
                     else if (Item.Loop && !Item.Break && !Item.Continue &&
