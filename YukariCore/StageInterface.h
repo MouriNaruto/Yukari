@@ -69,11 +69,15 @@ namespace Yukari
             if (Dimensions)
             {
                 auto N = Dimensions - 1;
-                if (!T.array_size_literal[N] || !T.array[N] || T.array[N] > 64)
+                // A nonliteral dimension holds a SPIR-V ID, not the
+                // length. Resolve it after applying this stage's map.
+                auto Count = T.array_size_literal[N] ? T.array[N] :
+                    this->Compiler.evaluate_constant_u32(T.array[N]);
+                if (!Count || Count > 64 - Location)
                 {
                     return false;
                 }
-                for (uint32_t I = 0; I < T.array[N]; ++I)
+                for (uint32_t I = 0; I < Count; ++I)
                 {
                     if (!Add(T, Location, Lane,
                         Path + "[" + std::to_string(I) + "]", Prefix, N))

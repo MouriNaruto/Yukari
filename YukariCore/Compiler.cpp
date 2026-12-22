@@ -680,8 +680,8 @@ static VkResult Compile(
             Binding.BindPoint >= Yukari::FirstTexture &&
             Binding.BindPoint - Yukari::FirstTexture < Pipeline->SampleCount)
         {
-            auto View = Pipeline->Dimensions[Binding.BindPoint -
-                Yukari::FirstTexture];
+            auto Slot = Binding.BindPoint - Yukari::FirstTexture;
+            auto View = Pipeline->Dimensions[Slot];
             auto Expected = View == VK_IMAGE_VIEW_TYPE_2D ?
                 D3D_SRV_DIMENSION_TEXTURE2D : View == VK_IMAGE_VIEW_TYPE_3D ?
                 D3D_SRV_DIMENSION_TEXTURE3D : View == VK_IMAGE_VIEW_TYPE_1D ?
@@ -693,8 +693,7 @@ static VkResult Compile(
                 D3D_SRV_DIMENSION_TEXTURE1DARRAY :
                 View == VK_IMAGE_VIEW_TYPE_2D_ARRAY ?
                 D3D_SRV_DIMENSION_TEXTURE2DARRAY : D3D_SRV_DIMENSION_BUFFER;
-            if (Pipeline->Multisampled &
-                (1u << (Binding.BindPoint - Yukari::FirstTexture)))
+            if (Pipeline->Multisampled & (1u << Slot))
             {
                 Expected = View == VK_IMAGE_VIEW_TYPE_2D ?
                     D3D_SRV_DIMENSION_TEXTURE2DMS :
@@ -702,7 +701,8 @@ static VkResult Compile(
             }
             if ((View == VK_IMAGE_VIEW_TYPE_CUBE ||
                 View == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) &&
-                (Binding.ReturnType == D3D_RETURN_TYPE_SINT ||
+                ((Pipeline->FaceViews & (uint64_t(1) << Slot)) ||
+                    Binding.ReturnType == D3D_RETURN_TYPE_SINT ||
                     Binding.ReturnType == D3D_RETURN_TYPE_UINT))
             {
                 Expected = D3D_SRV_DIMENSION_TEXTURE2DARRAY;
