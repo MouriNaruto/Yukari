@@ -10,6 +10,7 @@
 
 #include <spirv.hpp>
 #include <GLSL.std.450.h>
+#include <algorithm>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,6 +18,51 @@
 
 namespace Yukari
 {
+    // Unoptimized frontends may evaluate the two smoothstep edges with
+    // consecutive loads, optionally splatting each one. Only match plain
+    // loads from the same function variable, with no intervening writes.
+    struct SmoothEdges
+    {
+        std::unordered_set<uint32_t> Locals;
+        uint32_t Pointer = 0;
+        uint32_t Previous = 0;
+        uint32_t Value = 0;
+
+        void Observe(spv::Op Op, uint32_t const* Code, uint32_t Length)
+        {
+            if (Op == spv::OpVariable && Length >= 4 &&
+                Code[3] == spv::StorageClassFunction)
+            {
+                this->Locals.insert(Code[2]);
+            }
+            if (Op == spv::OpLoad && Length == 4)
+            {
+                this->Previous = this->Pointer == Code[3] ? this->Value : 0;
+                this->Pointer = Code[3];
+                this->Value = Code[2];
+            }
+            else if (Op == spv::OpCompositeConstruct && Length >= 5 &&
+                Length <= 7 && this->Value &&
+                std::all_of(Code + 3, Code + Length, [this](uint32_t Id)
+                {
+                    return Id == this->Value;
+                }))
+            {
+                this->Value = Code[2];
+            }
+            else
+            {
+                this->Value = this->Previous = 0;
+            }
+        }
+
+        bool Equal(uint32_t Left, uint32_t Right) const
+        {
+            return Left == Right || (this->Previous == Left &&
+                this->Value == Right && this->Locals.count(this->Pointer));
+        }
+    };
+
     // FXC emits X3556 for signed integer division and modulus. Keep /WX and
     // use unsigned magnitudes, including for INT_MIN. Restore the sign of
     // the quotient (SDiv), dividend (SRem), or divisor (SMod) as specified.
@@ -29,6 +75,7 @@ namespace Yukari
             return {};
         }
         uint32_t Standard = 0;
+        SmoothEdges Edges;
         // Narrowing preserves the original type IDs when widening SSA
         // registers. Match the actual operand type, not the last signed
         // declaration: both int and a widened short can now have width 32.
@@ -76,6 +123,10 @@ namespace Yukari
                 return {};
             }
             Offset += Length;
+            bool EmptyStep = Op == spv::OpExtInst && Length == 8 &&
+                Standard && Code[3] == Standard &&
+                Code[4] == GLSLstd450SmoothStep && Edges.Equal(Code[5], Code[6]);
+            Edges.Observe(Op, Code, Length);
             if (Op == spv::OpExtInstImport && Length == 6 &&
                 !::memcmp(Code + 2, "GLSL.std.450", sizeof("GLSL.std.450")))
             {
@@ -318,9 +369,6 @@ namespace Yukari
             // Neither modulo by zero nor smoothstep with identical edges
             // has a defined GLSL result. Materialize a typed zero only for
             // these proven cases, before FXC diagnoses a zero divisor.
-            bool EmptyStep = Op == spv::OpExtInst && Length == 8 &&
-                Standard && Code[3] == Standard &&
-                Code[4] == GLSLstd450SmoothStep && Code[5] == Code[6];
             bool ZeroMod = Op == spv::OpFMod && Length == 5 && Float &&
                 Code[1] == Float && Code[4] &&
                 (Code[4] == FloatZero[0] || Code[4] == FloatZero[1]);
