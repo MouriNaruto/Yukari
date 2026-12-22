@@ -543,6 +543,17 @@ namespace Yukari
             }
             auto Resources = Compiler.get_shader_resources(Active);
             Compiler.set_enabled_interface_variables(Active);
+            if (Vertex && Resources.stage_inputs.empty())
+            {
+                // A pipeline can declare a default vertex layout even when
+                // all positions come from built-ins. No buffers are fetched.
+                Pipeline.AttributeMask = 0;
+                Pipeline.BgraInputs = 0;
+                for (auto& End : Pipeline.AttributeEnd)
+                {
+                    End = 0;
+                }
+            }
             if (Resources.storage_buffers.size() > BindingCount ||
                 !Resources.storage_images.empty())
             {

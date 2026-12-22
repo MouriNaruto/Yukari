@@ -569,7 +569,10 @@ namespace
             VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0;
         Pipeline.Discard = Raster.rasterizerDiscardEnable != VK_FALSE;
         auto Pass = Yukari::FromHandle<VkRenderPass_T>(Info.renderPass);
-        bool Color = Pass->Phases[Info.subpass].ColorCount != 0;
+        auto const& Phase = Pass->Phases[Info.subpass];
+        // Unused attachment slots preserve locations but require no blend
+        // state. Exclude depth, resolve and input references from the mask.
+        bool Color = (Phase.Active & ((1u << Yukari::ColorSlots) - 1)) != 0;
         VkPipelineColorBlendStateCreateInfo Empty = {};
         auto Blend = Color ? Info.pColorBlendState : &Empty;
         auto View = Info.pViewportState;
@@ -769,7 +772,6 @@ namespace
                 return Result;
             }
         }
-        auto const& Phase = Pass->Phases[Info.subpass];
         if (Pipeline.FragmentWriter && (Phase.ColorCount != 1 ||
             Phase.Ref(0).attachment == VK_ATTACHMENT_UNUSED ||
             Phase.Depth.attachment != VK_ATTACHMENT_UNUSED ||
@@ -793,8 +795,14 @@ namespace
             Yukari::Trace("Depth rasterization without pixel shader colors=%u",
                 Phase.ColorCount);
         }
+        VkPipelineVertexInputStateCreateInfo NoFetch = {};
+        auto NativeInfo = Info;
+        if (!Pipeline.AttributeMask)
+        {
+            NativeInfo.pVertexInputState = &NoFetch;
+        }
         return Yukari::CreateGraphicsState(
-            Device->Native, Info, Vertex.Get(), Pixel.Get(), Pipeline);
+            Device->Native, NativeInfo, Vertex.Get(), Pixel.Get(), Pipeline);
     }
 }
 
