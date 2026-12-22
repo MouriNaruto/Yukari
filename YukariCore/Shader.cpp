@@ -31,6 +31,7 @@
 #include "FragmentLoops.h"
 #include "LoopSampling.h"
 #include "FragmentStore.h"
+#include "VertexStore.h"
 #include <bit>
 #include <cstring>
 #include <cwchar>
@@ -460,7 +461,8 @@ namespace Yukari
         VkPipeline_T& Pipeline,
         VkPipelineCache Cache,
         uint64_t& FragmentInputs,
-        ComPtr<ID3DBlob>& Code)
+        ComPtr<ID3DBlob>& Code,
+        ComPtr<ID3DBlob>& Stores)
     {
         auto Module = FromHandle<VkShaderModule_T>(Stage.module);
         if (!Module || Stage.flags)
@@ -961,6 +963,12 @@ namespace Yukari
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
+            if (Vertex && Raw == 1 &&
+                !LowerVertexStores(Source, Buffers[0], Pipeline))
+            {
+                Trace("Unsupported vertex storage write");
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
             if (!Vertex && (Raw == 1 || ImageOutput.Image))
             {
                 auto Status = LowerFragmentStore(Layout.Device, Cache,
@@ -1032,6 +1040,15 @@ namespace Yukari
             }
             ExtendArithmetic(Source);
             ScaleBinary(Source);
+            if (Vertex && Pipeline.VertexWords)
+            {
+                auto Result = CompileVertexStores(Native, Cache, Pipeline,
+                    Source, Stores);
+                if (Result != VK_SUCCESS)
+                {
+                    return Result;
+                }
+            }
             auto Result = CompileCached(Native, Cache, Pipeline.CachedOnly,
                 Stage.stage, Source.data(), Source.size(), Code);
             if (!Vertex && Result == VK_ERROR_FEATURE_NOT_PRESENT &&

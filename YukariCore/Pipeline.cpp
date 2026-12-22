@@ -547,6 +547,58 @@ namespace
         return !Pipeline.SeparateAlpha || Info.attachmentCount == 1;
     }
 
+    VkResult CreateVertexWriter(
+        VkDevice Device,
+        VkPipelineCache Cache,
+        VkPipelineVertexInputStateCreateInfo const* Inputs,
+        ID3DBlob* Vertex,
+        VkPipeline_T& Pipeline)
+    {
+        constexpr char Point[] =
+            "uint main(nointerpolation uint Word : TEXCOORD0) : SV_Target0 "
+            "{ return Word; }";
+        Yukari::ComPtr<ID3DBlob> Pixel;
+        auto Status = Yukari::CompileCached(Device->Native, Cache,
+            Pipeline.CachedOnly, VK_SHADER_STAGE_FRAGMENT_BIT, Point,
+            sizeof(Point) - 1, Pixel);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        std::shared_ptr<VkPipeline_T> Writer;
+        try
+        {
+            Writer = std::make_shared<VkPipeline_T>(Pipeline);
+        }
+        catch (std::bad_alloc const&)
+        {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        static_cast<Yukari::StageMap&>(*Writer) = {};
+        Writer->LoadCount = 0;
+        Writer->Topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        Writer->RasterSamples = VK_SAMPLE_COUNT_1_BIT;
+        Writer->SampleMask = 1;
+        Writer->AlphaToCoverage = false;
+        Writer->StencilTest = false;
+        Writer->Discard = false;
+        Writer->Blending = false;
+        Writer->SeparateAlpha = false;
+        Writer->BlendTargets = 0;
+        Writer->DynamicBias = false;
+        VkPipelineRasterizationStateCreateInfo Raster = {};
+        VkGraphicsPipelineCreateInfo Info = {};
+        Info.pRasterizationState = &Raster;
+        Info.pVertexInputState = Inputs;
+        Status = Yukari::CreateGraphicsState(Device->Native, Info, Vertex,
+            Pixel.Get(), *Writer);
+        if (Status == VK_SUCCESS)
+        {
+            Pipeline.VertexWriter = std::move(Writer);
+        }
+        return Status;
+    }
+
     VkResult CreatePipeline(
         VkDevice Device,
         VkPipelineCache Cache,
@@ -741,6 +793,7 @@ namespace
         }
         Yukari::ComPtr<ID3DBlob> Vertex;
         Yukari::ComPtr<ID3DBlob> Pixel;
+        Yukari::ComPtr<ID3DBlob> Stores;
         // DXBC links by physical register, not TEXCOORD number. Determine
         // the consumer's locations before emitting the vertex signature.
         uint64_t FragmentInputs = UINT64_MAX;
@@ -762,7 +815,7 @@ namespace
                 std::swap(Map, Pipeline.VertexMap);
             }
             VkResult Result = Yukari::TranslateGraphics(Device->Native,
-                Stage, *Layout, Pipeline, Cache, FragmentInputs, Code);
+                Stage, *Layout, Pipeline, Cache, FragmentInputs, Code, Stores);
             if (IsVertex)
             {
                 std::swap(Map, Pipeline.VertexMap);
@@ -820,6 +873,15 @@ namespace
         if (!Pipeline.AttributeMask)
         {
             NativeInfo.pVertexInputState = &NoFetch;
+        }
+        if (Stores)
+        {
+            auto Result = ::CreateVertexWriter(Device, Cache,
+                NativeInfo.pVertexInputState, Stores.Get(), Pipeline);
+            if (Result != VK_SUCCESS)
+            {
+                return Result;
+            }
         }
         return Yukari::CreateGraphicsState(
             Device->Native, NativeInfo, Vertex.Get(), Pixel.Get(), Pipeline,

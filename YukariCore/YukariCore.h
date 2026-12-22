@@ -728,6 +728,9 @@ struct VkPipeline_T : Yukari::StageMap
     bool NativeGroups = false;
     std::shared_ptr<VkPipeline_T> Replay;
     std::shared_ptr<VkPipeline_T> FragmentWriter;
+    std::shared_ptr<VkPipeline_T> VertexWriter;
+    uint32_t VertexOffset = 0;
+    uint32_t VertexWords = 0;
     uint32_t SharedRows = 0;
     uint32_t CheckpointWords = 0;
     uint32_t PrivateWords = 0;

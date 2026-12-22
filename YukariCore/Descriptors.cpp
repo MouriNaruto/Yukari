@@ -707,6 +707,16 @@ static VkResult GetStorageSpan(
     return Result;
 }
 
+VkResult Yukari::GetVertexOutput(
+    GraphicsState const& State,
+    StorageSpan& Output,
+    bool Publish)
+{
+    auto const& Slot = State.Pipeline->Output;
+    return ::GetStorageSpan(State.Descriptors[Slot.Set], Slot.Binding,
+        Slot.Element, Output, State.Dynamic[Slot.Set], Publish);
+}
+
 VkResult Yukari::TransferFragmentOutput(
     GraphicsState const& State,
     StorageSpan& Output,

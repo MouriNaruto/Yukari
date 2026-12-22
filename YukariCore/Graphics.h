@@ -833,6 +833,10 @@ namespace Yukari
     VkResult CreateVolume(VkImage_T& Image);
     VkResult SampleVolume(VkImageView_T& View);
     VkResult TransferVolume(ImageCopy const& Copy);
+    VkResult GetVertexOutput(
+        GraphicsState const& State,
+        StorageSpan& Output,
+        bool Publish);
     VkResult TransferFragmentOutput(
         GraphicsState const& State,
         StorageSpan& Output,
@@ -902,7 +906,8 @@ namespace Yukari
         VkPipeline_T& Pipeline,
         VkPipelineCache Cache,
         uint64_t& FragmentInputs,
-        ComPtr<ID3DBlob>& Code);
+        ComPtr<ID3DBlob>& Code,
+        ComPtr<ID3DBlob>& Stores);
     VkResult CompileCached(
         NativeDevice const& Native,
         VkPipelineCache Cache,

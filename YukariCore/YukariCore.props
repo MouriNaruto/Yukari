@@ -63,6 +63,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)LoopSampling.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ScalarRegion.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)FragmentStore.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)VertexStore.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)GroupPhases.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)BufferArrays.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)AtomicOrder.h" />

@@ -2006,6 +2006,91 @@ namespace
         return VK_SUCCESS;
     }
 
+    // Preserve gaps and untaken stores in the private row. Publish only
+    // after the ordinary draw has consumed its original vertex inputs.
+    VkResult DrawVertexStores(VkDevice Device, Yukari::Draw const& Command)
+    {
+        auto Program = Command.State.Pipeline;
+        Yukari::StorageSpan Output;
+        auto Status = Yukari::GetVertexOutput(Command.State, Output, false);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        if (Output.Bytes <= Program->VertexOffset)
+        {
+            return IssueDraw(Device, Command);
+        }
+        auto Words = Program->VertexWords;
+        uint32_t Bytes = std::min(Words * 4,
+            Output.Bytes - Program->VertexOffset);
+        VkImage_T Row;
+        Row.Device = Device;
+        Row.Format = VK_FORMAT_R32_UINT;
+        Row.Size = { Words, 1 };
+        Row.Usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        Status = Yukari::CreateTexture(Row);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        Yukari::ImageCopy Copy;
+        Copy.Image = &Row;
+        Copy.NativeRow = Output.Data + Program->VertexOffset;
+        Copy.Pitch = Bytes;
+        Copy.Region.extent = { Bytes / 4, 1 };
+        Status = Yukari::TransferPixels(Copy);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        VkRenderPass_T::Phase Pass;
+        Pass.Color.attachment = 0;
+        VkFramebuffer_T Frame;
+        Frame.Device = Device;
+        Frame.Size = Row.Size;
+        Frame.Count = 1;
+        Frame.Targets[0].Image = &Row;
+        Frame.Targets[0].View = Row.Target;
+        auto Draw = Command;
+        Draw.Samples = nullptr;
+        Draw.State.Pipeline = Program->VertexWriter.get();
+        Draw.State.Pass = &Pass;
+        Draw.State.Frame = &Frame;
+        Draw.State.Viewport = { 0, 0, static_cast<float>(Words), 1, 0, 1 };
+        Draw.State.Scissor = { {}, Row.Size };
+        for (uint32_t Left = Command.Instances; Left;)
+        {
+            auto Batch = std::min(Left, UINT32_MAX / Words);
+            Left -= Batch;
+            Draw.Instances = Batch * Words;
+            Status = Yukari::ExecuteDraw(Device->Native, Draw);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+        }
+        Status = IssueDraw(Device, Command);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        Status = Yukari::GetVertexOutput(Command.State, Output, true);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        Copy.Read = true;
+        Copy.NativeRow = Output.Data + Program->VertexOffset;
+        Status = Yukari::TransferPixels(Copy);
+        if (Status == VK_SUCCESS)
+        {
+            Yukari::Trace("Vertex store offset=%u words=%u published=%u",
+                Program->VertexOffset, Words, Bytes);
+        }
+        return Status;
+    }
+
     VkResult RunDraw(VkDevice Device, RecordedCommand const& Item,
         Invocation const* Call, Yukari::QueryState& Query)
     {
@@ -2024,7 +2109,8 @@ namespace
             }
             ClipDraw(Draw.State);
             Draw.Samples = Query.Active ? &Query.Samples : nullptr;
-            return IssueDraw(Device, Draw);
+            return Draw.State.Pipeline->VertexWriter ?
+                DrawVertexStores(Device, Draw) : IssueDraw(Device, Draw);
         };
         auto Buffer = Item.Indirect;
         if (!Buffer)
