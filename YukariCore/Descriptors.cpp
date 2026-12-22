@@ -870,6 +870,7 @@ struct SamplingTable
     VkSampler_T::Parameters States[Yukari::SamplerSlots];
     uint32_t Views[Yukari::FirstRead][4] = {};
     uint32_t Raster[4] = {};
+    float Viewport[4] = {};
 
     void Bind(uint32_t Slot, VkImageView_T const& View)
     {
@@ -935,6 +936,7 @@ static VkResult UploadPointStates(
     static_assert(sizeof(VkSampler_T::Parameters) == 16);
     static_assert(offsetof(SamplingTable, Views) == 16 * Yukari::SamplerSlots);
     static_assert(offsetof(SamplingTable, Raster) == 16 * 64);
+    static_assert(offsetof(SamplingTable, Viewport) == 16 * 65);
     VkBufferView_T Table;
     Table.Format = VK_FORMAT_R32G32B32A32_UINT;
     Table.Bytes = sizeof(States);
@@ -1866,6 +1868,10 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
     {
         Table.Raster[0] = State.Frame->Size.width;
         Table.Raster[1] = State.Frame->Size.height;
+        Table.Viewport[0] = State.Viewport.x;
+        Table.Viewport[1] = State.Viewport.y;
+        Table.Viewport[2] = State.Viewport.width;
+        Table.Viewport[3] = State.Viewport.height;
         auto Result = ::UploadPointStates(Native, Pipeline->PointMask,
             Table, Constants.PointStates);
         if (Result != VK_SUCCESS)

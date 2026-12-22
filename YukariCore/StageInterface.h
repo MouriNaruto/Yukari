@@ -134,9 +134,14 @@ namespace Yukari
         }
     };
 
+    // Above the user locations exposed by all three profiles. The number
+    // of physical registers, not this semantic index, limits the signature.
+    constexpr uint32_t PointLocation = 63;
+
     inline bool PackInterface(SampleCompiler& Compiler,
         spirv_cross::SmallVector<spirv_cross::Resource> const& Variables,
-        std::string& Source, bool Input, bool Target, uint64_t* Link)
+        std::string& Source, bool Input, bool Target, uint64_t* Link,
+        bool Point = false)
     {
         if (Link && Input)
         {
@@ -144,9 +149,9 @@ namespace Yukari
         }
         auto Header = Source.find(Input ? "struct SPIRV_Cross_Input\n" :
             "struct SPIRV_Cross_Output\n");
-        if (Header == std::string::npos || Variables.empty())
+        if (Header == std::string::npos || (Variables.empty() && !Point))
         {
-            return true;
+            return !Point;
         }
         if (!Link && std::none_of(Variables.begin(), Variables.end(),
             [&](auto const& V)
@@ -226,6 +231,45 @@ namespace Yukari
         }
         std::string Declarations;
         std::string Copies;
+        std::string Position;
+        if (Point && !Input)
+        {
+            if (First == std::string::npos)
+            {
+                auto Brace = Source.find("{\n", Header);
+                if (Brace == std::string::npos)
+                {
+                    return false;
+                }
+                First = Brace + 2;
+            }
+            auto& Center = Layout.Slots[PointLocation];
+            Center.Prefix = "    nointerpolation ";
+            Center.Scalar = "float";
+            Center.Used = 15;
+            Center.Copies = "    stage_output." + Name +
+                std::to_string(PointLocation) + " = gl_Position;\n";
+        }
+        else if (Point)
+        {
+            auto End = Source.find("};", Header);
+            if (End == std::string::npos)
+            {
+                return false;
+            }
+            auto At = Source.find(" : SV_Position;", Header);
+            if (At < End)
+            {
+                auto Start = Source.rfind(' ', At - 1) + 1;
+                Position = Source.substr(Start, At - Start);
+            }
+            else
+            {
+                Position = Name + "Position";
+                Source.insert(End, "    float4 " + Position +
+                    " : SV_Position;\n");
+            }
+        }
         for (auto const& [Location, S] : Layout.Slots)
         {
             auto Bit = uint64_t(1) << Location;
@@ -248,6 +292,18 @@ namespace Yukari
             {
                 Copies += "    " + Type + " " + Field + " = stage_input." +
                     Field + ";\n";
+                if (Point && Location == PointLocation)
+                {
+                    // Unit-size points: use the unsnapped projected center
+                    // and the actual pixel center. Clip Y was flipped by VS.
+                    auto View = Name + "Viewport";
+                    Copies += "    float4 " + View +
+                        " = asfloat(YukariPointStates[65]);\n    " + Field +
+                        ".xy = 0.5f + (stage_input." + Position + ".xy - (" +
+                        View + ".xy + (" + Field + ".xy / " + Field +
+                        ".w * float2(0.5f, -0.5f) + 0.5f) * " + View +
+                        ".zw));\n";
+                }
             }
             else if (S.Used != (1u << Width) - 1)
             {

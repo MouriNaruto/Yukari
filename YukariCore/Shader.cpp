@@ -529,6 +529,9 @@ namespace Yukari
             }
             SeparateConstants(Compiler);
             auto Active = Compiler.get_active_interface_variables();
+            bool Points = Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+            bool Point = Vertex && Points && FragmentInputs != UINT64_MAX &&
+                (FragmentInputs & (uint64_t(1) << PointLocation));
             // Keep the entry wrapper and its output struct in agreement.
             // Cross otherwise copies an unwritten, filtered color member.
             if (!Vertex)
@@ -536,6 +539,17 @@ namespace Yukari
                 auto& Entry = Compiler.get_entry_point(Stage.pName, Model);
                 for (auto Id : Entry.interface_variables)
                 {
+                    if (Points && Active.count(Id) &&
+                        Compiler.get_decoration(Id, spv::DecorationBuiltIn) ==
+                            spv::BuiltInPointCoord)
+                    {
+                        Compiler.unset_decoration(Id, spv::DecorationBuiltIn);
+                        Compiler.set_decoration(Id, spv::DecorationLocation,
+                            PointLocation);
+                        Compiler.set_decoration(Id, spv::DecorationFlat);
+                        Pipeline.ViewTable = true;
+                        Point = true;
+                    }
                     if (!Active.count(Id) && Compiler.get_storage_class(Id) ==
                         spv::StorageClassOutput)
                     {
@@ -857,9 +871,11 @@ namespace Yukari
             if (!Compiler.Translate(Resources, Pipeline, Source) ||
                 !Shadows.Restore(Compiler, Source) ||
                 !PackInterface(Compiler, Resources.stage_inputs, Source,
-                    true, false, Vertex ? nullptr : &FragmentInputs) ||
+                    true, false, Vertex ? nullptr : &FragmentInputs,
+                    Point && !Vertex) ||
                 !PackInterface(Compiler, Resources.stage_outputs, Source,
-                    false, !Vertex, Vertex ? &FragmentInputs : nullptr) ||
+                    false, !Vertex, Vertex ? &FragmentInputs : nullptr,
+                    Point && Vertex) ||
                 (Vertex && !VertexOrder(Source, Pipeline.BgraInputs)) ||
                 (Legacy && !Vertex && !Coverage::Loads(Source)))
             {
