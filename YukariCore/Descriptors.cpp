@@ -707,13 +707,62 @@ static VkResult GetStorageSpan(
     return Result;
 }
 
-VkResult Yukari::GetFragmentOutput(
+VkResult Yukari::TransferFragmentOutput(
     GraphicsState const& State,
-    StorageSpan& Output)
+    StorageSpan& Output,
+    bool Publish)
 {
-    auto const& Slot = State.Pipeline->FragmentWriter->Output;
-    return ::GetStorageSpan(State.Descriptors[Slot.Set], Slot.Binding,
-        Slot.Element, Output, State.Dynamic[Slot.Set], true);
+    auto const& Writer = *State.Pipeline->FragmentWriter;
+    auto const& Slot = Writer.Output;
+    auto Set = State.Descriptors[Slot.Set];
+    if (!Slot.Image)
+    {
+        return Publish ? VK_SUCCESS : ::GetStorageSpan(Set, Slot.Binding,
+            Slot.Element, Output, State.Dynamic[Slot.Set], true);
+    }
+    if (!Set || Set->Layout.Bindings[Slot.Binding].descriptorType !=
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+    {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    auto Index = Set->Layout.FirstSlot[Slot.Binding] + Slot.Element;
+    auto View = FromHandle<VkImageView_T>(Set->Images[Index].imageView);
+    if (!View || View->Image->Format != Writer.ImageFormats[0] ||
+        View->Layers != 1 || View->Image->Samples != VK_SAMPLE_COUNT_1_BIT)
+    {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    // The snapshot and publish passes do not implement simultaneous
+    // reads and writes through aliased attachment views.
+    for (uint32_t N = 0; !Publish && N < State.Pass->InputCount; ++N)
+    {
+        auto I = State.Pass->Inputs[N].attachment;
+        if (I == VK_ATTACHMENT_UNUSED)
+        {
+            continue;
+        }
+        if (I >= State.Frame->Count)
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
+        auto const& Target = State.Frame->Targets[I];
+        auto Image = Target.Original ? Target.Original : Target.Image;
+        if (Image->Memory == View->Source()->Memory)
+        {
+            auto Start = Image->MipOffset(Target.Level);
+            auto Size = Image->Extent(Target.Level);
+            auto Other = View->Source()->MipOffset(View->Base);
+            auto Extent = View->Source()->Extent(View->Base);
+            if (Start < Other + uint64_t(Extent.width) * Extent.height *
+                View->Source()->Bytes() && Other < Start +
+                uint64_t(Size.width) * Size.height * Image->Bytes() *
+                    Image->Planes(Target.Level) * Image->Samples)
+            {
+                return VK_ERROR_DEVICE_LOST;
+            }
+        }
+    }
+    return ::TransferStorageImage(Writer, Set, Slot, Output, !Publish);
 }
 
 static VkResult GetUniform(
@@ -1602,6 +1651,15 @@ VkResult Yukari::BindResources(
     if (Command.CoverageSource)
     {
         BindReadOnly(Native, CoverageSlot, Command.CoverageSource);
+    }
+    if (Command.FragmentExtent)
+    {
+        auto Result = SetConstants(Native, Constants, BlendSlot,
+            Command.FragmentExtent, 4 * sizeof(uint32_t));
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
     }
     if (Command.CoverageBit)
     {

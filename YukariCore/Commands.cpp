@@ -1780,15 +1780,15 @@ namespace
             return Yukari::ExecuteDraw(Device->Native, Command);
         }
         auto Pass = Command.State.Pass;
-        if (Pass->ColorCount != 1 ||
-            Pass->Color.attachment == VK_ATTACHMENT_UNUSED ||
-            Pass->Depth.attachment != VK_ATTACHMENT_UNUSED)
+        bool Image = Writer->Output.Image != 0;
+        if (!Pass->CanRecordFragment(Image))
         {
             return VK_ERROR_DEVICE_LOST;
         }
         Yukari::ComputeBindings Bindings;
         auto& Output = Bindings.Output;
-        auto Result = Yukari::GetFragmentOutput(Command.State, Output);
+        auto Result = Yukari::TransferFragmentOutput(Command.State, Output,
+            false);
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -1819,6 +1819,7 @@ namespace
         Yukari::Clear(Target, {}, VK_IMAGE_ASPECT_COLOR_BIT);
         auto Draw = Command;
         Draw.FragmentTarget = Target.View.Get();
+        Draw.FragmentExtent = Image ? Output.Extent : nullptr;
         Result = Yukari::ExecuteDraw(Device->Native, Draw);
         if (Result != VK_SUCCESS)
         {
@@ -1828,7 +1829,8 @@ namespace
         auto& Info = Bindings.Info;
         Info.Groups[0] = Extent.width;
         Info.Groups[1] = Extent.height;
-        Info.Groups[2] = 1;
+        Info.Groups[2] = Image ? Yukari::TexelBytes(Writer->ImageFormats[0]) /
+            sizeof(uint32_t) : 1;
         Info.Writable = Output.Bytes / 4;
         if (!Info.Writable)
         {
@@ -1836,7 +1838,12 @@ namespace
             Output.Bytes = 4;
         }
         Result = Yukari::Dispatch(Device->Native, *Writer, Bindings,
-            Extent.width, Extent.height, 1);
+            Extent.width, Extent.height, Info.Groups[2]);
+        if (Result == VK_SUCCESS && Image)
+        {
+            Result = Yukari::TransferFragmentOutput(Command.State, Output,
+                true);
+        }
         if (Result == VK_SUCCESS)
         {
             Yukari::Trace("Fragment store published size=%ux%u words=%u",

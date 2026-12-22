@@ -58,8 +58,13 @@ namespace Yukari
                     }
                     this->Images[C[1]] = { static_cast<spv::ImageFormat>(C[8]),
                         C[3] == spv::DimBuffer };
-                    C[7] = 1;
-                    C[8] = spv::ImageFormatUnknown;
+                }
+                if (Op == spv::OpImageWrite)
+                {
+                    // Keep the typed UAV intact for fragment store lowering.
+                    // The resource and the store site are checked separately.
+                    this->Images.clear();
+                    return Length == 4;
                 }
             }
             if (this->Images.empty())
@@ -78,6 +83,12 @@ namespace Yukari
                 auto C = Words.data() + N;
                 auto Length = C[0] >> 16;
                 auto Op = static_cast<spv::Op>(C[0] & 0xffff);
+                if (Op == spv::OpTypeImage && Length >= 9 &&
+                    this->Storage(C[1]))
+                {
+                    C[7] = 1;
+                    C[8] = spv::ImageFormatUnknown;
+                }
                 if (Op == spv::OpFunction && !Zero)
                 {
                     if (!Integer)

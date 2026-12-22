@@ -772,12 +772,15 @@ namespace
                 return Result;
             }
         }
-        if (Pipeline.FragmentWriter && (Phase.ColorCount != 1 ||
-            Phase.Ref(0).attachment == VK_ATTACHMENT_UNUSED ||
-            Phase.Depth.attachment != VK_ATTACHMENT_UNUSED ||
-            Pipeline.InputCount || Pipeline.Coverage))
+        if (Pipeline.FragmentWriter)
         {
-            return VK_ERROR_FEATURE_NOT_PRESENT;
+            bool Image = Pipeline.FragmentWriter->Output.Image != 0;
+            if (!Phase.CanRecordFragment(Image) || Pipeline.InputCount ||
+                Pipeline.Coverage || (Image && (Pipeline.SampleCount ||
+                    Pipeline.VertexMap.SampleCount)))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
         }
         if (!Vertex || (!Pixel && Info.stageCount != 1))
         {
@@ -810,6 +813,10 @@ namespace
         }
         VkPipelineVertexInputStateCreateInfo NoFetch = {};
         auto NativeInfo = Info;
+        if (!Color)
+        {
+            NativeInfo.pColorBlendState = nullptr;
+        }
         if (!Pipeline.AttributeMask)
         {
             NativeInfo.pVertexInputState = &NoFetch;

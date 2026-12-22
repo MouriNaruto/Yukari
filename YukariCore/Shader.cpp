@@ -571,9 +571,42 @@ namespace Yukari
                 }
             }
             if (Resources.storage_buffers.size() > BindingCount ||
-                !Resources.storage_images.empty())
+                Resources.storage_images.size() > 1)
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            ResourceSlot ImageOutput;
+            VkFormat ImageFormat = VK_FORMAT_UNDEFINED;
+            if (!Resources.storage_images.empty())
+            {
+                auto const& Image = Resources.storage_images.front();
+                auto const& Type = Compiler.get_type(Image.type_id);
+                spirv_cross::HLSLResourceBinding Map = {};
+                if (Vertex || !Resources.stage_outputs.empty() ||
+                    !Resources.storage_buffers.empty() || Mask.Id() ||
+                    !Type.array.empty() || Type.image.dim != spv::Dim2D ||
+                    Type.image.ms || Type.image.arrayed ||
+                    !Arrays.Locate(Compiler, Image.id, Layout, ImageOutput,
+                        Map))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                auto const& Binding = Layout.Sets[ImageOutput.Set].Bindings[
+                    ImageOutput.Binding];
+                ImageFormat = ::StorageFormat(Type.image.format);
+                if (!(Binding.stageFlags & Stage.stage) ||
+                    Binding.descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                    (ImageFormat != VK_FORMAT_R8G8B8A8_UINT &&
+                        ImageFormat != VK_FORMAT_R32G32_UINT &&
+                        ImageFormat != VK_FORMAT_R32_UINT))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                ImageOutput.Image = 1;
+                Compiler.set_name(Image.id, "YukariBinding0");
+                Map.stage = Model;
+                Map.uav.register_binding = 0;
+                Compiler.add_hlsl_resource_binding(Map);
             }
             for (auto const& Input : Resources.subpass_inputs)
             {
@@ -928,10 +961,11 @@ namespace Yukari
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            if (!Vertex && Raw == 1)
+            if (!Vertex && (Raw == 1 || ImageOutput.Image))
             {
                 auto Status = LowerFragmentStore(Layout.Device, Cache,
-                    Buffers[0], Pipeline, Source);
+                    ImageOutput.Image ? ImageOutput : Buffers[0], Pipeline,
+                    Source, ImageFormat);
                 if (Status != VK_SUCCESS)
                 {
                     return Status;

@@ -392,6 +392,15 @@ struct VkRenderPass_T
         uint32_t First = 0;
         uint32_t Last = 0;
 
+        // Image stores use target zero; buffer stores append a record
+        // after the application's only color attachment.
+        bool CanRecordFragment(bool Image) const
+        {
+            return this->Depth.attachment == VK_ATTACHMENT_UNUSED &&
+                (Image ? !this->ColorCount : this->ColorCount == 1 &&
+                    this->Color.attachment != VK_ATTACHMENT_UNUSED);
+        }
+
         VkAttachmentReference Ref(uint32_t N) const
         {
             if (N >= FirstInput)
@@ -529,6 +538,7 @@ namespace Yukari
         IUnknown* List = nullptr;
         IUnknown* Colors[ColorSlots] = {};
         IUnknown* FragmentTarget = nullptr;
+        uint32_t const* FragmentExtent = nullptr;
         IUnknown* CoverageSource = nullptr;
         uint64_t* Samples = nullptr;
         uint32_t CoverageBit = 0;
@@ -823,9 +833,10 @@ namespace Yukari
     VkResult CreateVolume(VkImage_T& Image);
     VkResult SampleVolume(VkImageView_T& View);
     VkResult TransferVolume(ImageCopy const& Copy);
-    VkResult GetFragmentOutput(
+    VkResult TransferFragmentOutput(
         GraphicsState const& State,
-        StorageSpan& Output);
+        StorageSpan& Output,
+        bool Publish);
     VkResult GetComputeBindings(
         NativeDevice const& Native,
         VkPipeline_T const& Pipeline,
