@@ -98,9 +98,74 @@ namespace Yukari.Tests
             }
         }
 
+        private bool CheckViewExecution()
+        {
+            if (Starts("glsl.builtin_var.simple.fragcoord_") &&
+                (Leaf == "fragcoord_w" || Leaf == "fragcoord_xyz"))
+            {
+                int Required = Leaf == "fragcoord_w" ? 8 : 7;
+                var Mask = Find("DXBC ps_" + Model + @" position mask=(\d+)");
+                Check(Mask.Success &&
+                    (Number(Mask, 1) & Required) == Required && Draws > 0 &&
+                    Has(Api + " image read format=91 ") &&
+                    Completions > 0,
+                    "Missing fragment position or RGBA16 readback.");
+            }
+            if (Starts("graphicsfuzz.cov-") && Is(
+                @"\.(cov-fragcoord-bitwise-and-loop-reduce-value-index-array|" +
+                "cov-function-loop-modify-ivec-components-infinite-loop-" +
+                "never-executed|cov-two-functions-loops-copy-elements-" +
+                "infinite-loops-never-executed)$"))
+            {
+                Check(Has("SM4 structured fragment edits=") &&
+                    Has("DXBC ps_" + Model + @" loops=[1-9]") &&
+                    Has("SM4 point states t60 ") && Draws > 0 &&
+                    ImageReads > 0 && Completions > 0,
+                    "Missing dynamic loop or raster domain binding.");
+            }
+            bool Position = Starts("pipeline.monolithic.no_position.");
+            if (Position)
+            {
+                Check(Draws > 0 && ImageReads > 0 && Completions > 0,
+                    "Missing vertex execution or position test readback.");
+            }
+            if (!Starts("multiview.") &&
+                !(Position && Name.Contains(".multiview.")) &&
+                !(Starts("draw.renderpass.") && Name.Contains("_multiview")))
+            {
+                return false;
+            }
+            bool Queries = Name.Contains(".non_precise_queries");
+            bool Readback = Name.Contains(".readback_");
+            bool Depth = Name.Contains(".depth_without_fragment_shader.");
+            int Version = Starts("multiview.renderpass2.") ? 2 : 1;
+            Check(Line($"Render pass version={Version} " +
+                @"subpasses=[1-9]\d* views=0x[1-9A-F][0-9A-F]*") &&
+                (Readback || (Draws > 0 &&
+                    Line(@"Multiview subpass=\d+ view=[0-5]"))) &&
+                Completions > 0 && (Queries ? Has("Query available index=") &&
+                    Has(@"Query (get|copy) first=") : ImageReads > 0),
+                "Missing multiview render pass, execution or result.");
+            if (Name.Contains(".index.vertex_shader.") ||
+                Name.Contains(".index.fragment_shader."))
+            {
+                int Stage = Name.Contains(".vertex_shader.") ? 1 : 16;
+                Check(Line("View index stage=" + Stage) &&
+                    Has("SM4 point states t60 "), "Missing view index input.");
+            }
+            if (Depth)
+            {
+                Check(DepthDraws > 0 && VertexShaders > 0 &&
+                    Line("Depth rasterization without pixel shader colors=0"),
+                    "Missing multiview depth-only draw.");
+            }
+            return Depth;
+        }
+
         private void CheckGraphics()
         {
             CheckStageExecution();
+            bool ViewDepth = CheckViewExecution();
             int Internal = Swizzles + Blits;
             int Discards = Count(Api + " draw vertices=.* discard=1");
             bool Stencil = Starts("pipeline.monolithic.stencil.nocolor." +
@@ -154,7 +219,7 @@ namespace Yukari.Tests
             Check(Draws >= Discards && (Draws + Internal == 0 ||
                 (VertexShaders > 0 && Completions > 0)) &&
                 (Draws + Internal == Discards || PixelShaders > 0 ||
-                    Stencil || DepthOnly || NoFragment),
+                    Stencil || DepthOnly || NoFragment || ViewDepth),
                 "Missing reflected graphics stages or completion.");
             if (Name == "dEQP-VK.device_group.afr" ||
                 Name == "dEQP-VK.device_group.afr_sys")

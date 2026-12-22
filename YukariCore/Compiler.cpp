@@ -668,9 +668,8 @@ static VkResult Compile(
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
-                if (Model < 50 && Input &&
-                    Parameter.SystemValueType == D3D_NAME_POSITION &&
-                    (Parameter.ReadWriteMask & 8))
+                if (Input && Parameter.SystemValueType == D3D_NAME_POSITION &&
+                    Parameter.ReadWriteMask)
                 {
                     Yukari::Trace("DXBC %s position mask=%u", Target,
                         Parameter.ReadWriteMask);

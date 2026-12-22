@@ -844,17 +844,20 @@ namespace
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
-        if (!Pipeline.Discard && Color && !Pixel)
+        if (!Pipeline.Discard && !Pixel)
         {
             // Rasterization can still update depth and stencil. Suppress
             // color outputs, not the entire draw, when there is no PS.
-            if (Phase.Depth.attachment == VK_ATTACHMENT_UNUSED ||
-                Pipeline.AlphaToCoverage)
+            bool DepthTarget = Phase.Depth.attachment != VK_ATTACHMENT_UNUSED;
+            if (Color && (!DepthTarget || Pipeline.AlphaToCoverage))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            Yukari::Trace("Depth rasterization without pixel shader colors=%u",
-                Phase.ColorCount);
+            if (DepthTarget)
+            {
+                Yukari::Trace("Depth rasterization without pixel shader "
+                    "colors=%u", Phase.ColorCount);
+            }
         }
         if (Pipeline.CoverageInput)
         {
