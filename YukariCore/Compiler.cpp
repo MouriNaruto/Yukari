@@ -568,6 +568,25 @@ static VkResult Compile(
     {
         if (Pixel)
         {
+            if (Model < 50)
+            {
+                for (UINT I = 0; I < Description.BoundResources; ++I)
+                {
+                    D3D11_SHADER_INPUT_BIND_DESC Binding = {};
+                    if (FAILED(Reflection->GetResourceBindingDesc(I, &Binding)))
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
+                    if (Binding.Type == D3D_SIT_TEXTURE &&
+                        Binding.BindPoint == Yukari::CoverageSlot &&
+                        Binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS &&
+                        !::strcmp(Binding.Name, "YukariRasterMask"))
+                    {
+                        Yukari::Trace("DXBC %s raster mask=t%u samples=%u",
+                            Target, Binding.BindPoint, Binding.NumSamples);
+                    }
+                }
+            }
             if (Description.TextureCompInstructions)
             {
                 Yukari::Trace("DXBC %s comparison samples=%u", Target,

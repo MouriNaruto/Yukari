@@ -654,7 +654,8 @@ VkResult Yukari::CreateGraphicsState(
     VkGraphicsPipelineCreateInfo const& Info,
     _In_ ID3DBlob* Vertex,
     _In_opt_ ID3DBlob* Pixel,
-    VkPipeline_T& Pipeline)
+    VkPipeline_T& Pipeline,
+    _In_opt_ ID3DBlob* MaskCode)
 {
     auto Device = ::GetDevice(Native);
     ComPtr<ID3D10VertexShader> Vs;
@@ -666,6 +667,13 @@ VkResult Yukari::CreateGraphicsState(
     {
         Result = Device->CreatePixelShader(Pixel->GetBufferPointer(),
             Pixel->GetBufferSize(), &Ps);
+    }
+    if (SUCCEEDED(Result) && MaskCode)
+    {
+        ComPtr<ID3D10PixelShader> Mask;
+        Result = Device->CreatePixelShader(MaskCode->GetBufferPointer(),
+            MaskCode->GetBufferSize(), &Mask);
+        Pipeline.CoverageShader = Mask;
     }
     auto const& Layout = *Info.pVertexInputState;
     if (SUCCEEDED(Result) && Layout.vertexAttributeDescriptionCount)

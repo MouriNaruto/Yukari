@@ -483,8 +483,10 @@ namespace Yukari
             // intersects the two masks. Keep hardware alpha-to-coverage
             // and apply the shader mask per sample in this combination.
             bool ReplayMask = Legacy || Pipeline.AlphaToCoverage;
+            bool ReadMask = Native.Options.ShaderModel() < 50;
             if (Words.empty() ||
-                (!Vertex && ReplayMask && !Mask.Lower(Words)) ||
+                (!Vertex && (ReplayMask || ReadMask) &&
+                    !Mask.Lower(Words, ReadMask, ReplayMask)) ||
                 !LowerComponents(Words, Vertex) ||
                 !Arrays.Split(Words, false) || !Reads.Lower(Words) ||
                 (!Vertex && Native.Options.ShaderModel() < 50 &&
@@ -885,7 +887,16 @@ namespace Yukari
                 }
                 Trace("Fixed early depth exports removed=%u", Fields);
             }
-            if (Mask.Id())
+            if (Mask.Input())
+            {
+                if (Pipeline.Discard || Raw ||
+                    !Mask.Read(Source, Pipeline.RasterSamples))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                Pipeline.CoverageInput = true;
+            }
+            else if (Mask.Id())
             {
                 if (Pipeline.SeparateAlpha || !Mask.Apply(Source))
                 {
@@ -896,7 +907,8 @@ namespace Yukari
             }
             if (!Vertex && Legacy && (!Coverage::Index(Source,
                     Pipeline.Coverage) ||
-                (Pipeline.Coverage && Pipeline.SeparateAlpha)))
+                (Pipeline.Coverage && (Pipeline.SeparateAlpha ||
+                    Pipeline.CoverageInput))))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }

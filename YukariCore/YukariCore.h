@@ -88,6 +88,7 @@ namespace Yukari
     constexpr uint32_t ColorSlots = 4;
     constexpr uint32_t InputAttachments = 4;
     constexpr uint32_t FirstAttachment = 64;
+    constexpr uint32_t CoverageSlot = FirstAttachment + InputAttachments;
     constexpr uint32_t StorageSlots = BindingCount + StorageImages;
     constexpr uint32_t FirstTexture = StorageSlots;
     constexpr uint32_t PointSlot = 60;
@@ -672,6 +673,8 @@ struct VkPipeline_T : Yukari::StageMap
     uint32_t LoadCount = 0;
     bool AlphaToCoverage = false;
     bool Coverage = false;
+    bool CoverageInput = false;
+    Yukari::ComPtr<IUnknown> CoverageShader;
     Yukari::ResourceSlot Loads[Yukari::InputAttachments];
     bool Strip = false;
     bool PrimitiveRestart = false;

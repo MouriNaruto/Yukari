@@ -1597,6 +1597,10 @@ VkResult Yukari::BindResources(
         BindReadOnly(Native, FirstAttachment + N,
             Constants.Attachments[N].Get());
     }
+    if (Command.CoverageSource)
+    {
+        BindReadOnly(Native, CoverageSlot, Command.CoverageSource);
+    }
     if (Command.CoverageBit)
     {
         auto Result = SetConstants(Native, Constants, BlendSlot,

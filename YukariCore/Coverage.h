@@ -1,7 +1,7 @@
 ﻿/*
  * PROJECT:    Yukari
  * FILE:       Coverage.h
- * PURPOSE:    Per-sample output masks without a PS 4.1 coverage semantic
+ * PURPOSE:    Per-sample masks on profiles without native coverage semantics
  *
  * LICENSE:    The MIT License
  */
@@ -24,9 +24,18 @@ namespace Yukari
     {
     private:
         uint32_t Mask = 0;
+        bool m_Input = false;
 
     public:
-        bool Lower(std::vector<uint32_t>& Words)
+        bool Input() const
+        {
+            return this->m_Input;
+        }
+
+        bool Lower(
+            std::vector<uint32_t>& Words,
+            bool LowerInput,
+            bool LowerOutput)
         {
             bool Early = false;
             for (size_t I = 5; I < Words.size(); I += Words[I] >> 16)
@@ -47,6 +56,17 @@ namespace Yukari
                         return false;
                     }
                     this->Mask = C[1];
+                }
+                if (Op == spv::OpVariable && (C[0] >> 16) == 4 &&
+                    C[2] == this->Mask)
+                {
+                    this->m_Input = C[3] == spv::StorageClassInput;
+                    if (!(this->m_Input ? LowerInput : LowerOutput))
+                    {
+                        this->Mask = 0;
+                        this->m_Input = false;
+                        return true;
+                    }
                 }
             }
             if (!this->Mask)
@@ -110,7 +130,8 @@ namespace Yukari
                 if (Root || Access)
                 {
                     if (!Pointees.count(C[1]) || Code[3] >= 0x3fffff ||
-                        (Root && C[3] != spv::StorageClassOutput))
+                        (Root && !this->m_Input &&
+                            C[3] != spv::StorageClassOutput))
                     {
                         return false;
                     }
@@ -299,6 +320,57 @@ namespace Yukari
             }
             Replay = true;
             Trace("SM4 sample index replay");
+            return true;
+        }
+
+        // SM4 has no PS coverage input. Fetch the current primitive's
+        // rasterized mask before calling the original fragment function.
+        // Use the unmodified position from the signature, not a user value.
+        bool Read(std::string& Source, VkSampleCountFlagBits Samples) const
+        {
+            auto At = Source.rfind(" main(");
+            auto End = Source.find(')', At);
+            auto Call = Source.rfind("\n    frag_main();");
+            if (End >= Call || Call == std::string::npos ||
+                Source.find("YukariCoverage[1]") == std::string::npos ||
+                Source.find("YukariRasterMask") != std::string::npos)
+            {
+                return false;
+            }
+            std::string Position = "YukariRasterMaskPosition";
+            auto Field = Source.find(" : SV_Position;");
+            if (Field < At)
+            {
+                auto Name = Source.rfind(' ', Field - 1) + 1;
+                Position = "stage_input." + Source.substr(Name, Field - Name);
+            }
+            else
+            {
+                std::string Parameter = End == At + 6 ? "" : ", ";
+                Parameter += "float4 " + Position + " : SV_Position";
+                Source.insert(End, Parameter);
+                Call += Parameter.size();
+            }
+            bool Multi = Samples == VK_SAMPLE_COUNT_4_BIT;
+            std::string Texture = Multi ? "Texture2DMS<float4, 4>" :
+                "Texture2D<float4>";
+            std::string Expression = "\n    YukariCoverage[0] = ";
+            auto Count = static_cast<uint32_t>(Samples);
+            for (uint32_t I = 0; I < Count; ++I)
+            {
+                auto Lane = std::to_string(I);
+                auto Coord = Multi ? "int2(" + Position + ".xy), " + Lane :
+                    "int3(" + Position + ".xy, 0)";
+                if (I)
+                {
+                    Expression += " | ";
+                }
+                Expression += "(int(YukariRasterMask.Load(" + Coord +
+                    ").x) << " + Lane + ")";
+            }
+            Source.insert(Call, Expression + ";");
+            Source.insert(0, Texture + " YukariRasterMask : register(t" +
+                std::to_string(CoverageSlot) + ");\n");
             return true;
         }
 

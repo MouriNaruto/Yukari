@@ -1703,9 +1703,77 @@ namespace
         }
     }
 
+    // Capture the geometric coverage of exactly one primitive with the
+    // original vertex shader, scissor, rasterizer and pipeline sample mask.
+    // Depth, stencil, blending, alpha and queries belong to the real draw.
+    VkResult DrawCoverage(
+        VkDevice Device,
+        Yukari::Draw const& Command,
+        VkExtent2D Extent)
+    {
+        auto Pipeline = *Command.State.Pipeline;
+        Pipeline.PixelShader = Pipeline.CoverageShader;
+        Pipeline.BlendState.Reset();
+        Pipeline.DepthState.Reset();
+        Pipeline.StencilTest = false;
+        Pipeline.Blending = false;
+        Pipeline.SeparateAlpha = false;
+        Pipeline.LoadCount = 0;
+        static_cast<Yukari::StageMap&>(Pipeline) = {};
+        VkImage_T Image;
+        Image.Device = Device;
+        Image.Format = VK_FORMAT_R8G8B8A8_UNORM;
+        Image.Size = Extent;
+        Image.Samples = Pipeline.RasterSamples;
+        Image.Usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+            VK_IMAGE_USAGE_SAMPLED_BIT;
+        auto Status = Yukari::CreateTexture(Image);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        VkFramebuffer_T Frame;
+        Frame.Device = Device;
+        Frame.Size = Extent;
+        Frame.Count = 1;
+        Frame.Targets[0].Image = &Image;
+        Frame.Targets[0].View = Image.Target;
+        Yukari::Clear(Frame.Targets[0], {}, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkRenderPass_T::Phase Pass;
+        Pass.Color.attachment = 0;
+        auto Mark = Command;
+        Mark.Samples = nullptr;
+        Mark.Colors[0] = nullptr;
+        Mark.State.Frame = &Frame;
+        Mark.State.Pass = &Pass;
+        Mark.State.Pipeline = &Pipeline;
+        Status = Yukari::ExecuteDraw(Device->Native, Mark);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        VkImageView_T View;
+        View.Image = &Image;
+        View.Count = 1;
+        Status = Yukari::CreateSampleView(View);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        auto Draw = Command;
+        Draw.CoverageSource = View.Sample.Get();
+        Yukari::Trace("Raster coverage t%u samples=%u mask=0x%X",
+            Yukari::CoverageSlot, Image.Samples, Pipeline.SampleMask);
+        return Yukari::ExecuteDraw(Device->Native, Draw);
+    }
+
     VkResult DrawFragments(VkDevice Device, Yukari::Draw const& Command,
         VkExtent2D Extent)
     {
+        if (Command.State.Pipeline->CoverageInput)
+        {
+            return DrawCoverage(Device, Command, Extent);
+        }
         auto const& Writer = Command.State.Pipeline->FragmentWriter;
         if (!Writer)
         {
@@ -1841,7 +1909,8 @@ namespace
                 }
             }
         }
-        bool Ordered = Command.SplitFaces || Packed || Program->FragmentWriter;
+        bool Ordered = Command.SplitFaces || Packed || Program->FragmentWriter ||
+            Program->CoverageInput;
         if (Command.Indexed && Program->PrimitiveRestart && !Program->Strip &&
             Program->Topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
         {

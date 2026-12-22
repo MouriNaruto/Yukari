@@ -529,6 +529,7 @@ namespace Yukari
         IUnknown* List = nullptr;
         IUnknown* Colors[ColorSlots] = {};
         IUnknown* FragmentTarget = nullptr;
+        IUnknown* CoverageSource = nullptr;
         uint64_t* Samples = nullptr;
         uint32_t CoverageBit = 0;
         bool Blit = false;
@@ -910,7 +911,8 @@ namespace Yukari
         VkGraphicsPipelineCreateInfo const& Info,
         _In_ ID3DBlob* Vertex,
         _In_opt_ ID3DBlob* Pixel,
-        VkPipeline_T& Pipeline);
+        VkPipeline_T& Pipeline,
+        _In_opt_ ID3DBlob* MaskCode = nullptr);
     VkResult ExecuteDraw(
         NativeDevice const& Native,
         Draw const& Command);

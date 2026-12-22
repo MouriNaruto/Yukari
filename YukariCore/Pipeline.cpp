@@ -795,6 +795,19 @@ namespace
             Yukari::Trace("Depth rasterization without pixel shader colors=%u",
                 Phase.ColorCount);
         }
+        Yukari::ComPtr<ID3DBlob> Coverage;
+        if (Pipeline.CoverageInput)
+        {
+            constexpr char Mark[] =
+                "float4 main() : SV_Target0 { return 1.0f.xxxx; }";
+            auto Result = Yukari::CompileCached(Device->Native, Cache,
+                Pipeline.CachedOnly, VK_SHADER_STAGE_FRAGMENT_BIT, Mark,
+                sizeof(Mark) - 1, Coverage);
+            if (Result != VK_SUCCESS)
+            {
+                return Result;
+            }
+        }
         VkPipelineVertexInputStateCreateInfo NoFetch = {};
         auto NativeInfo = Info;
         if (!Pipeline.AttributeMask)
@@ -802,7 +815,8 @@ namespace
             NativeInfo.pVertexInputState = &NoFetch;
         }
         return Yukari::CreateGraphicsState(
-            Device->Native, NativeInfo, Vertex.Get(), Pixel.Get(), Pipeline);
+            Device->Native, NativeInfo, Vertex.Get(), Pixel.Get(), Pipeline,
+            Coverage.Get());
     }
 }
 
