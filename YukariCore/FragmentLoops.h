@@ -352,12 +352,14 @@ namespace Yukari
                         !Stack.empty() && (Head == "for (;;)" ||
                             Head == "while (true)" ||
                             Head == "for (; true; )" ||
-                            (Head.starts_with("while (") && Item.Continue) ||
+                            (Head.starts_with("while (") &&
+                                (Item.Continue || Previous == "{")) ||
                             (Head == "do" && (Repeated || Previous == "{" ||
                                 Line == "} while (true);"))))
                     {
-                        // FXC needs a visible exit even for unreachable
-                        // cycles. Return from the enclosing function only
+                        // An empty conditional while has no observable body
+                        // for FXC to keep; X3557 forces an impossible unroll.
+                        // Return from the enclosing function only
                         // for an empty raster domain. A discard followed by
                         // break can leave helper lanes on a live back edge.
                         auto Signature = Stack.front().Statement;
