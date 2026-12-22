@@ -134,6 +134,45 @@ namespace Yukari
         }
     };
 
+    // Vulkan leaves an unwritten Position undefined. A D3D rasterizer
+    // still needs SV_Position, even when no user varyings survive linking.
+    // Supply a clipped position without suppressing vertex execution.
+    inline bool RasterPosition(std::string& Source)
+    {
+        if (Source.find(" : SV_Position;") != std::string::npos)
+        {
+            return true;
+        }
+        auto Entry = Source.rfind(" main(");
+        auto End = Source.find(')', Entry);
+        auto Close = Source.rfind("\n}");
+        if (Entry < 4 || End >= Close || Close == std::string::npos)
+        {
+            return false;
+        }
+        if (!Source.compare(Entry - 4, 4, "void"))
+        {
+            Source.insert(Close, "\n    return float4(2, 2, 0, 1);");
+            Source.insert(End + 1, " : SV_Position");
+            Source.replace(Entry - 4, 4, "float4");
+        }
+        else
+        {
+            auto Struct = Source.find("struct SPIRV_Cross_Output\n");
+            auto Field = Source.find("};", Struct);
+            auto Result = Source.rfind("return stage_output;");
+            if (Field >= Entry || Result <= End || Result >= Close)
+            {
+                return false;
+            }
+            Source.insert(Result, "stage_output.YukariClip = "
+                "float4(2, 2, 0, 1);\n    ");
+            Source.insert(Field, "    float4 YukariClip : SV_Position;\n");
+        }
+        Trace("Undefined vertex position clipped");
+        return true;
+    }
+
     // Above the user locations exposed by all three profiles. The number
     // of physical registers, not this semantic index, limits the signature.
     constexpr uint32_t PointLocation = 63;

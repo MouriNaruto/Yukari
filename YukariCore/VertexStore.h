@@ -101,7 +101,7 @@ void YukariVertexStore(uint Address, uint Data)
         NativeDevice const& Native,
         VkPipelineCache Cache,
         VkPipeline_T const& Pipeline,
-        std::string& Raster,
+        std::string const& Raster,
         ComPtr<ID3DBlob>& Code)
     {
         auto Source = Raster;
@@ -116,21 +116,6 @@ void YukariVertexStore(uint Address, uint Data)
         if (!Args.empty() && Args != "SPIRV_Cross_Input stage_input")
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
-        }
-        // A storage-only shader may leave Position undefined. WARP
-        // cannot rasterize a vertex signature without SV_Position. Give
-        // that undefined result a clipped value; stores still run below.
-        if (Source.find(" : SV_Position;") == std::string::npos)
-        {
-            auto Close = Raster.rfind("\n}");
-            if (Entry < 4 || Raster.compare(Entry - 4, 4, "void") ||
-                End >= Close || Close == std::string::npos)
-            {
-                return VK_ERROR_FEATURE_NOT_PRESENT;
-            }
-            Raster.insert(Close, "\n    return float4(2, 2, 0, 1);");
-            Raster.insert(End + 1, " : SV_Position");
-            Raster.replace(Entry - 4, 4, "float4");
         }
         Source.replace(Entry + 1, 4, "YukariVertexStoreMain");
         Source += R"(

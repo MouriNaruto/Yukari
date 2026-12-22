@@ -1055,6 +1055,11 @@ namespace Yukari
                     return Result;
                 }
             }
+            if (Vertex && (!Pipeline.Discard || Pipeline.VertexWords) &&
+                !RasterPosition(Source))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
             if (Lines)
             {
                 if (Vertex)
