@@ -9,6 +9,7 @@
 #include "Graphics.h"
 #include <cstring>
 #include <string>
+#include <wrl/implements.h>
 
 DXGI_FORMAT Yukari::VertexFormat(VkFormat Format)
 {
@@ -103,12 +104,57 @@ VkResult Yukari::IndexInput::Prepare(Draw const& Command)
     return VK_SUCCESS;
 }
 
+namespace
+{
+    // A cache lock cannot protect a compiler blob's Release in another
+    // thread after pipeline creation. Only the WRL owner is shared. Keep
+    // the compiler's reference private for the lifetime of the DXBC.
+    class SharedBytecode final : public Microsoft::WRL::RuntimeClass<
+        Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+        ID3DBlob>
+    {
+    private:
+        Yukari::ComPtr<ID3DBlob> m_Storage;
+        void* m_Data;
+        SIZE_T m_Size;
+
+    public:
+        explicit SharedBytecode(ID3DBlob* Storage) noexcept :
+            m_Storage(Storage),
+            m_Data(Storage->GetBufferPointer()),
+            m_Size(Storage->GetBufferSize())
+        {
+        }
+
+        LPVOID STDMETHODCALLTYPE GetBufferPointer() override
+        {
+            return this->m_Data;
+        }
+
+        SIZE_T STDMETHODCALLTYPE GetBufferSize() override
+        {
+            return this->m_Size;
+        }
+    };
+}
+
 struct Yukari::CachedShader
 {
     VkShaderStageFlagBits Stage;
     std::string Source;
     ComPtr<ID3DBlob> Code;
     uint64_t Ticket = 0;
+
+    bool Share(ComPtr<ID3DBlob>& Compiled)
+    {
+        this->Code = Microsoft::WRL::Make<SharedBytecode>(Compiled.Get());
+        if (!this->Code)
+        {
+            return false;
+        }
+        Compiled = this->Code;
+        return true;
+    }
 
     size_t Bytes() const
     {
@@ -359,7 +405,10 @@ VkResult Yukari::ComputeCompiler::Compile(
         Match = std::make_shared<CachedShader>();
         Match->Stage = Stage;
         Match->Source.assign(Source, Length);
-        Match->Code = Code;
+        if (!Match->Share(Code))
+        {
+            return VK_SUCCESS;
+        }
         ::Remember(this->Device, Match);
     }
     if (Object && Match)
@@ -408,7 +457,10 @@ VkResult Yukari::CompileCached(
         auto Entry = std::make_shared<CachedShader>();
         Entry->Stage = Stage;
         Entry->Source.assign(Source, Length);
-        Entry->Code = Code;
+        if (!Entry->Share(Code))
+        {
+            return VK_SUCCESS;
+        }
         ::Remember(Object->Device, Entry);
         Object->Insert(Entry);
     }
