@@ -21,6 +21,30 @@ namespace Yukari.Tests
             {
                 CheckDerivative(Code);
             }
+            else if (Model != "5_0" && Is(@"\.multisample_shader_builtin\." +
+                @"sample_mask\.pattern\.\d+_\d+_1\.samples_4$"))
+            {
+                // Both SM4 profiles must read actual primitive coverage.
+                // The mark draws cannot substitute for the application draw.
+                int Marks = Count("Raster coverage t68 samples=4 mask=0xA" + End);
+                Images = 5;
+                Required = Images + Marks;
+                Check(Marks > 0 && Marks == Count("Raster coverage ") &&
+                    Count(Api + " samples=4 mask=0xA" + End) >= 2 * Marks &&
+                    Line(Code + "raster mask=t68 samples=4") &&
+                    Line(Code + @"ld_ms=[1-9]\d*") &&
+                    !Has("SM4 sample coverage lowered"),
+                    "Missing per-primitive sample coverage or mask loads.");
+            }
+            else if (Model == "4_0" &&
+                Is(@"\.multisample\.sampled_image\.\d+x\d+_4\." +
+                    @"(r8g8b8a8_unorm|r32g32b32a32_sfloat)\.samples_4$"))
+            {
+                Required = 5;
+                Check(Line(Code + @"ld_ms=[1-9]\d*") && Blits >= 16 &&
+                    Line("SM4 sample array first=0 layers=4 samples=4 planes=0"),
+                    "Missing four-layer per-sample array projection.");
+            }
             else if (Model == "4_0")
             {
                 return;
