@@ -51,8 +51,56 @@ namespace Yukari.Tests
                 "Missing independent graphics and compute buffer writes.");
         }
 
+        private void CheckStageExecution()
+        {
+            bool Copy = Starts("glsl.logical_copy.") &&
+                (Leaf == "initialized_struct" || Leaf == "undefined_memory");
+            if (Copy || Name == "dEQP-VK.glsl.crash_test.divbyzero_vert")
+            {
+                // The undefined-memory case has no value assertion. Require
+                // the actual GPU point pass and bounded publication too.
+                int Offset = Copy ? 16 : 0;
+                int Words = Copy ? 4 : 20;
+                Check(Draws >= 2 && VertexShaders > 0 && PixelShaders > 0 &&
+                    Line(Api + @" draw vertices=[1-9]\d* instances=" + Words +
+                        @" depth=0 indexed=[01] discard=0") &&
+                    ColorImage(Words, 1, 98) &&
+                    Line($"Vertex store offset={Offset} words={Words} " +
+                        $"published={Words * 4}") && Completions >= 2,
+                    "Missing vertex storage draw or publication.");
+            }
+            else if (Starts("rasterization.") && Is(
+                @"^dEQP-VK\.rasterization\.(interpolation_multisample_4_bit\." +
+                @"(non_strict_)?lines|primitives_multisample_4_bit\." +
+                @"no_stipple\.non_strict_lines)$"))
+            {
+                Check(Line($"Graphics profile=gs_{Model} verified bindings=1") &&
+                    Line(@"Line rectangle viewport=\S+x\S+ samples=4") &&
+                    Has(Api + " samples=4 mask=") && Draws > 0 &&
+                    ImageReads > 0 && Completions > 0,
+                    "Missing multisample line geometry or readback.");
+            }
+            else if (Name ==
+                "dEQP-VK.texture.explicit_lod.2d.formats.r32g32_sfloat_linear")
+            {
+                Check(Has("RG32 float filtering=1 flags=") &&
+                    Line(@"Sample slot=\d+ format=103") && Draws > 0 &&
+                    ImageReads > 0 && Completions > 0,
+                    "Missing RG32 filtering support or sampling draw.");
+            }
+            else if (Name ==
+                "dEQP-VK.glsl.builtin.precision.reflect.highp.vec2")
+            {
+                Check(Line("SM4 ordered reflection projection") &&
+                    StorageShaders > 0 && Calls > 0 && StorageReads == Calls &&
+                    Has(Submit) && Completions >= Calls,
+                    "Missing reflection dispatches or storage readbacks.");
+            }
+        }
+
         private void CheckGraphics()
         {
+            CheckStageExecution();
             int Internal = Swizzles + Blits;
             int Discards = Count(Api + " draw vertices=.* discard=1");
             bool Stencil = Starts("pipeline.monolithic.stencil.nocolor." +
