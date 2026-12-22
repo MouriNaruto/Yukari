@@ -279,7 +279,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
     VkBuffer* pBuffer)
 {
     *pBuffer = VK_NULL_HANDLE;
+    // Capture streams, counters and conditional predicates are ordinary
+    // byte buffers for allocation, binding and transfer. Their usage bits
+    // do not enable any extension commands or device addresses.
     constexpr VkBufferUsageFlags Supported =
+        VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT |
+        VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT |
+        VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT |
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
