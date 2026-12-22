@@ -29,6 +29,7 @@
 #include "StageInterface.h"
 #include "FineDerivatives.h"
 #include "FragmentLoops.h"
+#include "LoopSampling.h"
 #include "FragmentStore.h"
 #include <bit>
 #include <cstring>
@@ -918,9 +919,15 @@ namespace Yukari
                 }
             }
             MakeTailExplicit(Source);
+            if (!Vertex)
+            {
+                FragmentLoops::Gradients(Source);
+            }
             // An enclosing loop can be continued through a switch in
             // either graphics stage, but HLSL rejects the direct jump.
-            FragmentLoops::Lower(Source);
+            FragmentLoops::Lower(Source, Vertex || Early || Raw ?
+                nullptr : &Pipeline.ViewTable);
+            FragmentLoops::ScalarRegion().Lower(Source);
             for (uint32_t N = 0; !Vertex && N < Pipeline.SampleCount; ++N)
             {
                 if (Pipeline.ArrayLength[N] && !LowerPixelArray(Source, N,
@@ -930,7 +937,7 @@ namespace Yukari
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
             }
-            if (Pipeline.SampleCount &&
+            if ((Pipeline.SampleCount || Pipeline.ViewTable) &&
                 !ViewMapping::Apply(Source, Pipeline, false, !Vertex && Legacy))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -948,8 +955,15 @@ namespace Yukari
             }
             ExtendArithmetic(Source);
             ScaleBinary(Source);
-            return CompileCached(Native, Cache, Pipeline.CachedOnly,
+            auto Result = CompileCached(Native, Cache, Pipeline.CachedOnly,
                 Stage.stage, Source.data(), Source.size(), Code);
+            if (!Vertex && Result == VK_ERROR_FEATURE_NOT_PRESENT &&
+                ViewMapping::SingleLevel(Source, Pipeline))
+            {
+                Result = CompileCached(Native, Cache, Pipeline.CachedOnly,
+                    Stage.stage, Source.data(), Source.size(), Code);
+            }
+            return Result;
         }
         catch (std::bad_alloc const&)
         {

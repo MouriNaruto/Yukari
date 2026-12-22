@@ -168,6 +168,31 @@ static bool BoundIndex(std::string& Source, size_t Offset)
 
 static bool RequestLoopHint(std::string& Source, char const* Diagnostic)
 {
+    // In pure fragment code FXC can cycle while optimizing a conditional
+    // array assignment, or lose the fall-through return of a helper. Try
+    // predication without changing the compiler flags or suppressing /WX.
+    if ((::strstr(Diagnostic, "optimization did not converge") ||
+        ::strstr(Diagnostic, "error X4000:")) &&
+        Source.find("void frag_main()") != std::string::npos &&
+        Source.find("[flatten]") == std::string::npos &&
+        Source.find("discard") == std::string::npos &&
+        Source.find(".Sample") == std::string::npos &&
+        Source.find("YukariFragmentRecord") == std::string::npos)
+    {
+        size_t At = 0;
+        bool Changed = false;
+        while ((At = Source.find("\n    if (", At)) != std::string::npos)
+        {
+            At += 5;
+            Source.insert(At, "[flatten] ");
+            Changed = true;
+        }
+        if (Changed)
+        {
+            Yukari::Trace("FXC predicate pure fragment branches");
+            return true;
+        }
+    }
     // Specialization can reduce a loop to zero or one iterations (X3557).
     char const Prefix[] = "): error X3557: loop only executes for ";
     auto Marker = ::strstr(Diagnostic, Prefix);
@@ -271,6 +296,7 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
     constexpr uint32_t Divide = 14;
     constexpr uint32_t FloatToUint = 28;
     constexpr uint32_t LoadMultisample = 46;
+    constexpr uint32_t Loop = 48;
     constexpr uint32_t SampleGradient = 73;
     constexpr uint32_t CustomData = 53;
     constexpr uint32_t Move = 54;
@@ -320,6 +346,7 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
         uint32_t Bank = UINT32_MAX;
         uint32_t Banks = 0;
         uint32_t SampleLoads = 0;
+        uint32_t Loops = 0;
         uint32_t StorageLoads = 0;
         uint32_t StorageStores = 0;
         uint32_t Slopes[2] = {};
@@ -350,6 +377,7 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
                 Yukari::Trace("DXBC %s input=SV_Coverage", Target);
             }
             SampleLoads += Op == LoadMultisample;
+            Loops += Op == Loop;
             StorageLoads += Op == LoadTyped || Op == LoadRaw ||
                 Op == LoadStructured;
             StorageStores += Op == LoadTyped + 1 || Op == LoadRaw + 1 ||
@@ -407,6 +435,10 @@ static void TraceRegisters(ID3DBlob* Code, char const* Target, uint32_t Rows)
                 }
             }
             I += Length;
+        }
+        if (Loops && !::strncmp(Target, "ps_", 3))
+        {
+            Yukari::Trace("DXBC %s loops=%u", Target, Loops);
         }
         if (StorageStores && !::strcmp(Target, "cs_5_0"))
         {

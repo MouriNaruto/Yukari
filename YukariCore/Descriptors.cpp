@@ -859,6 +859,7 @@ struct SamplingTable
 {
     VkSampler_T::Parameters States[Yukari::SamplerSlots];
     uint32_t Views[Yukari::FirstRead][4] = {};
+    uint32_t Raster[4] = {};
 
     void Bind(uint32_t Slot, VkImageView_T const& View)
     {
@@ -923,6 +924,7 @@ static VkResult UploadPointStates(
 {
     static_assert(sizeof(VkSampler_T::Parameters) == 16);
     static_assert(offsetof(SamplingTable, Views) == 16 * Yukari::SamplerSlots);
+    static_assert(offsetof(SamplingTable, Raster) == 16 * 64);
     VkBufferView_T Table;
     Table.Format = VK_FORMAT_R32G32B32A32_UINT;
     Table.Bytes = sizeof(States);
@@ -1790,6 +1792,19 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }
+                if (Pipeline->SingleLevel)
+                {
+                    auto Modes = StateObject->Point.Modes;
+                    if (View->Count != 1 || ((Modes ^ (Modes >> 1)) &
+                        (1u << 14)))
+                    {
+                        Trace("Loop sampling requires one mip and equal "
+                            "minification and magnification filters");
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
+                    Trace("Single-level loop sampling mip=%u linear=%u",
+                        View->Base, (Modes >> 14) & 1u);
+                }
                 auto Texture = Length ? Base + I : Slot;
                 auto Result = ::SampleBinding(*View, Pipeline->FaceViews,
                     Texture, Constants.Views[Texture]);
@@ -1829,6 +1844,8 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
     }
     if (Pipeline->PointMask || Pipeline->ViewTable)
     {
+        Table.Raster[0] = State.Frame->Size.width;
+        Table.Raster[1] = State.Frame->Size.height;
         auto Result = ::UploadPointStates(Native, Pipeline->PointMask,
             Table, Constants.PointStates);
         if (Result != VK_SUCCESS)

@@ -256,6 +256,45 @@ namespace Yukari
         }
 
     public:
+        // A loop with texture-dependent coordinates can require implicit
+        // derivatives in divergent flow (FXC X3570). A single mip and equal
+        // min/mag filters make the footprint immaterial. Both constraints
+        // must be checked against the actual view and sampler at each draw.
+        static bool SingleLevel(String& Source, StageMap& Pipeline)
+        {
+            if (Pipeline.SampleCount != 1 || Pipeline.ArrayLength[0] ||
+                Pipeline.SamplerCount || Pipeline.SeparateImages ||
+                Pipeline.CoordinateMask != 1 ||
+                Source.find("Texture2D<float4> ") == None)
+            {
+                return false;
+            }
+            auto Start = Source.find("void frag_main()\n{");
+            auto At = std::min(Source.find("for (", Start),
+                Source.find("while (", Start));
+            bool Changed = false;
+            while ((At = Source.find(".Sample(", At)) != None)
+            {
+                size_t First;
+                uint32_t State;
+                if (!SamplerRegister(Source, At + 7, First, State) || State ||
+                    Source.compare(First, 15, ", YukariCoords("))
+                {
+                    return false;
+                }
+                auto Close = Delimiter(Source, First + 1, true);
+                if (Close == None)
+                {
+                    return false;
+                }
+                Source.insert(Close, ", 0.0f");
+                Source.insert(At + 7, "Level");
+                Changed = true;
+            }
+            Pipeline.SingleLevel = Changed;
+            return Changed;
+        }
+
         static bool Apply(
             String& Source,
             StageMap& Pipeline,
