@@ -132,6 +132,26 @@ namespace Yukari.Tests
                     Diagnostic += "; " + Cause.Value;
                 }
             }
+            if (Diagnostic.Length == 0 && (Status == "DeviceLost" ||
+                Detail.Contains("VK_ERROR_FEATURE_NOT_PRESENT") ||
+                Result.InnerText.Contains("VK_ERROR_FEATURE_NOT_PRESENT")))
+            {
+                // Keep only a driver diagnostic, never an arbitrary tail
+                // of the loader log, and never change the original status.
+                var Rejections = All(@"(Unsupported buffer bytes=|" +
+                    @"Unsupported image view format=|Layout mismatch mip=|" +
+                    @"SPIR-V translation rejected: |Graphics SPIR-V " +
+                    @"rejected: |Command recording rejected: )[^\r\n]{1,256}");
+                if (Rejections.Count > 0)
+                {
+                    Diagnostic = Rejections[Rejections.Count - 1].Value;
+                }
+                else if (Status == "DeviceLost")
+                {
+                    Diagnostic = Find(@"Command failed type=\d+ result=-?\d+")
+                        .Value;
+                }
+            }
             return (Status + ": " + Result.InnerText + " " + Detail + " " +
                 Diagnostic).TrimEnd();
         }
@@ -238,13 +258,20 @@ namespace Yukari.Tests
                 (Model == "4_1" && Api == "D3D10" ? "1" : "");
             var Level = Model == "5_0" ? "0xB000" :
                 Model == "4_1" ? "0xA100" : "0xA000";
-            Check(Instances > 0 && Devices > 0 &&
-                Has("vkEnumeratePhysicalDevices count=1") &&
-                !Has("Adapter selection failed:") &&
-                Count("Selected " + Selection + End) == Instances &&
-                Count("D3D1[01]CreateDevice") == Native &&
-                Count(Entry + " requested=" + Level + " actual=" + Level + End)
-                    == Native, "Unverified adapter or feature level.");
+            bool Enumerated = Has("vkEnumeratePhysicalDevices count=1");
+            bool Rejected = Has("Adapter selection failed:");
+            int Selections = Count("Selected " + Selection + End);
+            int Creates = Count("D3D1[01]CreateDevice");
+            int Matched = Count(Entry + " requested=" + Level +
+                " actual=" + Level + End);
+            Check(Instances > 0 && Devices > 0 && Enumerated && !Rejected &&
+                Selections == Instances && Creates == Native &&
+                Matched == Native,
+                $"Unverified adapter or feature level: instances={Instances} " +
+                $"devices={Devices} enumerated={Enumerated} " +
+                $"rejected={Rejected} selected={Selections} " +
+                $"native={Creates} matched={Matched} " +
+                $"expected={Entry}/{Level}.");
             Check(Regex.Match(Text, "vkCreateInstance: applicationName: " +
                 "\"deqp\".*apiVersion: ([0-9.]+)").Groups[1].Value == "1.4.0" &&
                 Line(@"vkGetPhysicalDeviceProperties2 core api=1\.1\.0") &&
