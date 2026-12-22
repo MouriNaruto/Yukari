@@ -334,7 +334,7 @@ namespace Yukari.Tests
             Parameter("Attachment", Targets);
             Parameter("Storage", Colors.Intersect(Writable));
             Parameter("Filterable", Targets.Where(Name =>
-                !Regex.IsMatch(Name, @"_[us]int(_|$)|^r32g32_sfloat$")));
+                !Regex.IsMatch(Name, @"_[us]int(_|$)")));
             Declaration(Formats,
                 @"if\s*\(pFormatProperties->optimalTilingFeatures" +
                 @"\)\s*\{\s*pFormatProperties->optimalTilingFeatures\s*\|=" +
@@ -362,8 +362,11 @@ namespace Yukari.Tests
                 @"\)\s*\{[^{}]+~\(VK_FORMAT_FEATURE_BLIT_SRC_BIT\s*\|\s*" +
                 @"VK_FORMAT_FEATURE_BLIT_DST_BIT\);");
             Capabilities.Add("DepthBlit", All);
-            Declaration(Formats, @"if\s*\(!Integer\s*&&\s*format\s*!=\s*" +
-                @"VK_FORMAT_R32G32_SFLOAT\)\s*\{[^{}]*" +
+            // Native filtering is probed at device creation. Keep every
+            // applicable case in the offline plan even on a limited adapter.
+            Declaration(Formats, @"if\s*\(!Integer\s*&&\s*\(format\s*!=\s*" +
+                @"VK_FORMAT_R32G32_SFLOAT\s*\|\|\s*" +
+                @"physicalDevice->Samples\.LinearRG\)\)\s*\{[^{}]*" +
                 @"VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;");
             Capabilities.Add("LinearFiltering", All);
             // Linear copies require both transfer bits. BGRA may use a

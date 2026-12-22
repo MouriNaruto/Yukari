@@ -763,7 +763,11 @@ namespace Yukari
     // Four samples are optional in the underlying API. Probe each typed
     // view at FL10_0, including the SRV used for explicit shader resolves.
     template<typename Device>
-    void ProbeSamples(Device* Object, NativeDevice& Native, uint32_t Load)
+    void ProbeSamples(
+        Device* Object,
+        NativeDevice& Native,
+        uint32_t Load,
+        uint32_t Sample)
     {
         auto& Caps = Native.Samples;
         Caps.Color = Caps.Depth = Caps.Integer = true;
@@ -793,10 +797,16 @@ namespace Yukari
             }
             UINT Levels = 0;
             UINT Flags = 0;
+            bool Supported = SUCCEEDED(Object->CheckFormatSupport(Read,
+                &Flags));
+            if (Format == VK_FORMAT_R32G32_SFLOAT)
+            {
+                Caps.LinearRG = Supported && (Flags & Sample) != 0;
+                Trace("RG32 float filtering=%u flags=0x%X",
+                    Caps.LinearRG ? 1u : 0u, Flags);
+            }
             Caps.Four[N] = SUCCEEDED(Object->CheckMultisampleQualityLevels(
-                Type, 4, &Levels)) && Levels &&
-                SUCCEEDED(Object->CheckFormatSupport(Read, &Flags)) &&
-                (Flags & Load) != 0;
+                Type, 4, &Levels)) && Levels && Supported && (Flags & Load);
             if (Stencil)
             {
                 Caps.Stencil = Caps.Four[N] &&

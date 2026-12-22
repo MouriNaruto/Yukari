@@ -48,7 +48,8 @@ HRESULT Yukari::CreateNativeDevice(
         D3D11_FORMAT_SUPPORT_RENDER_TARGET | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
     Native.Bgra = SUCCEEDED(Device->CheckFormatSupport(
         DXGI_FORMAT_B8G8R8A8_UNORM, &Flags)) && (Flags & Required) == Required;
-    ProbeSamples(Device.Get(), Native, D3D11_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
+    ProbeSamples(Device.Get(), Native, D3D11_FORMAT_SUPPORT_MULTISAMPLE_LOAD,
+        D3D11_FORMAT_SUPPORT_SHADER_SAMPLE);
     ComPtr<ID3D11DeviceContext> Context;
     Device->GetImmediateContext(Context.GetAddressOf());
     Native.Commands = Context;

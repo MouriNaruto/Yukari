@@ -477,7 +477,8 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
         pFormatProperties->optimalTilingFeatures =
             VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-        if (!Integer && format != VK_FORMAT_R32G32_SFLOAT)
+        if (!Integer && (format != VK_FORMAT_R32G32_SFLOAT ||
+            physicalDevice->Samples.LinearRG))
         {
             pFormatProperties->optimalTilingFeatures |=
                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;

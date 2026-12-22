@@ -80,7 +80,8 @@ HRESULT Yukari::CreateNativeDevice(
         D3D10_FORMAT_SUPPORT_RENDER_TARGET | D3D10_FORMAT_SUPPORT_SHADER_SAMPLE;
     Native.Bgra = SUCCEEDED(Device->CheckFormatSupport(
         DXGI_FORMAT_B8G8R8A8_UNORM, &Flags)) && (Flags & Required) == Required;
-    ProbeSamples(Device.Get(), Native, D3D10_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
+    ProbeSamples(Device.Get(), Native, D3D10_FORMAT_SUPPORT_MULTISAMPLE_LOAD,
+        D3D10_FORMAT_SUPPORT_SHADER_SAMPLE);
     Native.Commands = Device;
     D3D10_QUERY_DESC Description = {};
     Description.Query = D3D10_QUERY_EVENT;

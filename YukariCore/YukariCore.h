@@ -203,6 +203,7 @@ namespace Yukari
         bool Depth = false;
         bool Integer = false;
         bool Stencil = false;
+        bool LinearRG = false;
     };
 
     struct DeviceOptions

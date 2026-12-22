@@ -293,7 +293,7 @@
                      $1select_bias_3_1" />
     <_CtsGroup Include="pipeline.monolithic.sampler.view_type"
                List="pipeline/monolithic/sampler" Requires="LinearFiltering"
-               Pattern="\w+\.format\.(d16_unorm|d32_sfloat|r32(g32b32a32)?
+               Pattern="\w+\.format\.(d16_unorm|d32_sfloat|r32(g32(b32a32)?)?
                         _sfloat)\.((min|mag)_filter|mipmap)\.linear(\.lod\.
                         \w+)?"
                Replace=".linear" With=".nearest" />
@@ -371,7 +371,7 @@
     <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats"
                List="api" Requires="LinearFiltering"
                Pattern="(color\.[123]d|generate_mipmaps\.\w+\.\w+)\.
-                        r32(g32b32a32)?_sfloat\.(\w+\.)?(general|optimal)
+                        r32(g32(b32a32)?)?_sfloat\.(\w+\.)?(general|optimal)
                         _(general|optimal)_linear(_stripes_[xyz])?"
                Replace="_linear" With="_nearest" />
     <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats"
