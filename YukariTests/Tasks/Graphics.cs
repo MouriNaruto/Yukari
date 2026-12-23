@@ -162,8 +162,85 @@ namespace Yukari.Tests
             return Depth;
         }
 
+        private void CheckDrawCount()
+        {
+            if (!Starts("draw.renderpass.indirect_draw.") ||
+                !Is(@"\.(indirect_draw_((param_)?count|multiview)|" +
+                    @"indexed_draw_count_clamping)"))
+            {
+                return;
+            }
+            bool Clamp = Name.Contains(".indexed_draw_count_clamping.");
+            bool Indexed = Name.Contains(".indexed");
+            bool Empty = Leaf.EndsWith("_count_0");
+            bool Parameter = Name.Contains(".indirect_draw_param_count");
+            bool Instanced = Name.Contains("_instanced.no_first_instance.");
+            int Expected = Clamp ? 4 : Empty ? 0 : 1;
+            int Value = Clamp ? 4096 : Parameter && !Instanced ? 3 :
+                Empty && !Parameter ? 0 : 1;
+            int Maximum = Clamp ? 4 : Parameter ? Expected : 3;
+            int Stride = Indexed ? 40 : 32;
+            var Reads = All(@"Draw count offset=(\d+) value=(\d+) max=(\d+) " +
+                @"stride=(\d+) draws=(\d+) indexed=(\d+)" + End);
+            Check(Reads.Count == 2 && Reads.Cast<Match>().All(Item =>
+                Number(Item, 1) == (Clamp ? 0 : 12) &&
+                Number(Item, 2) == Value && Number(Item, 3) == Maximum &&
+                Number(Item, 4) == Stride && Number(Item, 5) == Expected &&
+                Number(Item, 6) == (Indexed ? 1 : 0)) &&
+                Count("Indirect draw indexed=") == 2 * Expected &&
+                (Empty || Draws >= 2 * Expected) && ImageReads > 0 &&
+                Completions > 0, "Missing execution-time indirect count.");
+            if (Name.Contains("_data_from_compute"))
+            {
+                var Writes = All(Readback + @"[1-9]\d*" + End);
+                Check(Calls >= 2 && Writes.Count >= 2 &&
+                    Writes[1].Index < Reads[0].Index &&
+                    Line(Readback + "16"),
+                    "Missing generation of indirect arguments and count.");
+            }
+        }
+
+        private void CheckDepthStencilWork()
+        {
+            bool Transfer = Starts("api.copy_and_blit.core.blit_image." +
+                "all_formats.depth_stencil.2d.d32_sfloat_s8_uint_");
+            if (Transfer)
+            {
+                Check(Line("Depth stencil blit aspects=2") &&
+                    Line("Depth stencil blit aspects=4") && ImageReads >= 2,
+                    "Missing independent depth or stencil transfers.");
+            }
+            if (!Transfer && (!Starts("renderpasses.") ||
+                !Name.Contains(".low_resolution_z.")))
+            {
+                return;
+            }
+            bool Second = Starts("renderpasses.renderpass2.");
+            bool Blit = Transfer || Leaf == "blit_invalidates" ||
+                Is(Second ? @"\.fuzz\.(12|14)$" : @"\.fuzz\.[4578]$");
+            if (Blit)
+            {
+                Check(Line("Depth stencil blit aspects=6") &&
+                    Line("Stencil bitplanes=8") &&
+                    Count("Blit from=130 to=130 filter=0 ") >= 10 &&
+                    Blits >= 10 && Completions > 0,
+                    "Missing combined depth/stencil blit.");
+            }
+            if (Leaf == "atomics" || Name.EndsWith(Second ?
+                ".fuzz.14" : ".fuzz.15"))
+            {
+                Check(Line("Fragment counter offset=36 delta=1") &&
+                    Line("Fragment counter published offset=36 " +
+                        @"covered=[1-9]\d*") &&
+                    Line(Readback + "4") && Calls > 0 && DepthDraws > 0 &&
+                    Completions > 0, "Missing fragment counter update.");
+            }
+        }
+
         private void CheckGraphics()
         {
+            CheckDepthStencilWork();
+            CheckDrawCount();
             CheckStageExecution();
             bool ViewDepth = CheckViewExecution();
             int Internal = Swizzles + Blits;

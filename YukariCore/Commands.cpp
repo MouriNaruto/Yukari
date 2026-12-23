@@ -3317,6 +3317,11 @@ struct Yukari::QueueWork
                         Yukari::BlitImage(*Blit) : VK_ERROR_DEVICE_LOST;
                     if (Result == VK_SUCCESS)
                     {
+                        if (Blit->Source->Stencil())
+                        {
+                            Yukari::Trace("Depth stencil blit aspects=%u",
+                                Blit->Region.srcSubresource.aspectMask);
+                        }
                         Yukari::Trace("Image blit complete srcMip=%u dstMip=%u",
                             From, To);
                     }

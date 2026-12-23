@@ -11,6 +11,20 @@ namespace Yukari.Tests
     {
         private void CheckWork()
         {
+            if (Starts("pipeline.monolithic.creation_cache_control." +
+                "compute_pipelines.duplicate_single_recreate_"))
+            {
+                // These are creation-only cases. Require both the original
+                // reflected program and reuse, not a fictitious dispatch.
+                int Explicit = Leaf.EndsWith("_explicit_caching") ? 1 : 0;
+                var Original = Find("Compute profile=" + Profile +
+                    " verified local=64,1,1 storage=1 ");
+                var Hit = Find($"Compute template hit explicit={Explicit}" +
+                    End);
+                Check(Original.Success && Hit.Success &&
+                    Original.Index < Hit.Index,
+                    "Missing validated compute program or cache reuse.");
+            }
             if (Starts("compute.pipeline.device_group."))
             {
                 Check(Has("Compute uniform slot=") && Has(Submit) &&
