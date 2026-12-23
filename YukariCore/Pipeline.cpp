@@ -830,7 +830,17 @@ namespace
                 return Result;
             }
         }
-        if (Pipeline.FragmentWriter)
+        bool Counter = Pipeline.FragmentCounter != UINT32_MAX;
+        if (Counter)
+        {
+            if (Pipeline.InputCount || Pipeline.VertexWriter ||
+                Pipeline.LoadCount || !Color || Pipeline.SampleCount ||
+                Pipeline.VertexMap.SampleCount)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+        }
+        else if (Pipeline.FragmentWriter)
         {
             bool Image = Pipeline.FragmentWriter->Output.Image != 0;
             if (!Phase.CanRecordFragment(Image) || Pipeline.InputCount ||
@@ -859,7 +869,7 @@ namespace
                     "colors=%u", Phase.ColorCount);
             }
         }
-        if (Pipeline.CoverageInput)
+        if (Pipeline.CoverageInput || Counter)
         {
             constexpr char Mark[] =
                 "float4 main() : SV_Target0 { return 1.0f.xxxx; }";

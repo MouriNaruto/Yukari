@@ -1796,9 +1796,45 @@ namespace
         }
     }
 
-    // Capture the geometric coverage of exactly one primitive with the
-    // original vertex shader, scissor, rasterizer and pipeline sample mask.
-    // Depth, stencil, blending, alpha and queries belong to the real draw.
+    VkResult DrawCounter(VkDevice Device, Yukari::Draw const& Command,
+        uint64_t Covered)
+    {
+        auto Result = Yukari::ExecuteDraw(Device->Native, Command);
+        if (Result != VK_SUCCESS || !Covered)
+        {
+            return Result;
+        }
+        auto Program = Command.State.Pipeline;
+        auto Offset = Program->FragmentCounter;
+        auto const& Writer = *Program->FragmentWriter;
+        Yukari::ComputeBindings Bindings;
+        auto& Span = Bindings.Output;
+        Result = Yukari::TransferFragmentOutput(Command.State, Span, false);
+        if (Result != VK_SUCCESS || Offset >= Span.Bytes)
+        {
+            return Result;
+        }
+        Span.Data += Offset;
+        Span.Bytes = sizeof(uint32_t);
+        Bindings.Inputs[0] = Span;
+        auto& Info = Bindings.Info;
+        Info.Groups[0] = Info.Groups[1] = Info.Groups[2] = 1;
+        Info.Writable = 1;
+        Info.Bytes[0] = Span.Bytes;
+        Info.Scalars = Writer.Scalars;
+        Info.Scalars.Words[1] = static_cast<uint32_t>(Covered);
+        Result = Yukari::Dispatch(Device->Native, Writer, Bindings, 1, 1, 1);
+        if (Result == VK_SUCCESS)
+        {
+            Yukari::Trace("Fragment counter published offset=%u covered=%llu",
+                Offset, Covered);
+        }
+        return Result;
+    }
+
+    // Use the original vertex shader, scissor, rasterizer and sample mask.
+    // Late depth/stencil tests, blending and application queries belong to
+    // the real draw, not the isolated geometric coverage pass.
     VkResult DrawCoverage(
         VkDevice Device,
         Yukari::Draw const& Command,
@@ -1834,8 +1870,10 @@ namespace
         Yukari::Clear(Frame.Targets[0], {}, VK_IMAGE_ASPECT_COLOR_BIT);
         VkRenderPass_T::Phase Pass;
         Pass.Color.attachment = 0;
+        bool Counter = Pipeline.FragmentCounter != UINT32_MAX;
+        uint64_t Covered = 0;
         auto Mark = Command;
-        Mark.Samples = nullptr;
+        Mark.Samples = Counter ? &Covered : nullptr;
         Mark.Colors[0] = nullptr;
         Mark.State.Frame = &Frame;
         Mark.State.Pass = &Pass;
@@ -1844,6 +1882,10 @@ namespace
         if (Status != VK_SUCCESS)
         {
             return Status;
+        }
+        if (Counter)
+        {
+            return DrawCounter(Device, Command, Covered);
         }
         VkImageView_T View;
         View.Image = &Image;
@@ -1863,7 +1905,8 @@ namespace
     VkResult DrawFragments(VkDevice Device, Yukari::Draw const& Command,
         VkExtent2D Extent)
     {
-        if (Command.State.Pipeline->CoverageInput)
+        if (Command.State.Pipeline->CoverageInput ||
+            Command.State.Pipeline->FragmentCounter != UINT32_MAX)
         {
             return DrawCoverage(Device, Command, Extent);
         }
@@ -2009,8 +2052,8 @@ namespace
                 }
             }
         }
-        bool Ordered = Command.SplitFaces || Packed || Program->FragmentWriter ||
-            Program->CoverageInput;
+        bool Ordered = Command.SplitFaces || Packed || Program->CoverageInput ||
+            (Program->FragmentWriter && Program->FragmentCounter == UINT32_MAX);
         if (Command.Indexed && Program->PrimitiveRestart && !Program->Strip &&
             Program->Topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
         {

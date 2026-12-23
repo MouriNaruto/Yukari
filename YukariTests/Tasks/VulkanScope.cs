@@ -242,6 +242,9 @@ namespace Yukari.Tests
                     All : 0;
             Capabilities.Add("GroupEnumeration", Promoted);
             var Dispatch = Read(Directory, "Dispatch.cpp");
+            Declaration(Read(Directory, "FragmentStore.h"),
+                @"VkResult\s+LowerFragmentCounter\(");
+            Capabilities.Add("FragmentCounter", All);
             if (Extensions.ContainsKey("VK_KHR_multiview"))
             {
                 var Views = Declaration(Header, @"\bMaxViews\s*=\s*(\d+);");

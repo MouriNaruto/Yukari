@@ -1004,7 +1004,22 @@ namespace Yukari
                 Trace("Unsupported vertex storage write");
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            if (!Vertex && (Raw == 1 || ImageOutput.Image))
+            if (!Vertex && Raw == 1 &&
+                Source.find("YukariBinding0.InterlockedAdd(") !=
+                    std::string::npos)
+            {
+                if (!RelaxedFragmentAdd(Module->Words(), Module->WordCount))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                auto Status = LowerFragmentCounter(Layout.Device, Cache,
+                    Buffers[0], Pipeline, Source);
+                if (Status != VK_SUCCESS)
+                {
+                    return Status;
+                }
+            }
+            else if (!Vertex && (Raw == 1 || ImageOutput.Image))
             {
                 auto Status = LowerFragmentStore(Layout.Device, Cache,
                     ImageOutput.Image ? ImageOutput : Buffers[0], Pipeline,

@@ -9,9 +9,141 @@
 #pragma once
 
 #include "ComputeStorage.h"
+#include <charconv>
 
 namespace Yukari
 {
+    // One relaxed add per invocation, with no observation of the old value.
+    // Stronger ordering and explicit early tests cannot use the reduction.
+    inline bool RelaxedFragmentAdd(uint32_t const* Words, size_t Count)
+    {
+        uint32_t Semantics = 0;
+        for (size_t I = 5; I < Count; I += Words[I] >> 16)
+        {
+            auto Code = Words + I;
+            auto Length = Code[0] >> 16;
+            if (!Length || Length > Count - I)
+            {
+                return false;
+            }
+            auto Op = static_cast<spv::Op>(Code[0] & 0xffff);
+            if (Op == spv::OpExecutionMode && Length >= 3 &&
+                Code[2] == spv::ExecutionModeEarlyFragmentTests)
+            {
+                return false;
+            }
+            if (Op == spv::OpAtomicIAdd)
+            {
+                if (Semantics || Length != 7)
+                {
+                    return false;
+                }
+                Semantics = Code[5];
+            }
+        }
+        for (size_t I = 5; Semantics && I < Count; I += Words[I] >> 16)
+        {
+            auto Code = Words + I;
+            if (Code[0] == ((4u << 16) | spv::OpConstant) &&
+                Code[2] == Semantics)
+            {
+                return !Code[3];
+            }
+        }
+        return false;
+    }
+
+    inline VkResult LowerFragmentCounter(
+        VkDevice Device,
+        VkPipelineCache Cache,
+        ResourceSlot const& Slot,
+        VkPipeline_T& Pipeline,
+        std::string& Source)
+    {
+        constexpr char Entry[] = "void frag_main()\n{\n";
+        constexpr char Type[] = "    uint ";
+        constexpr char Add[] = " = 0u;\n    YukariBinding0.InterlockedAdd(";
+        auto Body = Source.find(Entry);
+        auto Call = Source.find(Add);
+        if (Body >= Call || Call == std::string::npos || Slot.Half ||
+            Pipeline.Discard || Pipeline.Coverage || Pipeline.CoverageInput ||
+            Pipeline.RasterSamples != VK_SAMPLE_COUNT_1_BIT ||
+            Device->Native.Compute == ComputeMode::Unavailable ||
+            Source.find("discard") != std::string::npos ||
+            Source.find(".Interlocked", Call + sizeof(Add)) !=
+                std::string::npos)
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        // Cross emits the dead return temporary directly before the call.
+        auto First = Body + sizeof(Entry) - 1;
+        auto Begin = First + sizeof(Type) - 1;
+        if (Begin >= Call || Source.compare(First, sizeof(Type) - 1, Type))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        auto Name = Source.substr(Begin, Call - Begin);
+        auto End = Source.data() + Source.size();
+        uint32_t Offset = 0;
+        auto Address = std::from_chars(Source.data() + Call + sizeof(Add) - 1,
+            End, Offset);
+        if (Name.empty() || Name.find_first_not_of("_0123456789") !=
+            std::string::npos || Address.ec != std::errc() || Offset % 4 ||
+            Offset >= MaxStorageBytes || End - Address.ptr < 2 ||
+            ::memcmp(Address.ptr, ", ", 2))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        uint32_t Delta = 0;
+        auto Value = std::from_chars(Address.ptr + 2, End, Delta);
+        auto Tail = "u, " + Name + ");\n";
+        auto At = Value.ptr - Source.data();
+        if (Value.ec != std::errc() || Source.compare(At, Tail.size(), Tail) ||
+            Source.find(Name, At + Tail.size()) != std::string::npos)
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        Source.erase(First, At + Tail.size() - First);
+        // A single GPU invocation combines the previous word with the
+        // primitive coverage accumulated by the hardware occlusion query.
+        std::string Increment = R"(
+Buffer<uint> YukariData0 : register(t0);
+RWByteAddressBuffer YukariOutput : register(u0);
+void comp_main()
+{
+    uint Sum = YukariData0[0] + YukariSpecBits[0].x * YukariSpecBits[0].y;
+    YukariOutput.Store(0u, Sum);
+}
+[numthreads(1, 1, 1)]
+void main()
+{
+    comp_main();
+}
+)";
+        if (Device->Native.Compute == ComputeMode::IndependentVertices &&
+            !LowerPointStore(Increment))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        auto Writer = std::make_shared<VkPipeline_T>();
+        Writer->LocalSizeX = Writer->LocalSizeY = 1;
+        Writer->Storage = true;
+        Writer->InputCount = 1;
+        Writer->Output = Writer->Inputs[0] = Slot;
+        Writer->Scalars.Words[0] = Delta;
+        std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
+        auto Result = CreateComputeShader(
+            { Device, Cache, Pipeline.CachedOnly }, Increment.data(),
+            Increment.size(), *Writer);
+        if (Result == VK_SUCCESS)
+        {
+            Pipeline.FragmentCounter = Offset;
+            Pipeline.FragmentWriter = std::move(Writer);
+            Trace("Fragment counter offset=%u delta=%u", Offset, Delta);
+        }
+        return Result;
+    }
+
     // One terminal write into a storage image and no color outputs. Reuse
     // the compute format codec, including its coordinate and bounds checks.
     // The sole attachment records address, low word, validity and high word.

@@ -542,6 +542,11 @@
                Pattern="low_resolution_z\.
                         (cross_renderpass\.clear_invalidates|
                          fuzz\.(1|9|14))" />
+    <!-- These two registrations use only unconditional, fixed-address
+         counters; they do not require a general storage implementation. -->
+    <_CtsGroup Include="renderpasses.renderpass1.suballocation.low_resolution_z"
+               List="renderpasses" Requires="FragmentCounter" Count="2"
+               Pattern="fragment_shader\.atomics|fuzz\.15" />
     <!-- Replay the factory separately for each seed. The second generation
          also has copy/clear-only cases not implied by the legacy siblings. -->
     <_CtsGroup Include="renderpasses.renderpass1.suballocation.low_resolution_z"
