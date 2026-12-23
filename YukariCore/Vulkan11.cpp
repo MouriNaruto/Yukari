@@ -97,6 +97,11 @@ namespace
                     Next);
                 Info->prefersDedicatedAllocation = VK_FALSE;
                 Info->requiresDedicatedAllocation = VK_FALSE;
+                auto const& Data = Requirements->memoryRequirements;
+                Yukari::Trace("Dedicated requirements bytes=%llu "
+                    "types=0x%X prefers=%u requires=%u", Data.size,
+                    Data.memoryTypeBits, Info->prefersDedicatedAllocation,
+                    Info->requiresDedicatedAllocation);
             }
         }
     }
@@ -250,6 +255,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorUpdateTemplate(
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     Template->Count = pCreateInfo->descriptorUpdateEntryCount;
+    Yukari::Trace("Descriptor template created entries=%u", Template->Count);
     ::memcpy(Template->Entries(), pCreateInfo->pDescriptorUpdateEntries, Bytes);
     *pDescriptorUpdateTemplate = Yukari::ToHandle<VkDescriptorUpdateTemplate>(
         Template);

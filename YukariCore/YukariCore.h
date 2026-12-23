@@ -485,6 +485,8 @@ struct VkDevice_T
 struct VkDeviceMemory_T
 {
     VkDevice Device = nullptr;
+    VkBuffer DedicatedBuffer = VK_NULL_HANDLE;
+    VkImage DedicatedImage = VK_NULL_HANDLE;
     Yukari::NativeBuffer Parts[Yukari::BufferParts];
     uint8_t* Host = nullptr;
     uint32_t Size = 0;

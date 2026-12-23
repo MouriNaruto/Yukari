@@ -111,6 +111,51 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
             pAllocateInfo->allocationSize);
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
+    VkBuffer Buffer = VK_NULL_HANDLE;
+    VkImage Image = VK_NULL_HANDLE;
+    auto Next = static_cast<VkBaseInStructure const*>(pAllocateInfo->pNext);
+    for (; Next; Next = Next->pNext)
+    {
+        if (Next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO)
+        {
+            auto Info = reinterpret_cast<VkMemoryDedicatedAllocateInfo const*>(
+                Next);
+            Buffer = Info->buffer;
+            Image = Info->image;
+        }
+        if (Next->sType == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
+        {
+            auto Info = reinterpret_cast<VkExportMemoryAllocateInfo const*>(
+                Next);
+            if (Info->handleTypes)
+            {
+                return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+            }
+            Yukari::Trace("Memory export handleTypes=0");
+        }
+    }
+    if (Buffer || Image)
+    {
+        if (Buffer && Image)
+        {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        VkMemoryRequirements Requirements = {};
+        if (Buffer)
+        {
+            ::vkGetBufferMemoryRequirements(device, Buffer, &Requirements);
+        }
+        else
+        {
+            ::vkGetImageMemoryRequirements(device, Image, &Requirements);
+        }
+        if (pAllocateInfo->allocationSize < Requirements.size ||
+            !(Requirements.memoryTypeBits &
+                (1u << pAllocateInfo->memoryTypeIndex)))
+        {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+    }
     auto Memory = Yukari::Allocate<VkDeviceMemory_T>(pAllocator);
     if (!Memory)
     {
@@ -174,6 +219,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
         }
     }
     Memory->Size = Size;
+    Memory->DedicatedBuffer = Buffer;
+    Memory->DedicatedImage = Image;
+    if (Buffer || Image)
+    {
+        Yukari::Trace("Dedicated %s allocation bytes=%u type=%u",
+            Buffer ? "buffer" : "image", Size, pAllocateInfo->memoryTypeIndex);
+    }
     Yukari::Trace("Native allocation bytes=%u reserved=%u total=%llu type=%u",
         Size, Reserved, Used + Reserved, pAllocateInfo->memoryTypeIndex);
     *pMemory = Yukari::ToHandle<VkDeviceMemory>(Memory);
@@ -372,6 +424,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(
     auto Memory = Yukari::FromHandle<VkDeviceMemory_T>(memory);
     if (!Buffer || Buffer->Device != device || Buffer->Memory ||
         !Memory || Memory->Device != device || Memory->Lazy ||
+        Memory->DedicatedImage ||
+        (Memory->DedicatedBuffer &&
+            (Memory->DedicatedBuffer != buffer || memoryOffset)) ||
         memoryOffset % 4 ||
         memoryOffset >= Memory->Size ||
         ::BindingBytes(*Buffer) > Memory->Size - memoryOffset)
@@ -380,6 +435,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(
     }
     Buffer->Memory = Memory;
     Buffer->Offset = static_cast<uint32_t>(memoryOffset);
+    if (Memory->DedicatedBuffer)
+    {
+        Yukari::Trace("Dedicated buffer bound bytes=%u", Buffer->Size);
+    }
     Yukari::Trace("Bind offset=%u bytes=%u", Buffer->Offset, Buffer->Size);
     return VK_SUCCESS;
 }

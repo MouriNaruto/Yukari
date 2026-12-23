@@ -1666,7 +1666,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
     VkMemoryRequirements Requirements = {};
     ::vkGetImageMemoryRequirements(device, image, &Requirements);
     if (Image->Device != device || Image->Texture || Image->Backing ||
-        Memory->Device != device ||
+        Memory->Device != device || Memory->DedicatedBuffer ||
+        (Memory->DedicatedImage &&
+            (Memory->DedicatedImage != image || memoryOffset)) ||
         (Memory->Lazy && !(Requirements.memoryTypeBits &
             (1u << Yukari::LazyMemory))) ||
         (Image->Linear && !Memory->HostVisible) ||
@@ -1773,6 +1775,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(
         Handle->Backing = std::move(Backing);
         Yukari::Trace("Image alias created offset=%u bytes=%llu",
             Image->Offset, Requirements.size);
+    }
+    if (Memory->DedicatedImage)
+    {
+        Yukari::Trace("Dedicated image bound bytes=%llu", Requirements.size);
     }
     Yukari::Trace("Bind image format=%u %ux%u offset=%u levels=%u layers=%u",
         Image->Format, Image->Size.width, Image->Size.height, Image->Offset,

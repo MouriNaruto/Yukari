@@ -171,6 +171,8 @@ VKAPI_ATTR void VKAPI_CALL vkGetDescriptorSetLayoutSupport(
     VkDescriptorSetLayout_T Description = {};
     pSupport->supported = ::DescribeLayout(pCreateInfo, Description) ==
         VK_SUCCESS ? VK_TRUE : VK_FALSE;
+    Yukari::Trace("Descriptor support bindings=%u supported=%u",
+        pCreateInfo->bindingCount, pSupport->supported);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(
@@ -364,8 +366,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateDescriptorSets(
             {
                 pDescriptorSets[N] = VK_NULL_HANDLE;
             }
-            return Full ? VK_ERROR_OUT_OF_POOL_MEMORY :
-                VK_ERROR_OUT_OF_HOST_MEMORY;
+            if (Full)
+            {
+                Yukari::Trace("Descriptor pool exhausted requested=%u "
+                    "capacity=%u rolledBack=%u", Count, Pool->Capacity, Index);
+                return VK_ERROR_OUT_OF_POOL_MEMORY;
+            }
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
         Set->Next = Pool->First;
         Pool->First = Set;

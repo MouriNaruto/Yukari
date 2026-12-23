@@ -70,6 +70,8 @@ namespace
                 VkPhysicalDeviceMaintenance3Properties>(Next);
             Limits.maxPerSetDescriptors = Yukari::DescriptorSlots;
             Limits.maxMemoryAllocationSize = Yukari::MaxResourceBytes;
+            Yukari::Trace("Maintenance3 descriptors=%u allocation=%llu",
+                Limits.maxPerSetDescriptors, Limits.maxMemoryAllocationSize);
             break;
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES:
@@ -90,6 +92,9 @@ namespace
                 Group.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 Group.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT |
                     VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+                Yukari::Trace("Subgroup width=%u stages=%u operations=%u",
+                    Group.subgroupSize, Group.supportedStages,
+                    Group.supportedOperations);
             }
             break;
         }
@@ -150,7 +155,11 @@ static void QueryFeatures(
                 Next);
             break;
         default:
-            break;
+            continue;
+        }
+        if (Next == pFeatures->pNext && !Next->pNext)
+        {
+            Yukari::Trace("Single feature query type=%u", Next->sType);
         }
     }
 }
