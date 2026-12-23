@@ -391,10 +391,13 @@ namespace Yukari.Tests
                 "Review depth/stencil sampling support.");
             Capabilities.Add("SampledDepthStencil", All);
             Declaration(Formats,
+                @"VK_FORMAT_FEATURE_BLIT_SRC_BIT\s*\|\s*" +
+                @"VK_FORMAT_FEATURE_BLIT_DST_BIT\s*\|");
+            Declaration(Formats,
                 @"if\s*\(format == VK_FORMAT_D32_SFLOAT_S8_UINT" +
-                @"\)\s*\{[^{}]+~\(VK_FORMAT_FEATURE_BLIT_SRC_BIT\s*\|\s*" +
-                @"VK_FORMAT_FEATURE_BLIT_DST_BIT\);");
+                @"\)\s*\{\s*return;\s*\}");
             Capabilities.Add("DepthBlit", All);
+            Capabilities.Add("DepthStencilBlit", All);
             // Native filtering is probed at device creation. Keep every
             // applicable case in the offline plan even on a limited adapter.
             Declaration(Formats, @"if\s*\(!Integer\s*&&\s*\(format\s*!=\s*" +

@@ -211,6 +211,20 @@ namespace
             " int2 q = int2(origin.xy + p.xy - origin.zw);"
             " uint bit = uint(scale.w);"
             " if (bit != 0u && (tex.Load(int3(q,0)) & bit) == 0u) discard; }";
+        // Address both planes at the same texel, including reversed edges.
+        constexpr char DepthPlane[] =
+            "Texture2D<float> tex : register(t0);"
+            "cbuffer Map : register(b13) { float4 origin; float4 scale; };"
+            "float main(float4 p : SV_Position) : SV_Depth {"
+            " int2 q = int2(origin.xy + (p.xy - origin.zw) * scale.xy);"
+            " return tex.Load(int3(q,0)); }";
+        constexpr char StencilPlane[] =
+            "Texture2D<uint2> tex : register(t0);"
+            "cbuffer Map : register(b13) { float4 origin; float4 scale; };"
+            "void main(float4 p : SV_Position) {"
+            " int2 q = int2(origin.xy + (p.xy - origin.zw) * scale.xy);"
+            " uint bit = uint(scale.w);"
+            " if (bit && (tex.Load(int3(q,0)).y & bit) == 0u) discard; }";
         constexpr char Extract[] =
             "Texture2D<uint2> tex : register(t0);"
             "uint main(float4 p : SV_Position) : SV_Target {"
@@ -255,7 +269,9 @@ namespace
         bool ReadDepth = Aspect && !Integer;
         bool Clone = !Aspect && Multisample && Blit &&
             (Target.Samples == VK_SAMPLE_COUNT_4_BIT || Blit->ExtractSample);
-        bool Write = Blit && Target.Stencil() && !Source.Depth();
+        bool Planes = Blit && Target.Stencil() && Source.Stencil();
+        bool Write = Blit && Target.Stencil() && (!Source.Depth() ||
+            (Planes && Aspects == VK_IMAGE_ASPECT_STENCIL_BIT));
         bool Words = Blit && Blit->Words;
         auto Layout = Yukari::Packed16(Words && Integer ? Source.Format :
             Target.Format);
@@ -273,6 +289,7 @@ namespace
             Clear ? Device->TransferClear[Target.Depth() ? 3 : Kind] :
             ReadDepth ? Device->DepthSamples :
             ReadStencil ? Device->StencilRead[Multisample] :
+            Planes ? Device->DepthStencilBlit[Write] :
             Write ? Device->StencilWrite :
             Clone ? Device->TransferSamples[Kind] :
             Multisample ? Device->TransferResolve[Kind] :
@@ -308,6 +325,10 @@ namespace
             else if (ReadStencil)
             {
                 Pixel = Multisample ? ExtractSamples : Extract;
+            }
+            else if (Planes)
+            {
+                Pixel = Write ? StencilPlane : DepthPlane;
             }
             else if (Write)
             {
@@ -408,7 +429,7 @@ namespace
         }
         VkImageView_T View;
         View.Image = &Source;
-        View.RawStencil = ReadStencil;
+        View.RawStencil = ReadStencil || (Planes && Write);
         View.Base = Blit ? Blit->Region.srcSubresource.mipLevel : 0;
         View.Count = 1;
         if (!Clear && !(Aspect && Multisample))
@@ -551,7 +572,7 @@ namespace
             auto Size = Source.Extent(View.Base);
             // Integer blits use texel coordinates and a typed Load, never
             // a filtered or floating-point conversion of the texel values.
-            bool Texels = Integer || Multisample || Write || Words;
+            bool Texels = Integer || Multisample || Write || Words || Planes;
             float X = Texels ? 1.0f : static_cast<float>(Size.width);
             float Y = Texels ? 1.0f : static_cast<float>(Size.height);
             float Z = Integer || Words ? 1.0f :
@@ -806,23 +827,6 @@ VkResult Yukari::BlitImage(Blit const& Command)
 {
     auto Source = Command.Source;
     auto Operation = Command;
-    if (Command.Target->Stencil() && !Source->Depth())
-    {
-        // SM4 cannot export stencil. First zero the destination rectangle,
-        // then set each bit with an independent native stencil write mask.
-        for (uint32_t N = 0; N <= 8; ++N)
-        {
-            auto Mask = N ? 1u << (N - 1) : 0u;
-            auto Status = ::DrawTexture(*Source, *Command.Target, &Command,
-                nullptr, 0, Mask);
-            if (Status != VK_SUCCESS)
-            {
-                return Status;
-            }
-        }
-        Trace("Stencil bitplanes=8");
-        return Complete(Command.Target->Device->Native);
-    }
     uint32_t From = Command.Region.srcSubresource.mipLevel;
     VkImage_T Snapshot;
     if (Source == Command.Target)
@@ -840,19 +844,60 @@ VkResult Yukari::BlitImage(Blit const& Command)
         {
             return Result;
         }
-        TextureCopy Copy;
-        Copy.Source = Source;
-        Copy.Target = &Snapshot;
-        Copy.Region.srcSubresource.mipLevel = From;
-        Copy.Region.extent = { Snapshot.Size.width, Snapshot.Size.height,
-            Snapshot.Slices };
-        Result = CopyRegion(Copy);
+        if (Source->Stencil())
+        {
+            // FL10_0 cannot copy directly into a depth/stencil resource.
+            auto Read = Command;
+            Read.Target = &Snapshot;
+            auto& Region = Read.Region;
+            Region.dstSubresource.mipLevel = 0;
+            Region.srcOffsets[0] = {};
+            Region.srcOffsets[1].x = Snapshot.Size.width;
+            Region.srcOffsets[1].y = Snapshot.Size.height;
+            Region.srcOffsets[1].z = 1;
+            Region.dstOffsets[0] = Region.srcOffsets[0];
+            Region.dstOffsets[1] = Region.srcOffsets[1];
+            Result = BlitImage(Read);
+        }
+        else
+        {
+            TextureCopy Copy;
+            Copy.Source = Source;
+            Copy.Target = &Snapshot;
+            Copy.Region.srcSubresource.mipLevel = From;
+            Copy.Region.extent = { Snapshot.Size.width, Snapshot.Size.height,
+                Snapshot.Slices };
+            Result = CopyRegion(Copy);
+        }
         if (Result != VK_SUCCESS)
         {
             return Result;
         }
         Source = &Snapshot;
+        Operation.Source = Source;
         Operation.Region.srcSubresource.mipLevel = 0;
+    }
+    auto Aspects = Operation.Region.srcSubresource.aspectMask;
+    if (Command.Target->Stencil() && (!Source->Depth() ||
+        (Source->Stencil() && (Aspects & VK_IMAGE_ASPECT_STENCIL_BIT))))
+    {
+        // SM4 cannot export stencil. First zero the destination rectangle,
+        // then set each bit with an independent native stencil write mask.
+        for (uint32_t N = 0; N <= 8; ++N)
+        {
+            auto Mask = N ? 1u << (N - 1) : 0u;
+            auto Status = ::DrawTexture(*Source, *Command.Target, &Operation,
+                nullptr, 0, Mask, {}, VK_IMAGE_ASPECT_STENCIL_BIT);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+        }
+        Trace("Stencil bitplanes=8");
+        if (!(Aspects & VK_IMAGE_ASPECT_DEPTH_BIT))
+        {
+            return Complete(Command.Target->Device->Native);
+        }
     }
     VkResult Result = ::DrawTexture(*Source, *Command.Target, &Operation);
     return Result == VK_SUCCESS ? Complete(Command.Target->Device->Native) :
@@ -1587,40 +1632,7 @@ VkResult Yukari::CopyTexture(TextureCopy const& Copy)
         }
         return CopyRegion(Copy);
     }
-    auto Aspects = Region.srcSubresource.aspectMask;
-    if (Aspects & VK_IMAGE_ASPECT_DEPTH_BIT)
-    {
-        auto Result = ::CopyDepth(Copy);
-        if (Result != VK_SUCCESS)
-        {
-            return Result;
-        }
-    }
-    if (Aspects & VK_IMAGE_ASPECT_STENCIL_BIT)
-    {
-        // The stencil SRV exposes the byte in a different lane. Project it
-        // independently and write the eight DSV bit planes, not depth.
-        VkImage_T Stencil;
-        Stencil.Device = Source->Device;
-        Stencil.Format = VK_FORMAT_R32_UINT;
-        Stencil.Size = Source->Size;
-        Stencil.Levels = Source->Levels;
-        Stencil.Usage = VK_IMAGE_USAGE_SAMPLED_BIT;
-        auto Result = CreateTexture(Stencil);
-        if (Result != VK_SUCCESS)
-        {
-            return Result;
-        }
-        Result = CopyView(*Source, Stencil, Region.srcSubresource.mipLevel);
-        if (Result != VK_SUCCESS)
-        {
-            return Result;
-        }
-        auto Transfer = Copy;
-        Transfer.Source = &Stencil;
-        return ::CopyDepth(Transfer);
-    }
-    return VK_SUCCESS;
+    return ::CopyDepth(Copy);
 }
 
 // Consistency requires identical creation parameters and the same start

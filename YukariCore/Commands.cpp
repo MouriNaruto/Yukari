@@ -2416,10 +2416,15 @@ namespace
         VkImageSubresourceLayers const& Layers,
         VkOffset3D const* Corners)
     {
-        VkImageAspectFlags Aspect = Image.Depth() ? VK_IMAGE_ASPECT_DEPTH_BIT :
+        VkImageAspectFlags Aspects = Image.Depth() ? VK_IMAGE_ASPECT_DEPTH_BIT :
             VK_IMAGE_ASPECT_COLOR_BIT;
+        if (Image.Stencil())
+        {
+            Aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
         if (Image.Linear || !Image.Texture ||
-            Layers.aspectMask != Aspect ||
+            Image.Samples != VK_SAMPLE_COUNT_1_BIT || !Layers.aspectMask ||
+            (Layers.aspectMask & ~Aspects) ||
             Layers.mipLevel >= Image.Levels || !Layers.layerCount ||
             Layers.baseArrayLayer >= Image.Layers ||
             Layers.layerCount > Image.Layers - Layers.baseArrayLayer)
@@ -2665,6 +2670,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBlitImage(
         auto End = Region.dstOffsets;
         if (!::BlitBounds(*Source, From, Region.srcOffsets) ||
             !::BlitBounds(*Target, To, End) ||
+            From.aspectMask != To.aspectMask ||
             From.layerCount != To.layerCount ||
             End[0].x == End[1].x || End[0].y == End[1].y ||
             End[0].z == End[1].z)

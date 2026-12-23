@@ -531,10 +531,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
         }
         if (format == VK_FORMAT_D32_SFLOAT_S8_UINT)
         {
-            // There is no exposed linear layout for these two aspects.
-            pFormatProperties->optimalTilingFeatures &=
-                ~(VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-                    VK_FORMAT_FEATURE_BLIT_DST_BIT);
+            // Both aspects support nearest blits, but not linear tiling.
             return;
         }
         if (!Integer || format == VK_FORMAT_R8G8B8A8_UINT)

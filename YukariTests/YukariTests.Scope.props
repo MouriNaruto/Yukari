@@ -481,6 +481,10 @@
                Pattern="depth_stencil\.2d\.(d16_unorm|d32_sfloat)_\1\.
                         (general|optimal)_(general|optimal)_nearest"
                Count="8" />
+    <_CtsGroup Include="api.copy_and_blit.core.blit_image.all_formats"
+               List="api" Requires="DepthStencilBlit" Count="4"
+               Pattern="depth_stencil\.2d\.(d32_sfloat_s8_uint)_\1\.
+                        (general|optimal)_(general|optimal)_nearest" />
     <_CtsGroup Include="api.granularity" List="api" Requires="ColorTargets"
                Pattern="(single|multi|random|in_render_pass)\.
                         {AdditionalTarget}" />
@@ -538,6 +542,14 @@
                Pattern="low_resolution_z\.
                         (cross_renderpass\.clear_invalidates|
                          fuzz\.(1|9|14))" />
+    <!-- Replay the factory separately for each seed. The second generation
+         also has copy/clear-only cases not implied by the legacy siblings. -->
+    <_CtsGroup Include="renderpasses.renderpass1.suballocation.low_resolution_z"
+               List="renderpasses" Requires="DepthStencilBlit" Count="5"
+               Pattern="cross_renderpass\.blit_invalidates|fuzz\.(4|5|7|8)" />
+    <_CtsGroup Include="renderpasses.renderpass2.suballocation.low_resolution_z"
+               List="renderpasses" Count="2" Pattern="fuzz\.(6|15)"
+               Requires="VK_KHR_create_renderpass2,OptimalCopies" />
     <_CtsGroup Include="image.queue_transfer" List="image/queue-transfer"
                Requires="OptimalCopies"
                Pattern="(2d(_array)?|3d)\.\w+\.{Color}" />

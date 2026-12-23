@@ -449,6 +449,7 @@ struct VkDevice_T
     Yukari::ComPtr<ID3DBlob> StencilRead[2];
     Yukari::ComPtr<ID3DBlob> DepthSamples;
     Yukari::ComPtr<ID3DBlob> StencilWrite;
+    Yukari::ComPtr<ID3DBlob> DepthStencilBlit[2];
     Yukari::ComPtr<ID3DBlob> IndexVertex;
     Yukari::ComPtr<ID3DBlob> ListVertex[3][2];
     bool Swapchain = false;
