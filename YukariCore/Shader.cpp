@@ -516,7 +516,7 @@ namespace Yukari
             if (Words.empty() ||
                 (!Vertex && (ReplayMask || ReadMask) &&
                     !Mask.Lower(Words, ReadMask, ReplayMask)) ||
-                !LowerComponents(Words, Vertex) ||
+                !LowerComponents(Words, Model) ||
                 !Arrays.Split(Words, false) || !Reads.Lower(Words) ||
                 (!Vertex && Native.Options.ShaderModel() < 50 &&
                     !FineDerivatives::Lower(Words)))
@@ -2021,7 +2021,12 @@ namespace
             if (Stage.pSpecializationInfo)
             {
                 Yukari::LowerIntegerCasts(Compiler, Source);
-                Yukari::FoldComparisons(Source, Comparisons);
+                // Keep any remaining subgroup branches structured. Late
+                // folding leaves bare scopes around suspension points.
+                if (!Subgroups)
+                {
+                    Yukari::FoldComparisons(Source, Comparisons);
+                }
             }
             for (uint32_t N = 0; N < Pipeline.WordImages; ++N)
             {

@@ -59,7 +59,7 @@ namespace Yukari
     // the vector select condition to have as many lanes as the column.
     inline bool LowerComponents(
         std::vector<uint32_t>& Words,
-        bool Vertex = false)
+        spv::ExecutionModel Model = spv::ExecutionModelGLCompute)
     {
         struct Vector
         {
@@ -84,7 +84,9 @@ namespace Yukari
         size_t Start = 0;
         uint32_t Reads = 0;
         uint32_t Writes = 0;
-        bool Nested = false;
+        bool Vertex = Model == spv::ExecutionModelVertex;
+        bool Compute = Model == spv::ExecutionModelGLCompute;
+        bool Indexed = false;
         for (size_t N = 5; N < Words.size(); N += Words[N] >> 16)
         {
             auto C = Words.data() + N;
@@ -171,7 +173,8 @@ namespace Yukari
             }
             auto Chain = Op == spv::OpAccessChain ||
                 Op == spv::OpInBoundsAccessChain;
-            Nested |= Chain && Size == 6 && Locals.count(C[3]);
+            Indexed |= Chain && (Size == 6 || (Compute && Size == 5)) &&
+                Locals.count(C[3]);
             if (Chain && Size == 5 && Types.count(C[3]) && Indices.count(C[4]))
             {
                 Access[C[2]] = N;
@@ -276,9 +279,9 @@ namespace Yukari
             Words.swap(Output);
             Trace("SM4 local vector reads=%u writes=%u", Reads, Writes);
         }
-        if (Nested)
+        if (Indexed)
         {
-            IndexedStores().Lower(Words);
+            IndexedStores().Lower(Words, Compute);
         }
         return true;
     }

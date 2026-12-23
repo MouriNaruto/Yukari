@@ -1449,7 +1449,9 @@ VkResult Yukari::GetComputeBindings(
                 if (!Same)
                 {
                     auto const& Input = Bindings.Inputs[I];
-                    auto Mask = Bindings.Masks[N];
+                    // A single unmasked target is always writer zero.
+                    auto Mask = Pipeline.MaskedStores ? Bindings.Masks[N] :
+                        Pipeline.AliasCount ? 0u : 1u;
                     if (!Mask || !View.Buffer || View.Buffer != Input.Buffer ||
                         View.Data != Input.Data || View.Bytes != Input.Bytes ||
                         (Pipeline.SnapshotWriters[I] & Mask) != Mask)

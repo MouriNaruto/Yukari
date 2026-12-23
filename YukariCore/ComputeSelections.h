@@ -416,7 +416,8 @@ namespace Yukari
             bool Subgroups)
         {
             bool Calls = false;
-            bool Barrier = false;
+            // A collective suspends a lane even without a workgroup barrier.
+            bool Barrier = Subgroups;
             // SubgroupInputs has also materialized fixed-width builtins
             // as ordinary constants. Fold their helper exits before the
             // call graph is checked for barriers and multiple returns.

@@ -561,8 +561,11 @@ namespace Yukari::GroupPhases
     // Match LowerBufferAccess's compact input and writer numbering. Only
     // allow aliases when all reads precede the first store on every path;
     // the arguments of a store are evaluated before the write itself.
-    inline void SnapshotOrder(std::string const& Source, uint32_t Count,
-        VkPipeline_T& Pipeline)
+    inline void SnapshotOrder(
+        std::string const& Source,
+        uint32_t Count,
+        VkPipeline_T& Pipeline,
+        bool SeparateSweeps = false)
     {
         auto Main = Source.find("void comp_main()\n{");
         if (Main == std::string::npos || Pipeline.InputCount ||
@@ -596,7 +599,7 @@ namespace Yukari::GroupPhases
                 }
                 auto End = Source.find(';', Write);
                 if (Write > Main && End != std::string::npos &&
-                    !RepeatedStore(Source, Store) &&
+                    (SeparateSweeps || !RepeatedStore(Source, Store)) &&
                     (Read == std::string::npos || Read < End ||
                         ReturnsBeforeRead(Source, Main, Store, Name + ".Load")))
                 {
@@ -985,6 +988,44 @@ void YukariPublish(uint Key, uint Bits)
         return true;
     }
 
+    // A top-level collective ends a lane sweep. With no fences, atomics
+    // or shared storage, groups cannot order one another's storage accesses.
+    // They may all finish the read sweep before any group starts writing.
+    // Loops on either side are safe, but not a loop around the collective.
+    inline bool SeparateSweeps(
+        std::string const& Source,
+        size_t Begin,
+        size_t End,
+        SubgroupProgram const& Waves)
+    {
+        auto Read = Source.rfind(".Load");
+        auto Write = Source.find(".Store");
+        if (Read >= Write || Write >= End ||
+            Source.find(".Load") < Begin || Source.rfind(".Store") >= End)
+        {
+            return false;
+        }
+        for (auto At = Begin; At < Write;)
+        {
+            auto Stop = Source.find_first_of("{\n", At);
+            if (Stop < Write && Source[Stop] == '{')
+            {
+                Stop = Close(Source, Stop);
+            }
+            else if (At > Read && Stop < Write &&
+                Waves.Sites.count(Source.substr(At, Stop - At)))
+            {
+                return true;
+            }
+            if (Stop == std::string::npos)
+            {
+                return false;
+            }
+            At = Source.find_first_not_of(" \t\r\n", Stop + 1);
+        }
+        return false;
+    }
+
     inline bool Schedule(std::string& Source, VkPipeline_T& Pipeline,
         AtomicOrder const& Order, uint32_t Count,
         spirv_cross::CompilerHLSL* Compiler = nullptr,
@@ -1053,6 +1094,14 @@ void YukariPublish(uint Key, uint Bits)
         if (!Forward && PlanOutputs(Source, Begin - Main.size(), Head,
             Body, Count, Pipeline, Order, Producer))
         {
+            if (Waves && !Waves->Parallel && Size <= SubgroupWidth &&
+                Count > 1 && !Pipeline.WordImages && !Order.Workgroup &&
+                !Order.Shared && !Order.Barriers && !Producer &&
+                !MultipleWriters(Body, Count) &&
+                SeparateSweeps(Source, Begin, End, *Waves))
+            {
+                SnapshotOrder(Source, Count, Pipeline, true);
+            }
             Entry += "uint3 Group = YukariPhysicalGroup;\n";
         }
         else

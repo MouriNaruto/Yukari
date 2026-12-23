@@ -561,7 +561,12 @@ float YukariSelectLane(float4 Value, uint Index)
         {
             return false;
         }
-        Body = "    uint YukariCurrentWord = 0u;\n" + Copy;
+        // A load in the first store's value still observes the input.
+        // Initialize at the store, after the index has been declared.
+        auto Initial = Body.find(Read, First) < Body.find(';', First) ?
+            Read : "0u";
+        Copy.insert(First, "uint YukariCurrentWord = " + Initial + ";\n    ");
+        Body.swap(Copy);
         Stores += "\n    " + Write + "YukariCurrentWord);";
         Trace("Storage lane word forwarded across control flow");
         return true;

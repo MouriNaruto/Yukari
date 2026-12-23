@@ -124,6 +124,65 @@ namespace Yukari
             return Id;
         }
 
+        // FXC can demand full unrolling just to read an indexable local
+        // from a loop with a runtime bound. Keep the loop and select among
+        // the actual elements, evaluating the original index only once.
+        bool LowerRead(
+            Line Access,
+            Line Start,
+            Line Instruction,
+            Line Type)
+        {
+            Axis A;
+            if (!Type || *Type != ((4u << 16) | spv::OpTypeArray) ||
+                !this->Dimension(Type, Access[4], A) || A.Literal ||
+                A.Count < 2 || !Type ||
+                (*Type != ((3u << 16) | spv::OpTypeFloat) &&
+                    *Type != ((4u << 16) | spv::OpTypeInt)) ||
+                Type[2] != 32 || Type[1] != Instruction[1])
+            {
+                return false;
+            }
+            auto& Body = this->m_Body;
+            Body.insert(Body.end(), Start, Instruction);
+            this->EnsureBoolean();
+            uint32_t Value = 0;
+            for (uint32_t I = 0; I < A.Count; ++I)
+            {
+                uint32_t Index;
+                auto Test = this->Compare(A, I, Index);
+                auto Address = this->m_Next++;
+                auto Item = this->m_Next++;
+                Body.insert(Body.end(), {
+                    (5u << 16) | spv::OpAccessChain, Access[1], Address,
+                    Access[3], Index,
+                    (4u << 16) | spv::OpLoad, Type[1], Item, Address });
+                if (!I)
+                {
+                    Value = Item;
+                    continue;
+                }
+                auto Result = I + 1 == A.Count ? Instruction[2] :
+                    this->m_Next++;
+                Body.insert(Body.end(), {
+                    (6u << 16) | spv::OpSelect, Type[1], Result,
+                    Test, Item, Value });
+                Value = Result;
+            }
+            ++this->m_Count;
+            return true;
+        }
+
+        void EnsureBoolean()
+        {
+            if (!this->m_Boolean)
+            {
+                this->m_Boolean = this->m_Next++;
+                this->m_Globals.insert(this->m_Globals.end(), {
+                    (2u << 16) | spv::OpTypeBool, this->m_Boolean });
+            }
+        }
+
         bool LowerAccess(Line Access, Line Start, Line Instruction, bool Write)
         {
             auto Base = this->Definition(Access[3]);
@@ -139,6 +198,10 @@ namespace Yukari
                 return false;
             }
             auto Type = this->Definition(Pointer[3]);
+            if (*Access >> 16 == 5)
+            {
+                return this->LowerRead(Access, Start, Instruction, Type);
+            }
             Axis A;
             Axis B;
             if (!this->Dimension(Type, Access[4], A) ||
@@ -168,12 +231,7 @@ namespace Yukari
                 return false;
             }
             this->m_Body.insert(this->m_Body.end(), Start, Instruction);
-            if (!this->m_Boolean)
-            {
-                this->m_Boolean = this->m_Next++;
-                this->m_Globals.insert(this->m_Globals.end(), {
-                    (2u << 16) | spv::OpTypeBool, this->m_Boolean });
-            }
+            this->EnsureBoolean();
             for (uint32_t I = 0; I < A.Count; ++I)
             {
                 uint32_t X;
@@ -208,7 +266,9 @@ namespace Yukari
         }
 
     public:
-        void Lower(Words& Source)
+        void Lower(
+            Words& Source,
+            bool ReadArrays)
         {
             size_t First = 0;
             size_t Start = 0;
@@ -247,8 +307,10 @@ namespace Yukari
                     continue;
                 }
                 auto Access = this->Definition(C[Write ? 1 : 3]);
-                if (!Access || (*Access != ((6u << 16) | spv::OpAccessChain) &&
-                    *Access != ((6u << 16) | spv::OpInBoundsAccessChain)))
+                if (!Access || ((*Access & 0xffff) != spv::OpAccessChain &&
+                    (*Access & 0xffff) != spv::OpInBoundsAccessChain) ||
+                    (*Access >> 16 != 6 &&
+                        (Write || !ReadArrays || *Access >> 16 != 5)))
                 {
                     continue;
                 }
