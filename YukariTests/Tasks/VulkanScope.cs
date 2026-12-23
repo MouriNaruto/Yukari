@@ -237,7 +237,9 @@ namespace Yukari.Tests
                 @"pProperties->apiVersion\s*=\s*Yukari::ApiVersion;");
             var Api = Declaration(Header, @"\bApiVersion\s*=\s*" +
                 @"VK_API_VERSION_1_(\d+)\s*;");
-            int Promoted = int.Parse(Api.Groups[1].Value) >= 1 &&
+            bool Vulkan11 = int.Parse(Api.Groups[1].Value) >= 1;
+            Capabilities.Add("Spirv13", Vulkan11 ? All : 0);
+            int Promoted = Vulkan11 &&
                 Extensions.ContainsKey("VK_KHR_device_group_creation") ?
                     All : 0;
             Capabilities.Add("GroupEnumeration", Promoted);
@@ -260,8 +262,7 @@ namespace Yukari.Tests
             }
             if (Extensions.ContainsKey("VK_KHR_create_renderpass2"))
             {
-                Check(int.Parse(Api.Groups[1].Value) >= 1,
-                    "Render pass 2 requires maintenance2.");
+                Check(Vulkan11, "Render pass 2 requires maintenance2.");
                 foreach (var Name in new[] { "CreateRenderPass2",
                     "CmdBeginRenderPass2", "CmdNextSubpass2",
                     "CmdEndRenderPass2" })

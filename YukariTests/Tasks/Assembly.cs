@@ -215,6 +215,43 @@ namespace Yukari.Tests
 
         private void CheckReplay()
         {
+            var Module = Regex.Match(Name,
+                @"^dEQP-VK\.spirv_assembly\.instruction\.(compute|graphics)\." +
+                @"(?:spirv_version\.1_(\d)_(?:compute|vertex|fragment)|" +
+                @"opmoduleprocessed\.(?:all|opmoduleprocessed_" +
+                "(?:vert|frag)))$");
+            if (Module.Success)
+            {
+                bool Compute = Module.Groups[1].Value == "compute";
+                bool Processed = !Module.Groups[2].Success;
+                int Minor = Processed ? 3 : Number(Module, 2);
+                int Expected = Compute ? 1 : 2;
+                const string Header = "SPIR-V module version=";
+                string Version = $@"0x00010{Minor}00 bytes=[1-9]\d*";
+                Check(Count(Header) == Expected &&
+                    Count(Header + Version + End) == Expected,
+                    "Missing requested SPIR-V module version.");
+                if (Compute)
+                {
+                    int Width = Processed ? 10 : 100;
+                    Check(Line("Compute output set=0 binding=1 bytes=" +
+                        Width * 4), "Missing SPIR-V output buffer.");
+                    CheckCompute = true;
+                    Submitted = Count(Work);
+                    SingleGrid(Width, 1, Width, Width * 4, DirectVertex: true);
+                }
+                else
+                {
+                    string Later = End + Any + Prefix;
+                    Check(VertexShaders > 0 && PixelShaders > 0 &&
+                        Draws == 1 && ImageReads == 1 &&
+                        Line(Api + " draw vertices=12 " + Normal + Later +
+                            Event + Later + Api + " image read format=37 " +
+                            "width=256 height=256 pitch=1024"),
+                        "Missing SPIR-V graphics execution or readback.");
+                }
+                return;
+            }
             if (Is(@"^dEQP-VK\.glsl\.builtin\.precision\.(div|dot|exp2?|fma|" +
                 @"inversesqrt|log2?|sqrt|tanh)\.highp\.(scalar|vec[234])$"))
             {

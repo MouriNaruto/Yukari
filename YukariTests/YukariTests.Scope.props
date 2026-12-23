@@ -331,6 +331,18 @@
     <_CtsGroup Include="draw.renderpass.inverted_depth_ranges" List="draw"
                Requires="depthBiasClamp"
                Pattern="nodepthclamp_\w+_bias_clamp_(pos|neg)" />
+    <!-- The version factory checks the Vulkan environment before loading
+         any binary. Its 1.0 cases are in the floor. The module processing
+         factory requests 1.3 for both stages of the graphics pipeline. -->
+    <_CtsGroup Include="spirv_assembly.instruction" List="spirv-assembly"
+               Requires="Spirv13" Count="9"
+               Pattern="compute\.spirv_version\.1_[123]_compute|
+                        graphics\.spirv_version\.1_[123]_(vertex|fragment)" />
+    <_CtsGroup Include="spirv_assembly.instruction" List="spirv-assembly"
+               Requires="Spirv13" Count="3"
+               Pattern="compute\.opmoduleprocessed\.all|
+                        graphics\.opmoduleprocessed\.opmoduleprocessed_
+                        (vert|frag)" />
     <_CtsGroup Include="spirv_assembly.instruction" List="spirv-assembly"
                Requires="shaderInt16"
                Pattern="compute\.opspecconstantop\.(shift\w+_i16|sconvert)|
