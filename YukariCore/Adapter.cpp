@@ -28,7 +28,15 @@ namespace
         return Length < Capacity;
     }
 
-    HRESULT SelectAdapter(Yukari::ComPtr<IDXGIAdapter>& Adapter,
+    struct AdapterChoice
+    {
+        UINT Ordinal = 0;
+        bool Automatic = false;
+        bool Warp = false;
+    };
+
+    HRESULT ReadOptions(
+        AdapterChoice& Choice,
         Yukari::DeviceOptions& Options)
     {
         wchar_t Disable[2] = {};
@@ -68,7 +76,7 @@ namespace
             {
                 return E_INVALIDARG;
             }
-            Yukari::TraceIdentity("Selected warp");
+            Choice.Warp = true;
             return S_OK;
         }
         if (Backend[0] && ::wcscmp(Backend, L"hardware"))
@@ -76,7 +84,8 @@ namespace
             return E_INVALIDARG;
         }
 
-        UINT Ordinal = 0;
+        Choice.Automatic = !Backend[0] && !Index[0];
+        auto& Ordinal = Choice.Ordinal;
         for (wchar_t const* Digit = Index; *Digit; ++Digit)
         {
             if (*Digit < L'0' || *Digit > L'9')
@@ -90,30 +99,24 @@ namespace
             }
             Ordinal = Ordinal * 10 + Value;
         }
+        return S_OK;
+    }
+
+    HRESULT CreateFactory(
+        Yukari::ComPtr<IDXGIFactory>& Factory,
+        Yukari::ComPtr<IDXGIFactory1>& Extended)
+    {
         // DXGI 1.0 has no CreateDXGIFactory1 export. Keep the 1.1
         // enumeration order where available, without importing that symbol.
         auto Module = ::GetModuleHandleW(L"dxgi.dll");
         auto Create = reinterpret_cast<decltype(&::CreateDXGIFactory1)>(
             ::GetProcAddress(Module, "CreateDXGIFactory1"));
-        Yukari::TraceIdentity("Selected hardware index=%u", Ordinal);
         if (Create)
         {
-            Yukari::ComPtr<IDXGIFactory1> Factory;
-            HRESULT Result = Create(IID_PPV_ARGS(&Factory));
-            if (FAILED(Result))
-            {
-                return Result;
-            }
-            Yukari::ComPtr<IDXGIAdapter1> Selected;
-            Result = Factory->EnumAdapters1(Ordinal, Selected.GetAddressOf());
-            Adapter = Selected;
-            return Result;
+            return Create(IID_PPV_ARGS(&Extended));
         }
-        Yukari::ComPtr<IDXGIFactory> Factory;
-        HRESULT Result = ::CreateDXGIFactory(IID_PPV_ARGS(&Factory));
         Yukari::Trace("DXGI 1.0 adapter enumeration");
-        return FAILED(Result) ? Result :
-            Factory->EnumAdapters(Ordinal, Adapter.GetAddressOf());
+        return ::CreateDXGIFactory(IID_PPV_ARGS(&Factory));
     }
 
     HRESULT GetDescription(
@@ -230,28 +233,104 @@ VkResult Yukari::OpenAdapter(
     return VK_SUCCESS;
 }
 
-VkResult Yukari::DiscoverAdapter(VkPhysicalDevice PhysicalDevice)
+// Probe against a single DXGI snapshot. A rejected candidate must not leave
+// a name, LUID or native capabilities on the published physical device.
+static VkResult ProbeHardware(
+    VkPhysicalDevice PhysicalDevice,
+    AdapterChoice const& Choice,
+    Yukari::NativeDevice& Probe)
 {
-    HRESULT Result = ::SelectAdapter(PhysicalDevice->Adapter,
-        PhysicalDevice->Options);
-    if (SUCCEEDED(Result) && PhysicalDevice->Adapter)
+    Yukari::ComPtr<IDXGIFactory> Factory;
+    Yukari::ComPtr<IDXGIFactory1> Extended;
+    HRESULT Result = ::CreateFactory(Factory, Extended);
+    for (UINT Index = Choice.Ordinal; SUCCEEDED(Result); ++Index)
     {
+        VkPhysicalDevice_T Candidate;
+        Candidate.Options = PhysicalDevice->Options;
+        if (Extended)
+        {
+            Yukari::ComPtr<IDXGIAdapter1> Adapter;
+            Result = Extended->EnumAdapters1(Index, Adapter.GetAddressOf());
+            Candidate.Adapter = Adapter;
+        }
+        else
+        {
+            Result = Factory->EnumAdapters(Index,
+                Candidate.Adapter.GetAddressOf());
+        }
+        if (FAILED(Result))
+        {
+            break;
+        }
         bool Software = false;
-        Result = ::GetDescription(PhysicalDevice->Adapter.Get(),
-            PhysicalDevice->Description, Software);
-        PhysicalDevice->IdentityKnown = SUCCEEDED(Result);
-        if (SUCCEEDED(Result) && Software)
+        Result = ::GetDescription(Candidate.Adapter.Get(),
+            Candidate.Description, Software);
+        if (SUCCEEDED(Result) && !Software)
+        {
+            Candidate.IdentityKnown = true;
+            Yukari::TraceIdentity("Selected hardware index=%u", Index);
+            Yukari::NativeDevice Native;
+            VkResult Status = Yukari::OpenAdapter(&Candidate, Native);
+            if (Status == VK_SUCCESS && (!Choice.Automatic ||
+                Native.Compute != Yukari::ComputeMode::Unavailable))
+            {
+                Candidate.Dispatch = PhysicalDevice->Dispatch;
+                *PhysicalDevice = std::move(Candidate);
+                Probe = std::move(Native);
+                return VK_SUCCESS;
+            }
+            if (Status == VK_ERROR_OUT_OF_HOST_MEMORY)
+            {
+                return Status;
+            }
+        }
+        if (SUCCEEDED(Result))
         {
             Result = DXGI_ERROR_UNSUPPORTED;
         }
+        Yukari::TraceIdentity("Skipping adapter index=%u hr=0x%08lX",
+            Index, Result);
+        if (!Choice.Automatic || Index == UINT_MAX || Result == E_OUTOFMEMORY)
+        {
+            break;
+        }
+        Result = S_OK;
     }
+    if (Result == E_OUTOFMEMORY)
+    {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    Yukari::TraceIdentity("Hardware selection ended: 0x%08lX", Result);
+    return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+VkResult Yukari::DiscoverAdapter(VkPhysicalDevice PhysicalDevice)
+{
+    ::AdapterChoice Choice;
+    HRESULT Result = ::ReadOptions(Choice, PhysicalDevice->Options);
     if (FAILED(Result))
     {
         TraceIdentity("Adapter selection failed: 0x%08lX", Result);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     NativeDevice Probe;
-    VkResult Status = OpenAdapter(PhysicalDevice, Probe);
+    VkResult Status = VK_ERROR_INITIALIZATION_FAILED;
+    if (!Choice.Warp)
+    {
+        Status = ::ProbeHardware(PhysicalDevice, Choice, Probe);
+    }
+    // Explicit hardware and index requests are strict. Logical device
+    // creation reopens this exact choice and never repeats discovery.
+    if (Choice.Automatic && Status == VK_ERROR_INITIALIZATION_FAILED)
+    {
+        TraceIdentity("No suitable hardware; trying WARP");
+        Choice.Warp = true;
+    }
+    if (Choice.Warp)
+    {
+        TraceIdentity("Selected warp");
+        Status = OpenAdapter(PhysicalDevice, Probe);
+    }
     if (Status == VK_SUCCESS)
     {
         PhysicalDevice->Compute = Probe.Compute;
