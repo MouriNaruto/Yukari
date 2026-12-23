@@ -67,8 +67,8 @@ namespace Yukari.Tests
             }
             Check(!Starts("memory.mapping.") || Has("Map offset="),
                 "Missing host mapping.");
-            if (Name == "dEQP-VK.memory.mapping.suballocation.full.variable." +
-                "implicit_unmap")
+            if (Starts("memory.mapping.") &&
+                Name.EndsWith(".full.variable.implicit_unmap"))
             {
                 // The CTS probes the allocation size first, then frees each
                 // of 128 whole mappings without an explicit unmap.

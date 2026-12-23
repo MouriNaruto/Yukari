@@ -34,6 +34,125 @@
                    Kind="Device" />
   </ItemGroup>
 
+  <!-- Vulkan 1.1 promotions do not require enumerating the old extension
+       names. Test zero feature structures as well as refused enables. -->
+  <ItemGroup>
+    <_CtsGroup Include="api" List="api" Requires="Core11"
+               Pattern="(info\.get_physical_device_properties2\.features|
+                        device_init\.create_device_unsupported_features)\.
+                        (16_bit_storage|protected_memory|
+                        sampler_ycbcr_conversion|shader_draw_parameters|
+                        variable_pointers)_features"
+               Count="10" />
+    <_CtsGroup Include="api" List="api" Requires="Core11"
+               Pattern="maintenance3_check\.
+                        (descriptor_set|maintenance3_properties)|
+                        info\.vulkan1p2_limits_validation\.khr_maintenance_3|
+                        command_buffers\.trim_command_pool(_secondary)?|
+                        descriptor_pool\.out_of_pool_memory|
+                        external\.misc\.zero_handle_memory" Count="7" />
+    <_CtsGroup Include="draw.renderpass" List="draw" Requires="Core11"
+               Pattern="(negative|zero)_viewport_height\.\w+|
+                        offscreen_viewport\.\w+_negative_height" Count="24" />
+    <_CtsGroup Include="api.copy_and_blit.core.image_to_image.3d_images"
+               List="api" Requires="Core11,OptimalCopies"
+               Pattern="(2d_to_3d|3d_to_2d)_(whole|regions|by_layers|by_slices)"
+               Count="6" />
+    <_CtsGroup Include="memory.binding" List="memory" Requires="Core11"
+               Pattern="(regular\.(dedicated|overallocated|suballocated)|
+                        aliasing\.suballocated)\.(buffer_\d+|image_\d+_\d+)"
+               Count="56" />
+    <_CtsGroup Include="api.buffer_memory_requirements.create_no_flags"
+               List="api" Requires="Core11"
+               Pattern="ext_mem_flags_excluded\.method2\.\w+"
+               Replace=".method2." With=".method1." Count="3" />
+    <!-- No linear attachment format: the transient linear loop would
+         perform zero queries. The ordinary linear transfer cases do run. -->
+    <_CtsGroup Include="memory.requirements" List="memory" Requires="Core11"
+               Pattern="(extended|dedicated_allocation)\.(buffer\.regular|
+                        image\.(regular_tiling_(optimal|linear)|
+                        transient_tiling_optimal))"
+               Like="memory.requirements.core.$2" Count="8" />
+    <!-- Each read-only aspect is observed through a fragment imageStore,
+         alongside color and depth/stencil outputs. -->
+    <_CtsGroup Include="image.depth_stencil_descriptor"
+               List="image/depth-stencil-descriptor"
+               Requires="Core11,VK_KHR_create_renderpass2,SampledDepthStencil,
+                         fragmentStoresAndAtomics"
+               Pattern="depth_(attachment_stencil_read_only|
+                        read_only_stencil_attachment)_optimal\.
+                        d32_sfloat_s8_uint\.\w+" Count="6" />
+    <_CtsGroup Include="subgroups.basic.compute" List="subgroups"
+               Requires="ComputeSubgroups" Count="6"
+               Pattern="subgroup(barrier|elect|
+                        memorybarrier(buffer|image|shared)?)" />
+    <_CtsGroup Include="subgroups.builtin_var.compute" List="subgroups"
+               Requires="ComputeSubgroups" Count="4"
+               Pattern="subgroup(size|invocationid)_compute|
+                        subgroupid|numsubgroups" />
+    <_CtsGroup Include="subgroups.arithmetic.compute" List="subgroups"
+               Requires="ComputeSubgroups,SubgroupArithmetic" Count="252"
+               Pattern="subgroup((in|ex)clusive)?(add|mul|min|max|and|or|xor)_
+                        (float|int|uint|bool|[iub]?vec[234])" />
+  </ItemGroup>
+
+  <!-- Inherit each ordinary registration's format, stage, layout and
+       queue prerequisites, including dependencies added by other rules. -->
+  <ItemGroup>
+    <_CtsGroup Include="binding_model.shader_access" List="binding-model"
+               Requires="Core11" Count="7717"
+               Pattern="(primary|secondary)_cmd_buf\.bind\.with_template\..+"
+               Replace=".with_template." With="." />
+    <_CtsGroup Include="api" List="api" Requires="Core11"
+               Pattern="(buffer|fill_and_update_buffer|buffer_view\.create)\.
+                        dedicated_alloc\..+"
+               Replace=".dedicated_alloc." With=".suballocation." Count="595" />
+    <_CtsGroup Include="api" List="api" Requires="Core11"
+               Pattern="(copy_and_blit|image_clearing)\.
+                        dedicated_allocation\..+"
+               Replace=".dedicated_allocation." With=".core." Count="9429" />
+    <_CtsGroup Include="memory.mapping.dedicated_alloc" List="memory"
+               Requires="Core11,LinearCopies" Pattern="(buffer|image)\.(.+)"
+               Like="memory.mapping.suballocation.$2" Count="1422" />
+    <_CtsGroup Include="pipeline.monolithic.image.dedicated_allocation"
+               List="pipeline/monolithic/image" Requires="Core11"
+               Pattern=".+" Count="280"
+               Replace=".dedicated_allocation." With=".suballocation." />
+    <_CtsGroup Include="renderpasses" List="renderpasses" Requires="Core11"
+               Pattern="renderpass[12]\.dedicated_allocation\..+"
+               Replace=".dedicated_allocation." With=".suballocation."
+               Count="5408" />
+    <!-- LoadStoreTest honors tiling even for single-layer views. Only
+         optimal images have STORAGE_IMAGE. Texels use the buffer bits. -->
+    <_CtsGroup Include="image.load_store.with_format" List="image/load-store"
+               Requires="Spirv13,PackedStorage" Count="187"
+               Pattern="([12]d(_array)?|3d|cube)\.{Storage}|
+                        (1d_array|2d_array|cube)\.{Storage}_single_layer|
+                        buffer\.{Storage}(_minalign)?" />
+    <_CtsGroup Include="image.load_store.with_format.cube_array"
+               List="image/load-store"
+               Requires="Spirv13,PackedStorage,imageCubeArray"
+               Pattern="{Storage}(_single_layer)?" Count="34" />
+    <_CtsGroup Include="image.atomic_operations" List="image/atomic-operations"
+               Requires="Spirv13,StorageAtomics" Count="616"
+               Pattern="(add|and|compare_exchange|dec|exchange|inc|
+                        max|min|or|sub|xor)\.([12]d(_array)?|3d|cube|buffer)\.
+                        (no)?transfer\.normal_read\.normal_img\.
+                        r32u?i_(end_result|intermediate_values)" />
+    <_CtsGroup Include="image.atomic_operations" List="image/atomic-operations"
+               Requires="Spirv13,StorageAtomics,imageCubeArray" Count="88"
+               Pattern="\w+\.cube_array\..+"
+               Replace=".cube_array." With=".cube." />
+    <!-- Default seed, 32-bit scalar/vector blocks. Include the extra result
+         SSBO in the descriptor budget, also for block instance arrays. -->
+    <_CtsGroup Include="ssbo.layout" List="ssbo"
+               Requires="Core11,StorageBuffers"
+               Pattern="multi_basic_types\.(per_block_buffer|single_buffer)\.
+                        relaxed_block(_instance_array)?(_comp_access)?
+                        (_store_cols)?|
+                        random\.relaxed\.\d+" Count="116" />
+  </ItemGroup>
+
   <!-- vktApiFeatureInfo: the image format factories use custom instance
        E060, including the original queries. Sparse queries may return zero.
        Only the 185 core formats are in scope, not YCbCr conversions. -->

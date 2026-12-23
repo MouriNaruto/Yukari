@@ -217,6 +217,11 @@ namespace Yukari.Tests
                     Constant(Field));
                 Limits.Add(Type, (Count, Count));
             }
+            // vktSSBOLayoutTests, relaxed layouts at the default seed:
+            // up to eight block instances plus the result buffer.
+            var Buffers = Limits["StorageBuffers"];
+            Check(Math.Min(Buffers.Standard, Buffers.Wide) >= 9,
+                "Review relaxed storage block instance counts.");
             foreach (var Key in Limits.Keys)
             {
                 Capabilities.Add(Key, All);
@@ -244,6 +249,33 @@ namespace Yukari.Tests
                     All : 0;
             Capabilities.Add("GroupEnumeration", Promoted);
             var Dispatch = Read(Directory, "Dispatch.cpp");
+            foreach (var Command in new[] { "TrimCommandPool",
+                "GetDescriptorSetLayoutSupport", "BindBufferMemory2",
+                "BindImageMemory2", "GetBufferMemoryRequirements2",
+                "GetImageMemoryRequirements2", "CreateDescriptorUpdateTemplate",
+                "DestroyDescriptorUpdateTemplate",
+                "UpdateDescriptorSetWithTemplate" })
+            {
+                Declaration(Dispatch, @"YukariEntry\(vk" + Command + @"\)");
+            }
+            Capabilities.Add("Core11", Vulkan11 ? All : 0);
+            var Properties = Read(Directory, "Properties2.cpp");
+            Declaration(Properties, @"Group\.supportedStages\s*=\s*" +
+                @"VK_SHADER_STAGE_COMPUTE_BIT;");
+            Declaration(Properties, @"Group\.subgroupSize\s*=\s*" +
+                @"Yukari::SubgroupWidth;");
+            Declaration(Header, @"\bSubgroupWidth\s*=\s*32;");
+            Declaration(Properties, @"Group\.supportedOperations\s*=\s*" +
+                @"VK_SUBGROUP_FEATURE_BASIC_BIT\s*\|\s*" +
+                @"VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;");
+            Capabilities.Add("ComputeSubgroups", Vulkan11 ? All : 0);
+            // The arithmetic reference uses these two mask operations, not
+            // the complete, separately advertised BALLOT feature group.
+            var Waves = Read(Directory, "Subgroups.h");
+            Check(Waves.Contains("OpGroupNonUniformBallotBitExtract") &&
+                Waves.Contains("case OpGroupNonUniformBallot:"),
+                "Review the subgroup arithmetic reference operations.");
+            Capabilities.Add("SubgroupArithmetic", Vulkan11 ? All : 0);
             Declaration(Read(Directory, "FragmentStore.h"),
                 @"VkResult\s+LowerFragmentCounter\(");
             Capabilities.Add("FragmentCounter", All);
@@ -390,6 +422,13 @@ namespace Yukari.Tests
                 && Storage.Contains("case VK_FORMAT_A2B10G10R10_UNORM_PACK32:"),
                 "Review packed storage image and texel buffer support.");
             Capabilities.Add("PackedStorage", All);
+            foreach (var Kind in new[] { "IMAGE", "TEXEL_BUFFER" })
+            {
+                Declaration(Formats, @"if\s*\(format == VK_FORMAT_R32_UINT" +
+                    @"\s*\|\|\s*format == VK_FORMAT_R32_SINT\)\s*\{[^{}]+" +
+                    "VK_FORMAT_FEATURE_STORAGE_" + Kind + "_ATOMIC_BIT;");
+            }
+            Capabilities.Add("StorageAtomics", All);
             Check(Native.Contains("case VK_FORMAT_D32_SFLOAT_S8_UINT:") &&
                 Formats.Contains("VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT"),
                 "Review depth/stencil sampling support.");

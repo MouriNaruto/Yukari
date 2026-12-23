@@ -98,7 +98,8 @@ namespace Yukari.Tests
             }
             int Format = StorageFormat();
             if (Format != 0 &&
-                Is(@"^dEQP-VK\.api\.image_clearing\.core\.clear_color_image\." +
+                Is(@"^dEQP-VK\.api\.image_clearing\.(core|dedicated_allocation)\." +
+                @"clear_color_image\." +
                 @"(2d|3d)\.optimal\.single_layer\.\w+_[us]int$"))
             {
                 CheckIntegerClear(Format);
@@ -126,7 +127,8 @@ namespace Yukari.Tests
             bool Asm = Is(@"^dEQP-VK\.spirv_assembly\.instruction\.compute\." +
                 @"(opatomic(_return_values|_storage_buffer)?\.|signed_op\.\w+atomic)");
             bool Atomic = Is(@"^dEQP-VK\.image\.atomic_operations\.\w+\." +
-                @"(1d|2d|3d|1d_array|2d_array|cube|buffer)\.(no)?transfer\.normal_read\." +
+                @"(1d|2d|3d|1d_array|2d_array|cube|cube_array|buffer)\." +
+                @"(no)?transfer\.normal_read\." +
                 @"normal_img\.r32u?i_(end_result|intermediate_values)$");
             bool Qualifier =
                 Is(@"^dEQP-VK\.image\.qualifiers\.(coherent|volatile)\.2d\.r32u?i$");

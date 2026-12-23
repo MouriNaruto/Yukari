@@ -254,6 +254,9 @@ namespace Yukari.Tests
             if (!Builtin && !Arithmetic && !Is(Root +
                 @"basic\.compute\.subgroup" +
                 "(barrier|elect|memorybarrier(buffer|image|shared)?)$")) { return; }
+            CheckCompute = true;
+            Check(Line("Subgroup width=32 stages=32 operations=5"),
+                "Missing compute subgroup properties.");
             int Sites = Arithmetic ? 4 : Leaf.EndsWith("elect") ? 2 : 1;
             int Bytes = Builtin ? 33554432 : 8388608;
             Check(Node["Result"].InnerText == "OK" && StorageShaders == 7 &&

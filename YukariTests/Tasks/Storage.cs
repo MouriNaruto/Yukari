@@ -102,7 +102,7 @@ namespace Yukari.Tests
             int View = ViewType(Kind);
             int Width = View == 2 ? 48 : 64;
             int Height = Kind.StartsWith("1d") ? 1 : Width;
-            int Layers = new[] { 1, 1, 1, 6, 8, 8 }[View];
+            int Layers = new[] { 1, 1, 1, 6, 8, 8, 12 }[View];
             int Planes = View == 2 ? 8 : Layers;
             int X = Width * 5;
             int Y = View == 4 ? Planes : Height;
@@ -116,7 +116,7 @@ namespace Yukari.Tests
                 if (I > 0)
                 {
                     Width = X;
-                    if (View == 3)
+                    if (View == 3 || View == 6)
                     {
                         Height = X;
                     }
@@ -228,7 +228,8 @@ namespace Yukari.Tests
                     "Missing typed texel output.");
                 return;
             }
-            if (Typed && (Name.Contains(".cube_array.") ||
+            if (Typed && (Name.Contains(".load_store.") ||
+                Name.Contains(".cube_array.") ||
                 Format is 38 or 41 or 42 or 64 or 95 or 96 or 97 or
                     101 or 102 or 103))
             {

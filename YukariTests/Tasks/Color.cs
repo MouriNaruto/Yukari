@@ -57,7 +57,8 @@ namespace Yukari.Tests
                             @"Cube array cubes=[1-9]\d* levels=\d+ dimension=10")),
                     "Missing native array comparison sampling.");
             }
-            else if (Starts("pipeline.monolithic.image.suballocation.") &&
+            else if ((Starts("pipeline.monolithic.image.suballocation.") ||
+                Starts("pipeline.monolithic.image.dedicated_allocation.")) &&
                 Name.Contains(".view_type.cube_array."))
             {
                 int Dimension = Is(@"_[us]int(_pack32)?\.count_") ? 5 : 10;

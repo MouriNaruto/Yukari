@@ -202,8 +202,9 @@ namespace Yukari.Tests
 
         private void CheckDepthStencilWork()
         {
-            bool Transfer = Starts("api.copy_and_blit.core.blit_image." +
-                "all_formats.depth_stencil.2d.d32_sfloat_s8_uint_");
+            bool Transfer = Is(@"^dEQP-VK\.api\.copy_and_blit\." +
+                @"(core|dedicated_allocation)\.blit_image\.all_formats\." +
+                @"depth_stencil\.2d\.d32_sfloat_s8_uint_");
             if (Transfer)
             {
                 Check(Line("Depth stencil blit aspects=2") &&
@@ -425,7 +426,8 @@ namespace Yukari.Tests
                     ImageUploads > 0 && ImageReads > 0 && Completions > 0,
                     "Missing linear image layout or copy.");
             }
-            if (Name.Contains(".core.blit_image."))
+            if (Name.Contains(".core.blit_image.") ||
+                Name.Contains(".dedicated_allocation.blit_image."))
             {
                 int Images = Count("Image blit complete srcMip=");
                 Check(Images > 0 && Blits >= Images && ImageReads > 0 &&
@@ -578,7 +580,8 @@ namespace Yukari.Tests
                 @"sampler\.exact_sampling\.r8g8b8a8_uint\." +
                 @"(gradient|solid_color)\.(un)?normalized_coords\.(centered|edge_left|edge_right)$");
             if (Exact || Is(Pipeline +
-                @"image\.suballocation\.sampling_type\.(combined|separate)\." +
+                @"image\.(suballocation|dedicated_allocation)\." +
+                @"sampling_type\.(combined|separate)\." +
                 @"view_type\.(cube|3d)\.format\.(r8g8b8a8|r16g16b16a16|r32(g32(b32a32)?)?)_[us]int\." +
                 @"count_1\.size\.(13x13|11x11x11)$"))
             {
@@ -677,10 +680,12 @@ namespace Yukari.Tests
                 @"sampler\.view_type\.2d\.format\.(d16_unorm|d32_sfloat)\." +
                 @"(mag_filter|min_filter|mipmap|address_modes)\.(?!.*compute)");
             bool Layers =
-                Is(@"\.core\.image_to_image\.array\.array_to_array_whole_mipmap_" +
+                Is(@"\.(core|dedicated_allocation)\.image_to_image\.array\." +
+                "array_to_array_whole_mipmap_" +
                 "(d16_unorm|d32_sfloat)$");
             bool Copy =
-                Is(@"\.core\.(image_to_image|blit_image)\.all_formats\.depth_stencil\." +
+                Is(@"\.(core|dedicated_allocation)\.(image_to_image|blit_image)\." +
+                @"all_formats\.depth_stencil\." +
                 @"(2d|2d_to_2d)\.(d16_unorm_d16_unorm|d32_sfloat_d32_sfloat)\.");
             var Shadow = Regex.Match(Name,
                 @"^dEQP-VK\.texture\.shadow\.2d\.[^.]+\." +

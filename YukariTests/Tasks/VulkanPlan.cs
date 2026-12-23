@@ -64,8 +64,8 @@ namespace Yukari.Tests
             {
                 "api" or "info" or "device_group" or "memory" or "wsi" =>
                     Category.API,
-                "compute" or "glsl" or "graphicsfuzz" or "spirv_assembly" =>
-                    Category.Shaders,
+                "compute" or "glsl" or "graphicsfuzz" or "spirv_assembly"
+                    or "subgroups" => Category.Shaders,
                 "binding_model" or "image" or "memory_model" or "robustness"
                     or "ssbo" or "synchronization" or "ubo" =>
                     Category.Resources,

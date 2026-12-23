@@ -307,6 +307,7 @@ namespace Yukari.Tests
             Check(ExitCode == 0, "QPA Pass with exit code " + ExitCode);
             CheckDevice(Qpa);
             CheckProperties();
+            CheckCore11();
             CheckTransfers();
             CheckGraphics();
             CheckWork();
