@@ -130,18 +130,25 @@ namespace
         {
             return Result;
         }
+        // The primary Basic Render adapter can have display outputs and
+        // no software flag when the display driver is disabled. Check its
+        // documented identity on both discovery and device creation.
+        constexpr UINT MicrosoftVendorId = 0x1414;
+        constexpr UINT BasicRenderDeviceId = 0x008C;
+        Software = Description.VendorId == MicrosoftVendorId &&
+            Description.DeviceId == BasicRenderDeviceId;
         Yukari::ComPtr<IDXGIAdapter1> Extended;
         Result = Adapter->QueryInterface(IID_PPV_ARGS(&Extended));
         if (Result == E_NOINTERFACE)
         {
-            // DXGI 1.0 enumerates hardware only and has no software flag.
+            // DXGI 1.0 has no software flag.
             return S_OK;
         }
         DXGI_ADAPTER_DESC1 Details = {};
         if (SUCCEEDED(Result))
         {
             Result = Extended->GetDesc1(&Details);
-            Software = (Details.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+            Software |= (Details.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
         }
         return Result;
     }
@@ -177,7 +184,7 @@ VkResult Yukari::OpenAdapter(
     if (Software != !PhysicalDevice->Adapter ||
         (PhysicalDevice->IdentityKnown && !SameAdapter))
     {
-        TraceIdentity("Unexpected adapter; no fallback");
+        TraceIdentity("Unexpected native adapter identity");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (!PhysicalDevice->IdentityKnown)
@@ -279,7 +286,7 @@ static VkResult ProbeHardware(
                 Probe = std::move(Native);
                 return VK_SUCCESS;
             }
-            if (Status == VK_ERROR_OUT_OF_HOST_MEMORY)
+            if (!Choice.Automatic || Status == VK_ERROR_OUT_OF_HOST_MEMORY)
             {
                 return Status;
             }
@@ -300,7 +307,9 @@ static VkResult ProbeHardware(
     {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
-    Yukari::TraceIdentity("Hardware selection ended: 0x%08lX", Result);
+    Yukari::TraceIdentity(Choice.Automatic ?
+        "Hardware selection ended: 0x%08lX" :
+        "Adapter selection failed: 0x%08lX", Result);
     return VK_ERROR_INITIALIZATION_FAILED;
 }
 
