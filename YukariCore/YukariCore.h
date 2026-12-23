@@ -716,7 +716,7 @@ struct VkPipeline_T : Yukari::StageMap
     bool DynamicReadMask = false;
     bool DynamicWriteMask = false;
     bool DynamicBias = false;
-    bool DepthDirection = false;
+    bool ViewportDirections = false;
     bool DynamicViewport = false;
     bool DynamicScissor = false;
     Yukari::ComPtr<IUnknown> Shader;

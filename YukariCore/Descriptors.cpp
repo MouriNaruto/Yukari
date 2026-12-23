@@ -1698,13 +1698,14 @@ VkResult Yukari::BindResources(
         }
         Trace("Line rectangle viewport=%gx%g samples=4", Size[0], Size[1]);
     }
-    if (Pipeline->VertexBase || Pipeline->DepthDirection)
+    if (Pipeline->VertexBase || Pipeline->ViewportDirections)
     {
         // Native IA offsets affect fetches, not the SM4 system IDs.
         uint32_t Base[] = { Command.Indexed ?
             static_cast<uint32_t>(Command.BaseVertex) : Command.First,
             Command.FirstInstance,
-            State.Viewport.minDepth > State.Viewport.maxDepth ? 1u : 0u };
+            State.Viewport.minDepth > State.Viewport.maxDepth ? 1u : 0u,
+            State.ReverseY ? 1u : 0u };
         VkResult Result = CreateConstants(Native, Constants.VertexBase,
             Base, sizeof(Base));
         if (Result != VK_SUCCESS)

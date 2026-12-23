@@ -1515,14 +1515,15 @@ VkResult Yukari::CopyTexture(TextureCopy const& Copy)
         return Etc(Format) || Format == VK_FORMAT_R32G32_UINT ||
             Format == VK_FORMAT_R32G32B32A32_UINT;
     };
-    if (Blocks && Raw(Source->Format) && Raw(Target->Format) &&
+    bool Slices = Source->Volume != Target->Volume;
+    if (!Slices && Blocks && Raw(Source->Format) && Raw(Target->Format) &&
         Source != Target && !Source->Linear && !Target->Linear)
     {
         return ::CopyBlocks(Copy);
     }
-    if (Blocks || Source->Format != Target->Format)
+    if (Slices || Blocks || Source->Format != Target->Format)
     {
-        // Unrelated DXGI families cannot be bound to the same copy. Use
+        // D3D copies require matching resource dimensions and families. Use
         // a completed, bit-preserving staging transfer per plane. For ETC
         // this copies encoded words, never the decoded sampling texture.
         ImageCopy Part;

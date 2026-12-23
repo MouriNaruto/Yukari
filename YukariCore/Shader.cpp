@@ -339,11 +339,14 @@ namespace Yukari
         return true;
     }
 
-    // D3D requires an increasing viewport. Reflect clip Z about W/2 before
-    // clipping, then bind the sorted endpoints. Preserve the clip volume.
-    static bool DepthRange(std::string& Source, VkPipeline_T& Pipeline)
+    // D3D requires an increasing viewport. A negative Vulkan height
+    // cancels Cross's Y reflection. Reverse depth independently about W/2.
+    static bool ViewportTransform(
+        std::string& Source,
+        VkPipeline_T& Pipeline)
     {
-        auto At = Source.find("gl_Position.y = -gl_Position.y;");
+        std::string Reflect = "gl_Position.y = -gl_Position.y;";
+        auto At = Source.find(Reflect);
         if (At == std::string::npos)
         {
             return true;
@@ -351,7 +354,8 @@ namespace Yukari
         std::string Flip = "gl_Position.z = gl_Position.w - gl_Position.z;\n";
         if (Pipeline.DynamicViewport)
         {
-            Source.insert(At, "if (YukariReverseZ) " + Flip);
+            Source.insert(At, "if (YukariReverseZ) " + Flip +
+                "    if (!YukariReverseY) ");
             if (Pipeline.VertexBase)
             {
                 std::string Item = "int SPIRV_Cross_BaseInstance;";
@@ -361,18 +365,26 @@ namespace Yukari
                     return false;
                 }
                 Source.insert(Field + Item.size(),
-                    "\n    uint YukariReverseZ;");
+                    "\n    uint YukariReverseZ;\n    uint YukariReverseY;");
             }
             else
             {
                 Source.insert(0, "cbuffer YukariViewport : register(b12) "
-                    "{ uint2 YukariBase; uint YukariReverseZ; };\n");
+                    "{ uint2 YukariBase; uint YukariReverseZ; "
+                    "uint YukariReverseY; };\n");
             }
-            Pipeline.DepthDirection = true;
+            Pipeline.ViewportDirections = true;
         }
-        else if (Pipeline.Viewport.minDepth > Pipeline.Viewport.maxDepth)
+        else
         {
-            Source.insert(At, Flip);
+            if (Pipeline.Viewport.height < 0)
+            {
+                Source.erase(At, Reflect.size());
+            }
+            if (Pipeline.Viewport.minDepth > Pipeline.Viewport.maxDepth)
+            {
+                Source.insert(At, Flip);
+            }
         }
         return true;
     }
@@ -1063,7 +1075,7 @@ namespace Yukari
                         spv::StorageClassInput) &&
                     InstanceInput(Source, Pipeline.AttributeMask,
                         Native.Options.VertexInputs());
-                if (!DepthRange(Source, Pipeline))
+                if (!ViewportTransform(Source, Pipeline))
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }

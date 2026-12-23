@@ -543,6 +543,7 @@ namespace Yukari
         VkDescriptorSet_T* Descriptors[SetCount] = {};
         uint32_t Dynamic[SetCount][DynamicSlots] = {};
         VkViewport Viewport = {};
+        bool ReverseY = false;
         VkRect2D Scissor = {};
         VkPolygonMode PolygonMode = VK_POLYGON_MODE_MAX_ENUM;
         float LineWidth = 1;

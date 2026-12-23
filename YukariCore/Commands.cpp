@@ -2243,6 +2243,17 @@ namespace
                 return VK_ERROR_DEVICE_LOST;
             }
             ClipDraw(Draw.State);
+            // Normalize the execution copy only. The VS applies the sign;
+            // points, line expansion and both rasterizers need the same box.
+            auto& View = Draw.State.Viewport;
+            Draw.State.ReverseY = View.height < 0;
+            if (View.height <= 0)
+            {
+                Yukari::Trace("Viewport height=%g dynamic=%u", View.height,
+                    Draw.State.Pipeline->DynamicViewport ? 1u : 0u);
+                View.y += View.height;
+                View.height = -View.height;
+            }
             auto Mask = Draw.State.Pass->ViewMask;
             uint32_t Slot = 0;
             // Keep the original vertex and instance ranges. Sparse view
@@ -2616,20 +2627,44 @@ static void CopyImages(
                     Region.dstOffset.y);
             }
         }
+        // In a 2D array to volume copy the same count denotes array
+        // layers on one side and mip-relative Z slices on the other.
+        auto SourceExtent = Region.extent;
+        auto Planes = From.layerCount;
+        bool Slices = Source->Volume != Target->Volume;
+        if (Slices)
+        {
+            Planes = Region.extent.depth;
+            Invalid |= Resolve || Source->SingleRow || Target->SingleRow ||
+                From.layerCount != (Source->Volume ? 1u : Planes) ||
+                To.layerCount != (Target->Volume ? 1u : Planes) ||
+                From.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
+                To.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT;
+            if (Source->Volume)
+            {
+                Extent.depth = 1;
+            }
+            else
+            {
+                SourceExtent.depth = 1;
+            }
+        }
+        else
+        {
+            Invalid |= From.layerCount != To.layerCount;
+        }
         if (Invalid || !Source->Texture || !Target->Texture ||
             (Source->Linear && (!Source->Memory ||
                 !(Source->Usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) ||
-            Source->Volume != Target->Volume ||
             (Source->Volume && Source == Target) ||
-            (Target->Linear && !Target->Memory) ||
-            !Compatible || From.layerCount != To.layerCount ||
-            !::InBounds(*Source, From, Region.srcOffset, Region.extent) ||
+            (Target->Linear && !Target->Memory) || !Compatible ||
+            !::InBounds(*Source, From, Region.srcOffset, SourceExtent) ||
             !::InBounds(*Target, To, Region.dstOffset, Extent))
         {
             commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
             return;
         }
-        for (uint32_t Layer = 0; Layer < From.layerCount; ++Layer)
+        for (uint32_t Layer = 0; Layer < Planes; ++Layer)
         {
             auto Item = commandBuffer->Append(Resolve ? CommandType::Resolve :
                 CommandType::TextureCopy, sizeof(Yukari::TextureCopy));
@@ -2640,13 +2675,22 @@ static void CopyImages(
             Item->Old = srcImageLayout;
             Item->Layout = dstImageLayout;
             auto Copy = ::new (Item + 1) Yukari::TextureCopy();
-            Copy->Source = Source->Layer(From.baseArrayLayer + Layer);
-            Copy->Target = Target->Layer(To.baseArrayLayer + Layer);
+            Copy->Source = Source->Volume ? Source :
+                Source->Layer(From.baseArrayLayer + Layer);
+            Copy->Target = Target->Volume ? Target :
+                Target->Layer(To.baseArrayLayer + Layer);
             Copy->Region.srcSubresource = From;
             Copy->Region.dstSubresource = To;
             Copy->Region.srcOffset = Region.srcOffset;
             Copy->Region.dstOffset = Region.dstOffset;
             Copy->Region.extent = Region.extent;
+            if (Slices)
+            {
+                auto& Offset = Source->Volume ? Copy->Region.srcOffset :
+                    Copy->Region.dstOffset;
+                Offset.z += static_cast<int32_t>(Layer);
+                Copy->Region.extent.depth = 1;
+            }
             Copy->Region.srcSubresource.baseArrayLayer = 0;
             Copy->Region.dstSubresource.baseArrayLayer = 0;
             Copy->Region.srcSubresource.layerCount = 1;
@@ -3346,6 +3390,17 @@ struct Yukari::QueueWork
                     Result = Item->Type == CommandType::Resolve ?
                         Yukari::ResolveImage(*Copy) :
                         Yukari::CopyTexture(*Copy);
+                    if (Result == VK_SUCCESS &&
+                        Copy->Source->Volume != Copy->Target->Volume)
+                    {
+                        auto const& Region = Copy->Region;
+                        Yukari::Trace("Slice copy from3D=%u z=%d mip=%u,%u "
+                            "size=%ux%u", Copy->Source->Volume ? 1u : 0u,
+                            Copy->Source->Volume ? Region.srcOffset.z :
+                                Region.dstOffset.z,
+                            Level, Destination, Region.extent.width,
+                            Region.extent.height);
+                    }
                     if (Result == VK_SUCCESS && Copy->Source->Depth())
                     {
                         Yukari::Trace("Depth copy format=%u srcMip=%u "
