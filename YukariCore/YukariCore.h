@@ -43,6 +43,16 @@ namespace Yukari
     };
 
     struct CachedShader;
+    struct ComputeTemplate;
+
+    // A Vulkan allocator may immediately reuse a destroyed handle's address.
+    inline uint64_t NewCacheIdentity()
+    {
+        static std::atomic<uint64_t> Serial = 0;
+        return Serial.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    uint64_t CacheIdentity(VkPipelineCache Cache);
     constexpr uint32_t CacheEntries = 64;
     constexpr uint32_t RecentEntries = 512;
     constexpr uint32_t MaxQueues = 2;
@@ -430,6 +440,7 @@ struct VkDevice_T
     // Coalesce same-source compilations before the cache lookup. Do not
     // hold the submission gate while creating pipelines.
     std::mutex ComputeMutex;
+    std::shared_ptr<Yukari::ComputeTemplate> LastCompute;
     std::mutex CacheMutex;
     uint64_t FirstTicket = 1;
     uint64_t NextTicket = 0;
@@ -620,6 +631,7 @@ struct VkDescriptorSetLayout_T : YukariDescriptorLayout<false>
 
 struct VkPipelineLayout_T
 {
+    uint64_t Identity = Yukari::NewCacheIdentity();
     VkDevice Device = nullptr;
     VkDescriptorSetLayout_T Sets[Yukari::SetCount];
     VkShaderStageFlags PushStages = 0;

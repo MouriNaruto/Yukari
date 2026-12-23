@@ -196,6 +196,7 @@ static void Remember(
 
 struct VkPipelineCache_T
 {
+    uint64_t Identity = Yukari::NewCacheIdentity();
     VkDevice Device = nullptr;
     VkPipelineCacheHeaderVersionOne Header = {};
     std::mutex Mutex;
@@ -222,6 +223,11 @@ struct VkPipelineCache_T
         }
     }
 };
+
+uint64_t Yukari::CacheIdentity(VkPipelineCache Cache)
+{
+    return Cache ? FromHandle<VkPipelineCache_T>(Cache)->Identity : 0;
+}
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineCache(
     VkDevice device,

@@ -73,6 +73,7 @@ namespace
 
 struct VkShaderModule_T
 {
+    uint64_t Identity = Yukari::NewCacheIdentity();
     size_t WordCount = 0;
     uint32_t CaptureIndex = UINT32_MAX;
 
@@ -2247,7 +2248,7 @@ namespace
     }
 }
 
-static VkResult CreateComputePipeline(VkDevice Device, VkPipelineCache Cache,
+static VkResult BuildComputePipeline(VkDevice Device, VkPipelineCache Cache,
     VkComputePipelineCreateInfo const& Info, VkPipeline_T& Pipeline)
 {
     if (Device->Native.Options.ShaderModel() == 50)
@@ -2293,6 +2294,75 @@ static VkResult CreateComputePipeline(VkDevice Device, VkPipelineCache Cache,
         }
     }
     return ::CompilePipeline(Device, Cache, Info, Pipeline);
+}
+
+// Keep one fully validated program per device. Native shader references are
+// copied under the creation gate. Dispatch parameters are updated under the
+// submission gate, just as for two submissions of the same pipeline.
+struct Yukari::ComputeTemplate
+{
+    uint64_t Module = 0;
+    uint64_t Layout = 0;
+    uint64_t Cache = 0;
+    VkPipelineCreateFlags Flags = 0;
+    std::string Entry;
+    VkPipeline_T Program;
+};
+
+static VkResult CreateComputePipeline(VkDevice Device, VkPipelineCache Cache,
+    VkComputePipelineCreateInfo const& Info, VkPipeline_T& Pipeline)
+{
+    auto const& Stage = Info.stage;
+    auto Module = Yukari::FromHandle<VkShaderModule_T>(Stage.module);
+    auto Layout = Yukari::FromHandle<VkPipelineLayout_T>(Info.layout);
+    if (!Device->CacheControl || !Module || !Layout ||
+        Layout->Device != Device || !Stage.pName || Stage.flags ||
+        Stage.stage != VK_SHADER_STAGE_COMPUTE_BIT || Stage.pNext ||
+        Info.pNext || Stage.pSpecializationInfo ||
+        ::strnlen_s(Stage.pName, 257) > 256)
+    {
+        return ::BuildComputePipeline(Device, Cache, Info, Pipeline);
+    }
+    auto Identity = Yukari::CacheIdentity(Cache);
+    constexpr VkPipelineCreateFlags Hints = Yukari::ControlFlags |
+        VK_PIPELINE_CREATE_ALLOW_DERIVATIVES_BIT |
+        VK_PIPELINE_CREATE_DERIVATIVE_BIT;
+    auto Flags = Info.flags & ~Hints;
+    if (Info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)
+    {
+        std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
+        auto const& Last = Device->LastCompute;
+        if (Last && Last->Cache == Identity &&
+            Last->Layout == Layout->Identity &&
+            Last->Module == Module->Identity &&
+            Last->Flags == Flags && Last->Entry == Stage.pName)
+        {
+            Pipeline = Last->Program;
+            Yukari::Trace("Compute template hit explicit=%u", Cache ? 1u : 0u);
+            return VK_SUCCESS;
+        }
+    }
+    auto Result = ::BuildComputePipeline(Device, Cache, Info, Pipeline);
+    if (Result == VK_SUCCESS)
+    {
+        try
+        {
+            auto Last = std::make_shared<Yukari::ComputeTemplate>();
+            Last->Module = Module->Identity;
+            Last->Layout = Layout->Identity;
+            Last->Cache = Identity;
+            Last->Entry = Stage.pName;
+            Last->Flags = Flags;
+            std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
+            Last->Program = Pipeline;
+            Device->LastCompute = std::move(Last);
+        }
+        catch (std::bad_alloc const&)
+        {
+            // Retaining a fast path is optional after successful creation.
+        }
+    }
+    return Result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(
