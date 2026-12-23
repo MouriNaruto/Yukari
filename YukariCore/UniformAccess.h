@@ -9,6 +9,8 @@
 #pragma once
 
 #include "StorageAccess.h"
+#include <algorithm>
+#include <unordered_set>
 
 namespace Yukari
 {
@@ -28,6 +30,13 @@ namespace Yukari
         bool CompileSource(std::string& Source)
         {
             Source = this->compile();
+            // Cross can emit a comment instead of an unsupported instruction.
+            // A missing side effect need not cause an HLSL compile error.
+            if (Source.find("// unimplemented ") != std::string::npos)
+            {
+                Trace("SPIR-V translation rejected: unimplemented operation");
+                return false;
+            }
             for (auto const& Item : this->m_Blocks)
             {
                 auto Slot = std::to_string(Item.Slot);
@@ -76,6 +85,54 @@ namespace Yukari
 
     public:
         using CompilerHLSL::CompilerHLSL;
+
+        // In SPIR-V 1.4 and later, reflection and emission both consult the
+        // selected entry's global interface, even for non-I/O variables.
+        std::unordered_set<spirv_cross::VariableID> ActiveVariables(
+            uint32_t OriginalBound)
+        {
+            // Packing can retire Workgroup variables. A sample mask moved
+            // to Private leaves the interface only in pre-1.4 modules.
+            constexpr uint32_t GlobalInterfaceVersion = 0x00010400;
+            bool Globals =
+                this->ir.get_spirv_version() >= GlobalInterfaceVersion;
+            auto& Interface = this->get_entry_point().interface_variables;
+            auto NewEnd = std::remove_if(
+                Interface.begin(),
+                Interface.end(),
+                [this, Globals](uint32_t Id)
+                {
+                    using spirv_cross::SPIRVariable;
+                    auto Variable = this->maybe_get<SPIRVariable>(Id);
+                    return !Variable || (!Globals &&
+                        Variable->storage == spv::StorageClassPrivate);
+                });
+            Interface.erase(NewEnd, Interface.end());
+            auto Active = this->get_active_interface_variables();
+            if (!Globals)
+            {
+                return Active;
+            }
+
+            // Split descriptors are live only in entries that access them.
+            // The packed Workgroup array is not a reflected resource.
+            for (uint32_t Id : Active)
+            {
+                if (Id >= OriginalBound)
+                {
+                    this->add_active_interface_variable(Id);
+                }
+            }
+            for (uint32_t Id : this->global_variables)
+            {
+                if (Id >= OriginalBound &&
+                    this->get_storage_class(Id) == spv::StorageClassWorkgroup)
+                {
+                    this->add_active_interface_variable(Id);
+                }
+            }
+            return Active;
+        }
 
         bool MapUniform(
             spirv_cross::Resource const& Resource,

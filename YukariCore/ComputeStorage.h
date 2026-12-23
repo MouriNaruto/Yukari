@@ -74,9 +74,32 @@ namespace Yukari
         {
             return false;
         }
+        // A LocalSizeId operand may be an OpSpecConstantOp, not a literal
+        // constant. Resolve it once for both numthreads and the scheduler.
+        // WorkgroupSize, when present, takes precedence over either mode.
+        uint32_t Ids[3] = {};
+        if (Compiler.get_execution_mode_bitset().get(
+            spv::ExecutionModeLocalSizeId))
+        {
+            for (uint32_t Axis = 0; Axis < 3; ++Axis)
+            {
+                Ids[Axis] = Compiler.get_execution_mode_argument(
+                    spv::ExecutionModeLocalSizeId,
+                    Axis);
+            }
+            Compiler.unset_execution_mode(spv::ExecutionModeLocalSizeId);
+        }
         spirv_cross::SpecializationConstant Local[3] = {};
-        Compiler.get_work_group_size_specialization_constants(
+        auto BuiltIn = Compiler.get_work_group_size_specialization_constants(
             Local[0], Local[1], Local[2]);
+        if (!BuiltIn && Ids[0])
+        {
+            Compiler.set_execution_mode(
+                spv::ExecutionModeLocalSize,
+                Compiler.evaluate_constant_u32(Ids[0]),
+                Compiler.evaluate_constant_u32(Ids[1]),
+                Compiler.evaluate_constant_u32(Ids[2]));
+        }
         uint32_t Size[3];
         for (uint32_t N = 0; N < 3; ++N)
         {

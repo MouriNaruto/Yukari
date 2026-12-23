@@ -137,29 +137,6 @@ namespace Yukari
                 {
                     continue;
                 }
-                if (Op == spv::OpEntryPoint && Length >= 4)
-                {
-                    // For SPIR-V <= 1.3 private globals are not part of
-                    // the entry point interface. Skip the packed name.
-                    uint32_t K = 3;
-                    while (K < Length && (C[K++] >> 24))
-                    {
-                    }
-                    auto Start = Code.size();
-                    Code.insert(Code.end(), C, C + K);
-                    for (; K < Length; ++K)
-                    {
-                        if (C[K] == this->Mask)
-                        {
-                            Code[Start] -= 1u << 16;
-                        }
-                        else
-                        {
-                            Code.push_back(C[K]);
-                        }
-                    }
-                    continue;
-                }
                 if (Op == spv::OpTypePointer && Length == 4)
                 {
                     Pointees[C[1]] = C[3];

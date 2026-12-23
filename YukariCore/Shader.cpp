@@ -82,83 +82,101 @@ struct VkShaderModule_T
         return reinterpret_cast<uint32_t*>(this + 1);
     }
 
-    // Accept newer logical GLSL encodings only for the supported stages
-    // and core shader, texture and texel-buffer capabilities.
-    static bool AcceptAdditionalInput(uint32_t const* Words, size_t Count)
+    // Bound the instruction stream before lowering. The input format follows
+    // the linked parser; translation checks the selected entry's operations.
+    static bool CheckModule(
+        uint32_t const* Words,
+        size_t Count)
     {
-        bool Entry = false;
-        bool Shader = false;
-        if (!Words[3] || Words[3] > 0x3fffff || Words[4])
+        constexpr uint32_t FirstVersion = 0x00010000;
+        constexpr uint32_t MaximumIdBound = 0x3fffff;
+        uint32_t Version = Words[1];
+        uint32_t Bound = Words[3];
+        if (Version < FirstVersion ||
+            Version > spv::Version ||
+            (Version & 0xff) ||
+            !Bound || Bound > MaximumIdBound || Words[4])
         {
             return false;
         }
-        for (size_t N = 5; N < Count;)
+        bool Capability = false;
+        bool MemoryModel = false;
+        bool Entry = false;
+        for (size_t Offset = 5; Offset < Count;)
         {
-            auto Code = Words + N;
-            uint32_t Length = Code[0] >> 16;
-            uint32_t Op = Code[0] & 0xffff;
-            bool Subgroup = Words[1] == 0x00010300 && Yukari::Collective(Op);
-            if (!Length || Length > Count - N ||
-                (Op >= spv::OpExecutionModeId && !Subgroup))
+            auto Code = Words + Offset;
+            auto Length = Code[0] >> spv::WordCountShift;
+            auto Op = static_cast<spv::Op>(Code[0] & spv::OpCodeMask);
+            if (!Length || Length > Count - Offset)
             {
                 return false;
-            }
-            if (Op == spv::OpExtension)
-            {
-                auto Matches = [&](auto const& Name)
-                {
-                    return Length == 1 + (sizeof(Name) + 3) / 4 &&
-                        !::memcmp(Code + 1, Name, sizeof(Name));
-                };
-                if (!Matches("SPV_KHR_bfloat16") &&
-                    !Matches("SPV_KHR_multiview") &&
-                    !Matches("SPV_KHR_device_group"))
-                {
-                    return false;
-                }
             }
             if (Op == spv::OpCapability)
             {
-                if (Length != 2 || (Code[1] != spv::CapabilityShader &&
-                    Code[1] != spv::CapabilityInt16 &&
-                    Code[1] != spv::CapabilityFloat16 &&
-                    Code[1] != spv::CapabilityBFloat16TypeKHR &&
-                    Code[1] != spv::CapabilityGroupNonUniform &&
-                    Code[1] != spv::CapabilityGroupNonUniformArithmetic &&
-                    Code[1] != spv::CapabilityGroupNonUniformBallot &&
-                    Code[1] != spv::CapabilityDeviceGroup &&
-                    Code[1] != spv::CapabilityMultiView &&
-                    Code[1] != spv::CapabilityInputAttachment &&
-                    Code[1] != spv::CapabilityImage1D &&
-                    Code[1] != spv::CapabilitySampled1D &&
-                    Code[1] != spv::CapabilityImageBuffer &&
-                    Code[1] != spv::CapabilitySampledBuffer &&
-                    Code[1] != spv::CapabilityStorageImageExtendedFormats &&
-                    Code[1] != spv::CapabilityImageQuery))
+                if (Length != 2)
                 {
                     return false;
                 }
-                Shader |= Code[1] == spv::CapabilityShader;
+                Capability = true;
             }
-            if (Op == spv::OpMemoryModel && (Length != 3 ||
-                Code[1] != spv::AddressingModelLogical ||
-                Code[2] != spv::MemoryModelGLSL450))
+            else if (Op == spv::OpExtension)
             {
-                return false;
-            }
-            if (Op == spv::OpEntryPoint)
-            {
-                if (Length < 4 || (Code[1] != spv::ExecutionModelGLCompute &&
-                    Code[1] != spv::ExecutionModelVertex &&
-                    Code[1] != spv::ExecutionModelFragment))
+                if (Length < 2 || (Code[Length - 1] >> 24))
                 {
                     return false;
                 }
-                Entry = true;
             }
-            N += Length;
+            else if (Op == spv::OpMemoryModel)
+            {
+                if (MemoryModel || Length != 3 ||
+                    Code[1] != spv::AddressingModelLogical ||
+                    Code[2] != spv::MemoryModelGLSL450)
+                {
+                    return false;
+                }
+                MemoryModel = true;
+            }
+            else if (Op == spv::OpEntryPoint)
+            {
+                if (Length < 4 || !Code[2] || Code[2] >= Bound ||
+                    !::memchr(Code + 3, 0, (Length - 3) * sizeof(uint32_t)))
+                {
+                    return false;
+                }
+                Entry |= Code[1] == spv::ExecutionModelGLCompute ||
+                    Code[1] == spv::ExecutionModelVertex ||
+                    Code[1] == spv::ExecutionModelFragment;
+            }
+            else if (Op == spv::OpExecutionMode ||
+                Op == spv::OpExecutionModeId)
+            {
+                if (Length < 3 || !Code[1] || Code[1] >= Bound)
+                {
+                    return false;
+                }
+                if (Code[2] == spv::ExecutionModeLocalSizeId)
+                {
+                    if (Op != spv::OpExecutionModeId || Length != 6)
+                    {
+                        return false;
+                    }
+                    for (uint32_t Index = 3; Index < Length; ++Index)
+                    {
+                        if (!Code[Index] || Code[Index] >= Bound)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                else if (Code[2] == spv::ExecutionModeLocalSize &&
+                    (Op != spv::OpExecutionMode || Length != 6))
+                {
+                    return false;
+                }
+            }
+            Offset += Length;
         }
-        return Entry && Shader;
+        return Capability && MemoryModel && Entry;
     }
 
     static bool HasIndependentInvocations(std::vector<uint32_t> const& Code,
@@ -539,7 +557,7 @@ namespace Yukari
                 }
             }
             SeparateConstants(Compiler);
-            auto Active = Compiler.get_active_interface_variables();
+            auto Active = Compiler.ActiveVariables(Module->Words()[3]);
             // SM4/5 have no native view semantic. Keep ViewIndex out of
             // the interstage signature and read the per-draw view instead.
             uint32_t ViewId = 0;
@@ -1215,14 +1233,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    uint32_t Version = pCreateInfo->pCode[1];
-    bool Additional = Version == 0x00010100 || Version == 0x00010200 ||
-        Version == 0x00010300;
-    if (Version != 0x00010000 && (!Additional ||
-        !VkShaderModule_T::AcceptAdditionalInput(pCreateInfo->pCode,
-            Bytes / sizeof(uint32_t))))
+    if (!VkShaderModule_T::CheckModule(
+        pCreateInfo->pCode,
+        Bytes / sizeof(uint32_t)))
     {
-        Yukari::Trace("SPIR-V version or capability rejected");
+        Yukari::Trace("SPIR-V translation rejected: module format or model");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     VkShaderModule_T* Module = Yukari::Allocate<VkShaderModule_T>(
@@ -1686,7 +1701,7 @@ namespace
             Compiler.set_entry_point(
                 Stage.pName,
                 spv::ExecutionModelGLCompute);
-            auto Active = Compiler.get_active_interface_variables();
+            auto Active = Compiler.ActiveVariables(Module->Words()[3]);
             auto Resources = Compiler.get_shader_resources(Active);
             bool Cooperative = Order.Workgroup || Order.Barriers ||
                 Order.Storage || Order.BufferFence;
