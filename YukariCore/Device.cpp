@@ -101,6 +101,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     bool Swapchain = false;
     bool Multiview = false;
     bool RenderPass2 = false;
+    bool DrawIndirectCount = false;
     bool ControlExtension = false;
     bool CacheControl = false;
     bool MirrorClamp = false;
@@ -116,6 +117,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         else if (!::strcmp(Name, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME))
         {
             RenderPass2 = true;
+        }
+        else if (!::strcmp(Name, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME))
+        {
+            DrawIndirectCount = true;
         }
         else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) ||
             !::strcmp(Name, VK_KHR_MULTIVIEW_EXTENSION_NAME))
@@ -256,6 +261,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     Device->MirrorClamp = MirrorClamp;
     Device->Multiview = Multiview;
     Device->RenderPass2 = RenderPass2;
+    Device->DrawIndirectCount = DrawIndirectCount;
     Device->HostResetExtension = HostResetExtension;
     Device->HostQueryReset = HostQueryReset;
     Device->CacheControl = CacheControl;

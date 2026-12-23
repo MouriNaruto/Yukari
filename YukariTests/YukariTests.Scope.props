@@ -20,6 +20,7 @@
                    Feature="multiview" />
     <_CtsExtension Include="VK_KHR_create_renderpass2" Kind="Device"
                    Depends="VK_KHR_multiview" />
+    <_CtsExtension Include="VK_KHR_draw_indirect_count" Kind="Device" />
     <_CtsExtension Include="VK_KHR_driver_properties" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2" />
     <_CtsExtension Include="VK_EXT_host_query_reset" Kind="Device"
@@ -174,9 +175,19 @@
     <_CtsGroup Include="draw.renderpass.instanced" List="draw"
                Requires="VK_KHR_multiview" Pattern="(\w+)_multiview"
                Like="draw.renderpass.instanced.$1" />
+    <!-- The multiview factory uses BUFFER_LIMIT even on its single-draw
+         path. Neither multiDrawIndirect nor a nonzero firstInstance is
+         required by the count, instanced and clamping variants below. -->
     <_CtsGroup Include="draw.renderpass.indirect_draw" List="draw"
-               Requires="VK_KHR_multiview"
-               Pattern="\w+\.indirect_draw_multiview\.triangle_list" />
+               Requires="VK_KHR_multiview,VK_KHR_draw_indirect_count"
+               Pattern="\w+\.indirect_draw_multiview\.triangle_list"
+               Count="10" />
+    <_CtsGroup Include="draw.renderpass.indirect_draw" List="draw"
+               Requires="VK_KHR_draw_indirect_count" Count="89"
+               Pattern="indexed_draw_count_clamping\.triangle_list|
+                        \w+\.indirect_draw_(param_)?count
+                        (_instanced\.no_first_instance)?\.
+                        triangle_(list(_count_0)?|strip(_memory_access)?)" />
     <_CtsGroup Include="renderpasses.renderpass2" List="renderpasses"
                Requires="VK_KHR_create_renderpass2" Pattern="(.+)"
                Like="renderpasses.renderpass1.$1" />

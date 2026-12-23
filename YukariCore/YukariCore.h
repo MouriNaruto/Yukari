@@ -455,6 +455,7 @@ struct VkDevice_T
     bool MirrorClamp = false;
     bool Multiview = false;
     bool RenderPass2 = false;
+    bool DrawIndirectCount = false;
     bool HostResetExtension = false;
     bool HostQueryReset = false;
     bool Robust = false;

@@ -126,6 +126,12 @@ namespace
         YukariEntry(vkResetQueryPoolEXT),
     };
 
+    Entry const g_DrawCountCommands[] =
+    {
+        YukariEntry(vkCmdDrawIndirectCountKHR),
+        YukariEntry(vkCmdDrawIndexedIndirectCountKHR),
+    };
+
     Entry const g_RenderPass2Commands[] =
     {
         YukariEntry(vkCreateRenderPass2KHR),
@@ -346,6 +352,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     {
         Address = ::Lookup(g_HostResetCommands, pName);
     }
+    if (!Address && device->DrawIndirectCount)
+    {
+        Address = ::Lookup(g_DrawCountCommands, pName);
+    }
     if (!Address && device->RenderPass2)
     {
         Address = ::Lookup(g_RenderPass2Commands, pName);
@@ -390,6 +400,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
     if (!Address)
     {
         Address = ::Lookup(g_HostResetCommands, pName);
+    }
+    if (!Address)
+    {
+        Address = ::Lookup(g_DrawCountCommands, pName);
     }
     if (!Address)
     {

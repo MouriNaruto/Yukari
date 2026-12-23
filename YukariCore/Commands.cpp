@@ -1733,35 +1733,66 @@ namespace
         }
     }
 
-    void RecordIndirect(VkCommandBuffer Commands, VkBuffer Handle,
-        VkDeviceSize Offset, uint32_t Count, bool Indexed)
+    struct IndirectDraw
     {
-        if (!Count)
+        Yukari::Draw Command;
+        VkBuffer_T* Counter = nullptr;
+        uint32_t CounterOffset = 0;
+        uint32_t Maximum = 0;
+        uint32_t Stride = 0;
+    };
+
+    void RecordIndirect(
+        VkCommandBuffer Commands,
+        VkBuffer Handle,
+        VkDeviceSize Offset,
+        uint32_t Count,
+        bool Indexed,
+        VkBuffer const* CountBuffer = nullptr,
+        VkDeviceSize CountOffset = 0,
+        uint32_t Stride = 0)
+    {
+        if (!Count && !CountBuffer)
         {
             return;
         }
+        auto Device = Commands->Pool->Device;
+        auto Valid = [&](VkBuffer_T* Buffer, VkDeviceSize Begin,
+            VkDeviceSize Length)
+        {
+            return Buffer && Buffer->Device == Device && !(Begin % 4) &&
+                (Buffer->Usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) &&
+                Buffer->Contains(Begin, Length);
+        };
         auto Buffer = Yukari::FromHandle<VkBuffer_T>(Handle);
+        auto Counter = CountBuffer ?
+            Yukari::FromHandle<VkBuffer_T>(*CountBuffer) : nullptr;
         auto Bytes = Indexed ? sizeof(VkDrawIndexedIndirectCommand) :
             sizeof(VkDrawIndirectCommand);
+        auto Span = Count ? uint64_t(Count - 1) * Stride + Bytes : 1;
         auto const& State = Commands->Graphics;
-        if (Count != 1 || Offset % 4 || !Buffer || !State.Pass ||
-            Buffer->Device != Commands->Pool->Device ||
-            !(Buffer->Usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
-            !Buffer->Contains(Offset, Bytes))
+        if (!State.Pass || !Valid(Buffer, Offset, Span) ||
+            (CountBuffer ? !Device->DrawIndirectCount || Stride % 4 ||
+                Stride < Bytes || !Valid(Counter, CountOffset, 4) : Count > 1))
         {
             Commands->Status = VK_ERROR_FEATURE_NOT_PRESENT;
             return;
         }
-        auto Item = Commands->Append(CommandType::Draw, sizeof(Yukari::Draw));
+        auto Item = Commands->Append(CommandType::Draw, sizeof(IndirectDraw));
         if (Item)
         {
             Item->Indirect = Buffer;
             Item->Offset = static_cast<uint32_t>(Offset);
-            auto Draw = ::new (Item + 1) Yukari::Draw();
-            Draw->State = State;
-            Draw->Phase = *State.Pass;
-            Draw->State.Pass = &Draw->Phase;
-            Draw->Indexed = Indexed;
+            auto Args = ::new (Item + 1) IndirectDraw();
+            Args->Counter = Counter;
+            Args->CounterOffset = static_cast<uint32_t>(CountOffset);
+            Args->Maximum = Count;
+            Args->Stride = Stride;
+            auto& Draw = Args->Command;
+            Draw.State = State;
+            Draw.Phase = *State.Pass;
+            Draw.State.Pass = &Draw.Phase;
+            Draw.Indexed = Indexed;
         }
     }
 
@@ -2156,7 +2187,6 @@ namespace
     VkResult RunDraw(VkDevice Device, RecordedCommand const& Item,
         Invocation const* Call, Yukari::QueryState& Query)
     {
-        auto const& Saved = *reinterpret_cast<Yukari::Draw const*>(&Item + 1);
         auto Execute = [&](Yukari::Draw& Draw)
         {
             if (Call)
@@ -2207,47 +2237,100 @@ namespace
         auto Buffer = Item.Indirect;
         if (!Buffer)
         {
-            auto Draw = Saved;
+            auto Draw = *reinterpret_cast<Yukari::Draw const*>(&Item + 1);
             return Execute(Draw);
         }
-        // Resolve at execution after prior transfers and shader writes.
-        // Each resubmission starts with the unmodified recorded state.
-        if (Buffer->Memory->AccessMirror() != VK_SUCCESS)
+        // Resolve both buffers after prior transfers and shader writes.
+        // A zero count must not fetch an argument or execute any shader.
+        auto const& Info = *reinterpret_cast<IndirectDraw const*>(&Item + 1);
+        auto const& Saved = Info.Command;
+        uint32_t Count = Info.Maximum;
+        if (auto Counter = Info.Counter)
+        {
+            if (Counter->Memory->AccessMirror() != VK_SUCCESS)
+            {
+                return VK_ERROR_DEVICE_LOST;
+            }
+            uint32_t Value;
+            ::memcpy(&Value, Counter->Memory->Host + Counter->Offset +
+                Info.CounterOffset, sizeof(Value));
+            Count = std::min(Value, Info.Maximum);
+            Yukari::Trace("Draw count offset=%u value=%u max=%u stride=%u "
+                "draws=%u indexed=%u", Info.CounterOffset, Value, Info.Maximum,
+                Info.Stride, Count, Saved.Indexed ? 1u : 0u);
+        }
+        if (Count && Buffer->Memory->AccessMirror() != VK_SUCCESS)
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        auto Data = Buffer->Memory->Host + Buffer->Offset + Item.Offset;
-        VkDrawIndexedIndirectCommand Args = {};
-        if (Saved.Indexed)
+        for (uint32_t N = 0; N < Count; ++N)
         {
-            ::memcpy(&Args, Data, sizeof(Args));
+            // The full strided range was checked in 64 bits at recording.
+            uint32_t Offset = Item.Offset + N * Info.Stride;
+            auto Data = Buffer->Memory->Host + Buffer->Offset + Offset;
+            VkDrawIndexedIndirectCommand Args = {};
+            if (Saved.Indexed)
+            {
+                ::memcpy(&Args, Data, sizeof(Args));
+            }
+            else
+            {
+                VkDrawIndirectCommand Plain;
+                ::memcpy(&Plain, Data, sizeof(Plain));
+                Args.indexCount = Plain.vertexCount;
+                Args.instanceCount = Plain.instanceCount;
+                Args.firstIndex = Plain.firstVertex;
+                Args.firstInstance = Plain.firstInstance;
+            }
+            Yukari::Trace("Indirect draw indexed=%u offset=%u count=%u "
+                "instances=%u first=%u base=%d", Saved.Indexed ? 1u : 0u,
+                Offset, Args.indexCount, Args.instanceCount,
+                Args.firstIndex, Args.vertexOffset);
+            if (!Args.indexCount || !Args.instanceCount)
+            {
+                continue;
+            }
+            Yukari::Draw Draw;
+            if (!PrepareDraw(Device, Saved.State, &Draw, Args.indexCount,
+                Args.instanceCount, Args.firstIndex, Args.firstInstance,
+                Saved.Indexed, Args.vertexOffset))
+            {
+                return VK_ERROR_DEVICE_LOST;
+            }
+            auto Status = Execute(Draw);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
         }
-        else
-        {
-            VkDrawIndirectCommand Plain;
-            ::memcpy(&Plain, Data, sizeof(Plain));
-            Args.indexCount = Plain.vertexCount;
-            Args.instanceCount = Plain.instanceCount;
-            Args.firstIndex = Plain.firstVertex;
-            Args.firstInstance = Plain.firstInstance;
-        }
-        Yukari::Trace("Indirect draw indexed=%u offset=%u count=%u "
-            "instances=%u first=%u base=%d", Saved.Indexed ? 1u : 0u,
-            Item.Offset, Args.indexCount, Args.instanceCount,
-            Args.firstIndex, Args.vertexOffset);
-        if (!Args.indexCount || !Args.instanceCount)
-        {
-            return VK_SUCCESS;
-        }
-        Yukari::Draw Draw;
-        if (!PrepareDraw(Device, Saved.State, &Draw, Args.indexCount,
-            Args.instanceCount, Args.firstIndex, Args.firstInstance,
-            Saved.Indexed, Args.vertexOffset))
-        {
-            return VK_ERROR_DEVICE_LOST;
-        }
-        return Execute(Draw);
+        return VK_SUCCESS;
     }
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndirectCountKHR(
+    VkCommandBuffer commandBuffer,
+    VkBuffer buffer,
+    VkDeviceSize offset,
+    VkBuffer countBuffer,
+    VkDeviceSize countBufferOffset,
+    uint32_t maxDrawCount,
+    uint32_t stride)
+{
+    ::RecordIndirect(commandBuffer, buffer, offset, maxDrawCount, false,
+        &countBuffer, countBufferOffset, stride);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexedIndirectCountKHR(
+    VkCommandBuffer commandBuffer,
+    VkBuffer buffer,
+    VkDeviceSize offset,
+    VkBuffer countBuffer,
+    VkDeviceSize countBufferOffset,
+    uint32_t maxDrawCount,
+    uint32_t stride)
+{
+    ::RecordIndirect(commandBuffer, buffer, offset, maxDrawCount, true,
+        &countBuffer, countBufferOffset, stride);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndirect(

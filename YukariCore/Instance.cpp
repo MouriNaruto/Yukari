@@ -215,6 +215,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
             VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION
         },
         {
+            VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME,
+            VK_KHR_DRAW_INDIRECT_COUNT_SPEC_VERSION
+        },
+        {
             VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME,
             VK_KHR_DRIVER_PROPERTIES_SPEC_VERSION
         },

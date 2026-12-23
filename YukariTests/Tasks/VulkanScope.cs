@@ -248,6 +248,13 @@ namespace Yukari.Tests
                 Check(int.Parse(Views.Groups[1].Value) == 6,
                     "Review the multiview masks and limits.");
             }
+            if (Extensions.ContainsKey("VK_KHR_draw_indirect_count"))
+            {
+                Declaration(Dispatch,
+                    @"YukariEntry\(vkCmdDrawIndirectCountKHR\)");
+                Declaration(Dispatch,
+                    @"YukariEntry\(vkCmdDrawIndexedIndirectCountKHR\)");
+            }
             if (Extensions.ContainsKey("VK_KHR_create_renderpass2"))
             {
                 Check(int.Parse(Api.Groups[1].Value) >= 1,
