@@ -417,13 +417,14 @@ namespace Yukari.Tests
                 @"VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;");
             var Sources = Linear.Cast<Match>().SelectMany(Item =>
                 Tokens(Item.Groups[1].Value));
-            Declaration(Formats, @"if\s*\(!Integer\s*\|\|\s*format == " +
-                @"VK_FORMAT_R8G8B8A8_UINT\)\s*\{\s*pFormatProperties->" +
+            Declaration(Formats, @"if\s*\(!Integer\)\s*\{\s*pFormatProperties->" +
                 @"linearTilingFeatures\s*\|=\s*" +
                 @"VK_FORMAT_FEATURE_TRANSFER_DST_BIT;");
-            Parameter("Linear", Sources.Intersect(Colors).Where(Name =>
-                !Regex.IsMatch(Name, @"_[us]int(_|$)") ||
-                Name == "r8g8b8a8_uint"));
+            var LinearColors = Sources.Intersect(Colors).ToArray();
+            Check(new[] { "r8g8b8a8_uint", "r16g16b16a16_uint",
+                "r32g32b32a32_uint" }.All(LinearColors.Contains),
+                "Review dedicated linear image allocation sizes.");
+            Parameter("Linear", LinearColors);
             Declaration(Source,
                 @"maxMipLevels\s*=\s*Mipmapped\s*\?\s*13\s*:\s*1;");
             Declaration(Source, @"maxArrayLayers\s*=\s*tiling == " +

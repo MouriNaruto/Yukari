@@ -534,7 +534,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
             // Both aspects support nearest blits, but not linear tiling.
             return;
         }
-        if (!Integer || format == VK_FORMAT_R8G8B8A8_UINT)
+        if (!Integer)
         {
             pFormatProperties->linearTilingFeatures |=
                 VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
@@ -548,9 +548,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                 VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
         }
-        if (format == VK_FORMAT_R8G8B8A8_UINT)
+        if (format == VK_FORMAT_R8G8B8A8_UINT ||
+            format == VK_FORMAT_R16G16B16A16_UINT ||
+            format == VK_FORMAT_R32G32B32A32_UINT)
         {
             pFormatProperties->linearTilingFeatures |=
+                VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
                 VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
         }
     }
@@ -581,12 +584,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
         !(usage & ~(Attachments | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)))
     {
         Supported |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-    }
-    bool Integer = Yukari::IntegerStorage(format);
-    if (Integer && format != VK_FORMAT_R8G8B8A8_UINT &&
-        tiling != VK_IMAGE_TILING_OPTIMAL)
-    {
-        return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
     bool Storage = Yukari::StorageImage(format);
     if (Storage && physicalDevice->Compute != Yukari::ComputeMode::Unavailable)
