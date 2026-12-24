@@ -1034,6 +1034,10 @@ namespace
 
     VkResult TransferBlocks(Yukari::ImageCopy const& Copy)
     {
+        // The native texture has one level. Several logical mips can
+        // share the same block dimensions, even within a single layer.
+        Yukari::Trace("ETC transfer mip=%u layerOffset=%u bufferOffset=%u",
+            Copy.Level, Copy.Image->Offset, Copy.Offset);
         auto Raw = RawMip(*Copy.Image, Copy.Level);
         auto Part = Copy;
         Part.Image = &Raw;

@@ -155,6 +155,41 @@ namespace Yukari.Tests
 
         private void CheckDedicated()
         {
+            if (Starts("api.copy_and_blit.") &&
+                Is(@"\.(core|dedicated_allocation)\.image_to_buffer" +
+                    @"(_general_layout)?\.2d_images\.mip_copies_"))
+            {
+                CheckCompressedCopies();
+                return;
+            }
+            if (Starts("renderpasses.") &&
+                Is(@"\.renderpass[12]\.dedicated_allocation\.simple\." +
+                    "no_attachments$"))
+            {
+                // With no attachments the only dedicated resource is the
+                // vertex buffer for the inline quad (six two-float vertices).
+                int Version = Starts("renderpasses.renderpass2.") ? 2 : 1;
+                string[] Expected =
+                {
+                    $"Render pass version={Version} subpasses=1 views=0x0",
+                    "Framebuffer attachments=0 size=64x64 layers=1",
+                    "Dedicated buffer allocation bytes=48 type=1",
+                    "Map offset=0 end=48",
+                    "Dedicated buffer bound bytes=48",
+                    "Bind offset=0 bytes=48",
+                    Api + " draw vertices=6 " + Normal,
+                    Event
+                };
+                Check(Node["Result"].InnerText == "Pass" &&
+                    Messages.Contains("Subpass uses inlined commands") &&
+                    Messages.Any(Item => Item.StartsWith(
+                        "Rendering grid quad to ", StringComparison.Ordinal)) &&
+                    Sequence("Render pass version=|Framebuffer |Dedicated " +
+                        "(?:buffer|image) |Map offset=|Bind offset=|" +
+                        Api + "( draw | image |_QUERY_EVENT )", Expected),
+                    "Missing attachmentless pass or dedicated vertex draw.");
+                return;
+            }
             bool Mapping = Starts("memory.mapping.dedicated_alloc.");
             bool Bulk = Starts("memory.binding.regular.dedicated.") ||
                 Starts("memory.binding.regular.overallocated.");
@@ -214,12 +249,30 @@ namespace Yukari.Tests
             }
             bool Static = Name.Contains(".offscreen_viewport.");
             bool Discard = Leaf.EndsWith("_cull_both");
-            if (!Discard && (!Static || Leaf.EndsWith("_negative_height")))
+            if (!Static)
             {
-                string Height = Name.Contains(".zero_viewport_height.") ?
-                    "-?0" : @"-[1-9]\d*";
-                Check(Line("Viewport height=" + Height +
-                    " dynamic=" + (Static ? 0 : 1)), "Missing signed height.");
+                // Both factories in vulkan-cts-1.4.7.2 pass false for
+                // zeroViewportHeight. Verify the reference branch as well
+                // as the dynamic viewport, not the registration label.
+                var Branches = Messages.Where(Item => Item.StartsWith(
+                    "Drawing two triangles with ", StringComparison.Ordinal))
+                    .ToArray();
+                var Draw = Find(Api + " draw vertices=6 ");
+                var Height = Find("Viewport height=-128 dynamic=1" + End);
+                var Read = Find(Api + " image read format=37 width=256 " +
+                    "height=128 pitch=1024" + Next + Prefix + Event + End);
+                Check(Branches.Length == 1 && Branches[0].StartsWith(
+                    "Drawing two triangles with negative viewport height,",
+                    StringComparison.Ordinal) && Draw.Success && Read.Success &&
+                    Draw.Index < Read.Index &&
+                    Count("Viewport height=") == (Discard ? 0 : 1) &&
+                    (Discard || (Height.Success && Height.Index < Draw.Index)),
+                    "Missing negative viewport reference or dynamic height.");
+            }
+            else if (Leaf.EndsWith("_negative_height"))
+            {
+                Check(Line(@"Viewport height=-[1-9]\d* dynamic=0"),
+                    "Missing negative offscreen viewport height.");
             }
             Check(Draws == 1 && Line(Api + " draw vertices=" + (Static ? 4 : 6) +
                 " instances=1 depth=0 indexed=0 discard=" + (Discard ? 1 : 0)) &&

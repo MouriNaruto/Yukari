@@ -306,19 +306,89 @@ namespace Yukari.Tests
                 "Missing fan segments, stream output, list draw or readback.");
         }
 
-        private void CheckEtc()
+        private static (int Format, int Raw, int Bytes) EtcLayout(string Name)
         {
             string[] Kinds = { "etc2_r8g8b8_unorm", "etc2_r8g8b8_srgb",
                 "etc2_r8g8b8a1_unorm", "etc2_r8g8b8a1_srgb",
                     "etc2_r8g8b8a8_unorm",
                 "etc2_r8g8b8a8_srgb", "eac_r11_unorm", "eac_r11_snorm",
                 "eac_r11g11_unorm", "eac_r11g11_snorm" };
-            var Token = Regex.Match(Name, @"\.((?:etc2|eac)_\w+)_block[._]");
-            int Kind = Array.IndexOf(Kinds, Token.Groups[1].Value);
+            int Kind = Array.IndexOf(Kinds, Name);
             Check(Kind >= 0, "Unknown ETC block layout.");
-            int Format = 147 + Kind;
             bool Wide = Kind == 4 || Kind == 5 || Kind == 8 || Kind == 9;
-            int Raw = Wide ? 107 : 101;
+            return (147 + Kind, Wide ? 107 : 101, Wide ? 16 : 8);
+        }
+
+        // CopyCompressedImageToBuffer uses the default allocator in both
+        // groups. It uploads the entire pyramid in level-major order, then
+        // reuses a single level-zero buffer for each individual read.
+        private void CheckCompressedCopies()
+        {
+            var Shape = Regex.Match(Leaf, @"^mip_copies_((?:etc2|eac)_\w+)" +
+                @"_block_(64)x(64|192)(?:_([25])_layers)?$");
+            Check(Shape.Success, "Unknown compressed copy parameters.");
+            var (Format, Raw, Bytes) = EtcLayout(Shape.Groups[1].Value);
+            int Width = Number(Shape, 2);
+            int Height = Number(Shape, 3);
+            int Layers = Shape.Groups[4].Success ? Number(Shape, 4) : 1;
+            var Levels = new List<(int Width, int Height, int X, int Y)>();
+            for (int I = 0; (Math.Max(Width, Height) >> I) != 0; ++I)
+            {
+                int W = Math.Max(1, Width >> I);
+                int H = Math.Max(1, Height >> I);
+                Levels.Add((W, H, (W + 3) / 4, (H + 3) / 4));
+            }
+            int Stride = Levels.Sum(Mip => Mip.X * Mip.Y * Bytes);
+            int ReadBytes = Levels[0].X * Levels[0].Y * Bytes;
+            var Uploads = new List<string>
+            {
+                $"Bind image format={Format} {Width}x{Height} offset=0 " +
+                    $"levels={Levels.Count} layers={Layers}",
+                $"Map offset=0 end={Stride * Layers}",
+                $"Bind offset=0 bytes={Stride * Layers}"
+            };
+            var Reads = new List<string>
+            {
+                $"Map offset=0 end={ReadBytes}",
+                $"Bind offset=0 bytes={ReadBytes}"
+            };
+            int Offset = 0;
+            for (int I = 0; I < Levels.Count; ++I)
+            {
+                var (W, H, X, Y) = Levels[I];
+                string Layout = $"format={Raw} width={X} height={Y} " +
+                    $"pitch={X * Bytes}";
+                for (int Layer = 0; Layer < Layers; ++Layer)
+                {
+                    string Part = $"ETC transfer mip={I} " +
+                        $"layerOffset={Layer * Stride} bufferOffset=";
+                    Uploads.Add(Part + Offset);
+                    Uploads.Add(Api + " image upload " + Layout);
+                    Uploads.Add(Event);
+                    Uploads.Add($"ETC decode format={Format} mip={I} " +
+                        $"blocks={X}x{Y} offset=0,0");
+                    Uploads.Add($"Blit from={Raw} to={Format} filter=0 " +
+                        $"size={W}x{H}");
+                    Uploads.Add(Api + " blit vertices=3 " + Normal);
+                    Uploads.Add(Event);
+                    Reads.Add(Part + "0");
+                    Reads.Add(Api + " image read " + Layout);
+                    Reads.Add(Event);
+                    Offset += X * Y * Bytes;
+                }
+            }
+            string Filter = "Bind image |Bind offset=|Map offset=|" +
+                "Dedicated (?:image|buffer) |ETC |Blit from=|" +
+                Api + "( blit | image |_QUERY_EVENT )";
+            Check(Node["Result"].InnerText == "OK" &&
+                Sequence(Filter, Uploads.Concat(Reads)),
+                "Missing compressed mip upload, decode or layer readback.");
+        }
+
+        private void CheckEtc()
+        {
+            var Token = Regex.Match(Name, @"\.((?:etc2|eac)_\w+)_block[._]");
+            var (Format, Raw, Bytes) = EtcLayout(Token.Groups[1].Value);
             if (Starts("pipeline.monolithic."))
             {
                 // The sampling factories vary the mip range, face count and
@@ -348,7 +418,7 @@ namespace Yukari.Tests
                 int Y = (H + 3) >> 2;
                 Expected.AddRange(new[] {
                     $"{Api} image upload format={Raw} width={X} height={Y} " +
-                        $"pitch={X * (Wide ? 16 : 8)}", Event,
+                        $"pitch={X * Bytes}", Event,
                     $"ETC decode format={Format} mip={I} blocks={X}x{Y} offset=0,0",
                     $"Blit from={Raw} to={Format} filter=0 size={W}x{H}",
                     Api + " blit vertices=3 " + Normal, Event });

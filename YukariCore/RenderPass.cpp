@@ -256,7 +256,7 @@ static VkResult CreatePass(
     {
         ::TrackUses(*Pass, Plane);
     }
-    if (Views || std::is_same_v<Info, VkRenderPassCreateInfo2>)
+    if (!Count || Views || std::is_same_v<Info, VkRenderPassCreateInfo2>)
     {
         Yukari::Trace("Render pass version=%u subpasses=%u views=0x%X",
             std::is_same_v<Info, VkRenderPassCreateInfo> ? 1u : 2u,
@@ -398,6 +398,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
         Yukari::Trace("Frame extent=%ux%u first=%u layers=%u volume=%u",
             Frame->Size.width, Frame->Size.height, View->FirstLayer, Layers,
             Image->Volume ? 1u : 0u);
+    }
+    if (!Frame->Count)
+    {
+        Yukari::Trace("Framebuffer attachments=0 size=%ux%u layers=%u",
+            Frame->Size.width, Frame->Size.height, Layers);
     }
     *pFramebuffer = Yukari::ToHandle<VkFramebuffer>(Frame);
     return VK_SUCCESS;
