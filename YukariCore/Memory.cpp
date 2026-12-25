@@ -116,6 +116,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
     auto Next = static_cast<VkBaseInStructure const*>(pAllocateInfo->pNext);
     for (; Next; Next = Next->pNext)
     {
+        if (Next->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO)
+        {
+            auto Info = reinterpret_cast<VkMemoryAllocateFlagsInfo const*>(
+                Next);
+            if (Info->flags & VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT)
+            {
+                Yukari::Trace("Allocation device mask=%u", Info->deviceMask);
+            }
+        }
         if (Next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO)
         {
             auto Info = reinterpret_cast<VkMemoryDedicatedAllocateInfo const*>(

@@ -56,8 +56,17 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalBufferProperties(
     VkExternalBufferProperties* pExternalBufferProperties)
 {
     UNREFERENCED_PARAMETER(physicalDevice);
-    UNREFERENCED_PARAMETER(pExternalBufferInfo);
-    pExternalBufferProperties->externalMemoryProperties = {};
+    auto& Memory = pExternalBufferProperties->externalMemoryProperties;
+    Memory = {};
+    Yukari::Trace(
+        "External buffer handle=%u flags=%u usage=%u features=%u "
+        "export=%u compatible=%u",
+        pExternalBufferInfo->handleType,
+        pExternalBufferInfo->flags,
+        pExternalBufferInfo->usage,
+        Memory.externalMemoryFeatures,
+        Memory.exportFromImportedHandleTypes,
+        Memory.compatibleHandleTypes);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalFenceProperties(
@@ -66,10 +75,15 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalFenceProperties(
     VkExternalFenceProperties* pExternalFenceProperties)
 {
     UNREFERENCED_PARAMETER(physicalDevice);
-    UNREFERENCED_PARAMETER(pExternalFenceInfo);
     pExternalFenceProperties->exportFromImportedHandleTypes = 0;
     pExternalFenceProperties->compatibleHandleTypes = 0;
     pExternalFenceProperties->externalFenceFeatures = 0;
+    Yukari::Trace(
+        "External fence handle=%u features=%u export=%u compatible=%u",
+        pExternalFenceInfo->handleType,
+        pExternalFenceProperties->externalFenceFeatures,
+        pExternalFenceProperties->exportFromImportedHandleTypes,
+        pExternalFenceProperties->compatibleHandleTypes);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalSemaphoreProperties(
@@ -78,10 +92,29 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalSemaphoreProperties(
     VkExternalSemaphoreProperties* pExternalSemaphoreProperties)
 {
     UNREFERENCED_PARAMETER(physicalDevice);
-    UNREFERENCED_PARAMETER(pExternalSemaphoreInfo);
     pExternalSemaphoreProperties->exportFromImportedHandleTypes = 0;
     pExternalSemaphoreProperties->compatibleHandleTypes = 0;
     pExternalSemaphoreProperties->externalSemaphoreFeatures = 0;
+    auto Type = VK_SEMAPHORE_TYPE_BINARY;
+    auto Next = static_cast<VkBaseInStructure const*>(
+        pExternalSemaphoreInfo->pNext);
+    for (; Next; Next = Next->pNext)
+    {
+        if (Next->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)
+        {
+            Type = reinterpret_cast<VkSemaphoreTypeCreateInfo const*>(
+                Next)->semaphoreType;
+            break;
+        }
+    }
+    Yukari::Trace(
+        "External semaphore handle=%u type=%u features=%u export=%u "
+        "compatible=%u",
+        pExternalSemaphoreInfo->handleType,
+        Type,
+        pExternalSemaphoreProperties->externalSemaphoreFeatures,
+        pExternalSemaphoreProperties->exportFromImportedHandleTypes,
+        pExternalSemaphoreProperties->compatibleHandleTypes);
 }
 
 namespace

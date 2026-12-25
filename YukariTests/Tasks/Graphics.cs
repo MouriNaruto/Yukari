@@ -238,6 +238,45 @@ namespace Yukari.Tests
             }
         }
 
+        private void CheckDedicatedGroup()
+        {
+            const string Mask = "Allocation device mask=1";
+            const string Image =
+                "Dedicated image allocation bytes=262144 type=0";
+            const string Alias = "Image alias created offset=0 bytes=262144";
+            const string Bound = "Dedicated image bound bytes=262144";
+            const string Copy = "Transfer Copy source=0 destination=0 bytes=";
+            // The tessellation level buffer is allocated and bound, but the
+            // triangle path only transfers vertices, indices and color.
+            string[] Expected =
+            {
+                Mask, "Dedicated buffer allocation bytes=48 type=0",
+                "Dedicated buffer bound bytes=48",
+                Mask, "Dedicated buffer allocation bytes=12 type=0",
+                "Dedicated buffer bound bytes=12",
+                Mask, "Dedicated buffer allocation bytes=16 type=0",
+                "Dedicated buffer bound bytes=16",
+                Mask, "Dedicated buffer allocation bytes=16 type=0",
+                "Dedicated buffer bound bytes=4",
+                Mask, Image, Mask, Image, Alias, Bound, Alias, Bound,
+                "vkCmdSetDeviceMask mask=1",
+                Copy + 48, Copy + 12, Copy + 16,
+                "Uniform slot=0 bytes=16",
+                Api + " draw vertices=3 instances=1 depth=0 " +
+                    "indexed=1 discard=0",
+                Api + " image read format=37 width=256 height=256 pitch=1024"
+            };
+            Check(Node["Result"].InnerText ==
+                "Device group verification passed" &&
+                Sequence("Allocation device mask=|Dedicated (buffer|image) |" +
+                    "Image alias |vkCmdSetDeviceMask |Transfer Copy |" +
+                    "Uniform slot=|" + Api + " (draw |image read )",
+                    Expected) &&
+                Line(Api + " image read format=37 width=256 height=256 " +
+                    "pitch=1024" + Then + Event),
+                "Missing dedicated group binding, draw or comparison.");
+        }
+
         private void CheckGraphics()
         {
             CheckDepthStencilWork();
@@ -299,6 +338,10 @@ namespace Yukari.Tests
                 (Draws + Internal == Discards || PixelShaders > 0 ||
                     Stencil || DepthOnly || NoFragment || ViewDepth),
                 "Missing reflected graphics stages or completion.");
+            if (Name == "dEQP-VK.device_group.afr_dedicated")
+            {
+                CheckDedicatedGroup();
+            }
             if (Name == "dEQP-VK.device_group.afr" ||
                 Name == "dEQP-VK.device_group.afr_sys")
             {

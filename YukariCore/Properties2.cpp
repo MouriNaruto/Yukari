@@ -245,25 +245,59 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2KHR(
     VkPhysicalDeviceImageFormatInfo2 const* pImageFormatInfo,
     VkImageFormatProperties2* pImageFormatProperties)
 {
-    auto Next = static_cast<VkBaseInStructure const*>(pImageFormatInfo->pNext);
+    auto const& Info = *pImageFormatInfo;
+    auto& Properties = pImageFormatProperties->imageFormatProperties;
+    VkExternalMemoryHandleTypeFlags Handle = 0;
+    auto Next = static_cast<VkBaseInStructure const*>(Info.pNext);
     for (; Next; Next = Next->pNext)
     {
-        if (Next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO &&
-            reinterpret_cast<VkPhysicalDeviceExternalImageFormatInfo const*>(
-                Next)->handleType)
+        if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO)
         {
-            pImageFormatProperties->imageFormatProperties = {};
-            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            Handle = reinterpret_cast<
+                VkPhysicalDeviceExternalImageFormatInfo const*>(
+                    Next)->handleType;
         }
     }
-    return ::vkGetPhysicalDeviceImageFormatProperties(
-        physicalDevice,
-        pImageFormatInfo->format,
-        pImageFormatInfo->type,
-        pImageFormatInfo->tiling,
-        pImageFormatInfo->usage,
-        pImageFormatInfo->flags,
-        &pImageFormatProperties->imageFormatProperties);
+    VkResult Result = VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (Handle)
+    {
+        Properties = {};
+    }
+    else
+    {
+        Result = ::vkGetPhysicalDeviceImageFormatProperties(
+            physicalDevice,
+            Info.format,
+            Info.type,
+            Info.tiling,
+            Info.usage,
+            Info.flags,
+            &Properties);
+    }
+    if (Handle || (Info.format >= VK_FORMAT_G8B8G8R8_422_UNORM &&
+        Info.format <= VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM))
+    {
+        bool Empty = !Properties.maxExtent.width &&
+            !Properties.maxExtent.height &&
+            !Properties.maxExtent.depth &&
+            !Properties.maxMipLevels &&
+            !Properties.maxArrayLayers &&
+            !Properties.sampleCounts &&
+            !Properties.maxResourceSize;
+        Yukari::Trace(
+            "Image format2 handle=%u format=%u type=%u tiling=%u "
+            "usage=%u flags=%u result=%d empty=%u",
+            Handle,
+            Info.format,
+            Info.type,
+            Info.tiling,
+            Info.usage,
+            Info.flags,
+            Result,
+            Empty ? 1u : 0u);
+    }
+    return Result;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProperties2KHR(

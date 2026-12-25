@@ -104,6 +104,29 @@ namespace Yukari.Tests
 
         private void CheckFormat()
         {
+            if (Leaf == "compressed_formats" || Leaf == "depth_stencil")
+            {
+                return;
+            }
+            var Properties = Table("VkFormatProperties");
+            var Columns = new[] { "linearTiling", "optimalTiling", "buffer" }
+                .ToDictionary(Column => Column, Column => Regex.Matches(
+                    Properties,
+                    @"(?m)^[ \t]*" + Column + @"Features = ([^\r\n]*)\r?$")
+                    .Cast<Match>().Single().Groups[1].Value.Split('|'));
+            if (Test.Profile.PromotedFormats.ContainsKey(Leaf))
+            {
+                Check(Columns.Values.All(Bits => Bits.Length == 1 &&
+                    Bits[0].Length == 0), "Unexpected promoted format bits.");
+            }
+            foreach (var Tiling in new[] { "linearTiling", "optimalTiling" })
+            {
+                var Bits = Columns[Tiling];
+                Check(!Bits.Contains("VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT") ||
+                    (Bits.Contains("VK_FORMAT_FEATURE_TRANSFER_SRC_BIT") &&
+                    Bits.Contains("VK_FORMAT_FEATURE_TRANSFER_DST_BIT")),
+                    "Missing sampled image transfer bits: " + Tiling);
+            }
             var Rule = Test.Formats.SingleOrDefault(Item => Regex.IsMatch(Leaf,
                 "^(?:" + Item.GetMetadata("Pattern") + ")$"));
             if (Rule == null)
@@ -117,11 +140,6 @@ namespace Yukari.Tests
                 "COLOR_ATTACHMENT_BLEND", "DEPTH_STENCIL_ATTACHMENT",
                 "VERTEX_BUFFER", "UNIFORM_TEXEL_BUFFER", "STORAGE_TEXEL_BUFFER",
                 "STORAGE_TEXEL_BUFFER_ATOMIC" };
-            var Properties = Table("VkFormatProperties");
-            var Columns = new[] { "optimalTiling", "buffer" }.ToDictionary(
-                Column => Column, Column => Regex.Matches(Properties,
-                    @"(?m)^[ \t]*" + Column + @"Features = ([^\r\n]*)\r?$")
-                    .Cast<Match>().Single().Groups[1].Value.Split('|'));
             foreach (var Symbol in Rule.GetMetadata("Bits"))
             {
                 string Bit = "VK_FORMAT_FEATURE_" +
@@ -146,6 +164,16 @@ namespace Yukari.Tests
             if (Starts("api.info.format_properties."))
             {
                 CheckFormat();
+            }
+            if (Starts("api.info.image_format_properties2.2d.") &&
+                Test.Profile.PromotedFormats.TryGetValue(Leaf, out int Format))
+            {
+                CheckPromotedImage(Format);
+            }
+            if (Starts("api.external.") &&
+                (Leaf == "info" || Leaf == "info_binary"))
+            {
+                CheckExternalQueries();
             }
             if (Name == "dEQP-VK.info.instance_extensions" ||
                 Name == "dEQP-VK.info.device_extensions")

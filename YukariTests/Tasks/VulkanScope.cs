@@ -28,6 +28,8 @@ namespace Yukari.Tests
             StringComparer.Ordinal);
         private readonly Dictionary<string, (int Standard, int Wide)> Limits =
             new Dictionary<string, (int, int)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> PromotedFormats =
+            new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> Parameters =
             new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -87,6 +89,18 @@ namespace Yukari.Tests
                 var Text = Read(Headers, File);
                 if (File == "vulkan_core.h")
                 {
+                    foreach (Match Format in Regex.Matches(Text,
+                        @"\bVK_FORMAT_(\w+)\s*=\s*(10001560\d\d),"))
+                    {
+                        PromotedFormats.Add(
+                            Format.Groups[1].Value.ToLowerInvariant(),
+                            int.Parse(Format.Groups[2].Value));
+                    }
+                    Check(PromotedFormats.Values.OrderBy(Value => Value)
+                        .SequenceEqual(Enumerable.Range(1000156000, 34)),
+                        "Review Vulkan 1.1 format enumerants.");
+                    Parameters.Add("PromotedFormat", "(?:" +
+                        string.Join("|", PromotedFormats.Keys) + ")");
                     // A disabled core feature is not an unknown prerequisite.
                     var Body = Declaration(Text, @"struct\s+" +
                         @"VkPhysicalDeviceFeatures\s*\{([^}]+)\}");
@@ -254,10 +268,15 @@ namespace Yukari.Tests
                 "BindImageMemory2", "GetBufferMemoryRequirements2",
                 "GetImageMemoryRequirements2", "CreateDescriptorUpdateTemplate",
                 "DestroyDescriptorUpdateTemplate",
-                "UpdateDescriptorSetWithTemplate" })
+                "UpdateDescriptorSetWithTemplate",
+                "GetPhysicalDeviceExternalBufferProperties",
+                "GetPhysicalDeviceExternalFenceProperties",
+                "GetPhysicalDeviceExternalSemaphoreProperties" })
             {
                 Declaration(Dispatch, @"YukariEntry\(vk" + Command + @"\)");
             }
+            Declaration(Dispatch,
+                @"YukariPromoted\(vkGetPhysicalDeviceImageFormatProperties2\)");
             Capabilities.Add("Core11", Vulkan11 ? All : 0);
             var Properties = Read(Directory, "Properties2.cpp");
             Declaration(Properties, @"Group\.supportedStages\s*=\s*" +
@@ -486,10 +505,12 @@ namespace Yukari.Tests
             internal readonly string[] InstanceExtensions;
             internal readonly string[] DeviceExtensions;
             internal readonly Dictionary<string, bool> Features;
+            internal readonly IReadOnlyDictionary<string, int> PromotedFormats;
 
             internal Profile(VulkanScope Scope, int Mask, string[] Cases)
             {
                 this.Cases = Cases;
+                PromotedFormats = Scope.PromotedFormats;
                 string[] Names(string Kind) => Scope.Extensions
                     .Where(Item => Item.Value == Kind)
                     .Select(Item => Item.Key).ToArray();

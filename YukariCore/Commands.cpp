@@ -684,7 +684,9 @@ VKAPI_ATTR void VKAPI_CALL vkCmdSetDeviceMask(
     if (deviceMask != 1 || commandBuffer->State != CommandState::Recording)
     {
         commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
+        return;
     }
+    Yukari::Trace("vkCmdSetDeviceMask mask=%u", deviceMask);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkTrimCommandPool(

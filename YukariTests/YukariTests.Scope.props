@@ -151,18 +151,39 @@
                         relaxed_block(_instance_array)?(_comp_access)?
                         (_store_cols)?|
                         random\.relaxed\.\d+" Count="116" />
+    <_CtsGroup Include="ssbo.unsized_array_length" List="ssbo"
+               Requires="Core11,StorageBuffers" Count="4"
+               Pattern="float_(no_)?offset_(explicit|whole)_size" />
+    <_CtsGroup Include="spirv_assembly.instruction.compute"
+               List="spirv-assembly" Requires="Core11,StorageBuffers" Count="7"
+               Pattern="opatomic_storage_buffer\.
+                        (iadd|isub|iinc|idec|load|store|compex)" />
   </ItemGroup>
 
   <!-- vktApiFeatureInfo: the image format factories use custom instance
        E060, including the original queries. Sparse queries may return zero.
-       Only the 185 core formats are in scope, not YCbCr conversions. -->
+       Keep the original 185 formats separate: with no usable tiling bits
+       the legacy factory would issue no queries for promoted formats. -->
   <ItemGroup>
     <_CtsGroup Include="api.info" List="api"
                Requires="VK_KHR_get_physical_device_properties2"
                Pattern="(image_format_properties2?|
                         sparse_image_format_properties2)\.
-                        [123]d\.(linear|optimal)\.(\w+)"
+                        [123]d\.(linear|optimal)\.(?!{PromotedFormat}$)(\w+)"
                Like="api.info.format_properties.$3" Count="3330" />
+    <_CtsGroup Include="api.info.format_properties" List="api"
+               Requires="Core11" Pattern="{PromotedFormat}" Count="34" />
+    <_CtsGroup Include="api.info.image_format_properties2.2d" List="api"
+               Requires="Core11,VK_KHR_get_physical_device_properties2"
+               Pattern="(linear|optimal)\.{PromotedFormat}" Count="68" />
+    <!-- Only capability queries, not handle import or export. -->
+    <_CtsGroup Include="api.external" List="api" Requires="Core11"
+               Pattern="fence\.(opaque_fd|opaque_win32(_kmt)?|sync_fd)\.info|
+                        semaphore\.(opaque_fd|opaque_win32(_kmt)?|sync_fd)\.
+                        info_binary" Count="8" />
+    <_CtsGroup Include="api.external.memory" List="api" Requires="Core11"
+               Pattern="opaque_(fd|win32(_kmt)?)\.(dedicated|suballocated)\.
+                        (buffer|image)\.info" Count="12" />
     <_CtsGroup Include="api.info.get_physical_device_properties2" List="api"
                Requires="VK_KHR_get_physical_device_properties2"
                Pattern="features\.core" />
@@ -207,6 +228,9 @@
     <_CtsGroup Include="device_group" List="device-group"
                Requires="VK_KHR_device_group_creation,SingleDeviceGroup"
                Pattern="afr(_sys)?" Count="2" />
+    <_CtsGroup Include="device_group" List="device-group"
+               Requires="Core11,VK_KHR_device_group_creation,SingleDeviceGroup"
+               Pattern="afr_dedicated" Count="1" />
     <_CtsGroup Include="compute.pipeline.device_group" List="compute"
                Requires="VK_KHR_device_group_creation,SingleDeviceGroup"
                Pattern="dispatch_base|device_index" Count="2" />

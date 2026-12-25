@@ -698,6 +698,15 @@ static VkResult GetStorageSpan(
     // typed read is bounds checked by FL10_0. Store limits count complete
     // logical elements, never any padding required by the native UAV.
     Span.Bytes = static_cast<uint32_t>(Bytes) & (Half ? ~1u : ~3u);
+    if (!Write)
+    {
+        Yukari::Trace(
+            "Storage input binding=%u offset=%llu whole=%u bytes=%u",
+            Set->Layout.Bindings[Binding].binding,
+            Info.offset + Dynamic,
+            Info.range == VK_WHOLE_SIZE ? 1u : 0u,
+            Span.Bytes);
+    }
     if (Half)
     {
         Yukari::Trace("Storage range=%llu halfwords=%u write=%u", Bytes,

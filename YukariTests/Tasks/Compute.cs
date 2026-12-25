@@ -96,6 +96,13 @@ namespace Yukari.Tests
                 CheckOverwrite();
                 return;
             }
+            if (Starts("ssbo.unsized_array_length."))
+            {
+                CheckCompute = true;
+                CheckBatches();
+                CheckArrayLength();
+                return;
+            }
             int Format = StorageFormat();
             if (Format != 0 &&
                 Is(@"^dEQP-VK\.api\.image_clearing\.(core|dedicated_allocation)\." +
@@ -249,6 +256,10 @@ namespace Yukari.Tests
                 }
             }
             CheckBatches();
+            if (Asm && Name.Contains(".opatomic_storage_buffer."))
+            {
+                CheckStorageAtomic(Native);
+            }
             if (Layout)
             {
                 CheckSharedLayout(Native); return;
