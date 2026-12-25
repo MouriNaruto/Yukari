@@ -34,6 +34,7 @@ namespace Yukari
         {
             // LowerArithmetic has checked the instruction lengths and bound.
             bool Atomic = false;
+            bool NativeStores = false;
             bool CompareOnly = true;
             bool Synchronize = Subgroups;
             bool ImagePointer = false;
@@ -43,6 +44,7 @@ namespace Yukari
                 if (Op >= spv::OpAtomicLoad && Op <= spv::OpAtomicXor)
                 {
                     Atomic = true;
+                    NativeStores |= Native && Op == spv::OpAtomicStore;
                     CompareOnly &= Op == spv::OpAtomicCompareExchange;
                 }
                 Synchronize |= Op == spv::OpControlBarrier ||
@@ -118,7 +120,7 @@ namespace Yukari
                 return false;
             }
             bool Rewrite = !Native && Atomic && !Packed;
-            if (Rewrite)
+            if (Rewrite || NativeStores)
             {
                 Output.assign(Words.begin(), Words.begin() + 5);
             }
@@ -260,7 +262,7 @@ namespace Yukari
                 }
                 if (Op < spv::OpAtomicLoad || Op > spv::OpAtomicXor)
                 {
-                    if (Rewrite)
+                    if (Rewrite || NativeStores)
                     {
                         Output.insert(Output.end(), Code, Code + Length);
                     }
@@ -321,6 +323,20 @@ namespace Yukari
                 }
                 if (Native)
                 {
+                    // Both lower to InterlockedExchange. Give each relaxed
+                    // store its own unused result so that Cross declares it
+                    // again on every HLSL emission pass.
+                    if (Store)
+                    {
+                        Output.insert(Output.end(), {
+                            (7u << 16) | spv::OpAtomicExchange,
+                            Element[Address], Next++, Address,
+                            Code[2], Code[3], Code[4] });
+                    }
+                    else if (NativeStores)
+                    {
+                        Output.insert(Output.end(), Code, Code + Length);
+                    }
                     continue;
                 }
                 auto Texel = Texels[Element[Address] == Integer[1]];
@@ -406,7 +422,7 @@ namespace Yukari
                 }
                 Publish(Value);
             }
-            if (Rewrite)
+            if (Rewrite || NativeStores)
             {
                 Output[3] = Next;
                 Words.swap(Output);
