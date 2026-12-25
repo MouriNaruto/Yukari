@@ -30,14 +30,15 @@ at the GPT-generated code, or it'll spike your blood pressure."
 
 - Provide Yukari10 for Direct3D 10 and 10.1.
 - Provide Yukari11 for Direct3D 11.
-- Target Vulkan 1.0 for graphics and compute. Yukari is not yet conformant.
-- Provide limited Vulkan 1.1 compatibility for running FurMark 2.x.
-- Expose the following Vulkan extensions:
+- Target Vulkan 1.1 for graphics and compute. Yukari is not yet conformant.
+- By default, try hardware adapters in order and fall back to WARP if no
+  suitable hardware adapter is available.
+- Expose the following extensions beyond Vulkan 1.1 core:
   - VK_KHR_surface extension.
   - VK_KHR_win32_surface extension.
-  - VK_KHR_get_physical_device_properties2 extension.
-  - VK_KHR_device_group_creation extension.
   - VK_KHR_swapchain extension.
+  - VK_KHR_create_renderpass2 extension.
+  - VK_KHR_draw_indirect_count extension.
   - VK_KHR_driver_properties extension.
   - VK_EXT_host_query_reset extension.
   - VK_KHR_sampler_mirror_clamp_to_edge extension.
@@ -93,4 +94,4 @@ set "VK_DRIVER_FILES="
 
 - [License](License.md)
 - [Release Notes](ReleaseNotes.md)
-- [Versioning](Documents/Versioning.md)
+- [Versioning](Versioning.md)
