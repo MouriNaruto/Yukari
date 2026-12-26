@@ -9,6 +9,7 @@
 #pragma once
 
 #include "YukariCore.h"
+#include <bit>
 
 namespace Yukari
 {
@@ -186,6 +187,40 @@ namespace Yukari
             return 0;
         }
     }
+
+    // Uncompressed color compatibility uses the Vulkan block size, not
+    // the native texture size or the set of supported texel buffers.
+    constexpr uint32_t ColorBytes(VkFormat Format)
+    {
+        if (Packed16(Format))
+        {
+            return 2;
+        }
+        if (Components(Format) == VK_FORMAT_R8G8B8A8_SRGB ||
+            Format == VK_FORMAT_B8G8R8A8_SRGB ||
+            Format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32)
+        {
+            return 4;
+        }
+        return TexelBytes(Format);
+    }
+
+    VkImageUsageFlags FormatUsage(
+        VkPhysicalDevice PhysicalDevice,
+        VkFormat Format,
+        VkImageTiling Tiling);
+
+    // Trace single-use probes on both query paths without logging every
+    // combination in exhaustive image creation flag sweeps.
+    constexpr bool TraceImageUsage(
+        VkImageType Type,
+        VkImageUsageFlags Usage,
+        VkImageCreateFlags Flags)
+    {
+        return Type == VK_IMAGE_TYPE_2D &&
+            std::has_single_bit(Usage) &&
+            (!Flags || (Flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT));
+    }
 }
 
 struct VkImage_T
@@ -300,15 +335,11 @@ struct VkImage_T
             auto Kind = Yukari::EtcKind(this->Format);
             return Kind == 4 || Kind == 5 || Kind >= 8 ? 16u : 8u;
         }
-        if (Yukari::Packed16(this->Format))
-        {
-            return 2;
-        }
         if (this->Stencil())
         {
             return 8;
         }
-        auto Unit = Yukari::TexelBytes(this->Format);
+        auto Unit = Yukari::ColorBytes(this->Format);
         return Unit ? Unit : this->Format == VK_FORMAT_D16_UNORM ? 2u : 4u;
     }
 };
@@ -319,6 +350,7 @@ struct VkImageView_T
     // layouts and Vulkan memory ownership remain with the original.
     VkImage_T* Image = nullptr;
     VkImage_T* Original = nullptr;
+    VkImageUsageFlags Usage = 0;
     bool RawStencil = false;
     bool SamplePlanes = false;
     uint32_t Channels = 0;

@@ -371,6 +371,31 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
         }
         Layers = std::bit_width(Pass->ViewMask);
     }
+    // A view may restrict the image's usage. A feedback attachment needs
+    // both roles even when its second reference shares a layout transition.
+    for (uint32_t N = 0; N < Pass->PhaseCount; ++N)
+    {
+        auto const& Phase = Pass->Phases[N];
+        for (uint32_t K = 0; K < Phase.FirstInput + Phase.InputCount; ++K)
+        {
+            auto Index = Phase.Ref(K).attachment;
+            if (Index == VK_ATTACHMENT_UNUSED)
+            {
+                continue;
+            }
+            auto View = Yukari::FromHandle<VkImageView_T>(
+                pCreateInfo->pAttachments[Index]);
+            auto Usage = K >= Phase.FirstInput ?
+                VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT :
+                K == Yukari::ColorSlots ?
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT :
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            if (!(View->Usage & Usage))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+        }
+    }
     using Target = VkFramebuffer_T::Attachment;
     static_assert(alignof(VkFramebuffer_T) >= alignof(Target));
     auto Slots = Pass->Count * Layers;

@@ -170,6 +170,10 @@ namespace Yukari.Tests
             {
                 CheckPromotedImage(Format);
             }
+            if (Starts("image.extended_usage_bit_compatibility."))
+            {
+                CheckExtendedUsage();
+            }
             if (Starts("api.external.") &&
                 (Leaf == "info" || Leaf == "info_binary"))
             {

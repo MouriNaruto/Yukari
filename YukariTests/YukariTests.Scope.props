@@ -742,6 +742,11 @@
                         remaining_array_layers(_twostep)?)\.{SampleOnly})
                         (_\d+(x\d+){0,2})?(_clamp_input)?
                         (_multiple_subresourcerange)?" />
+    <!-- Both query APIs search the same core view compatibility classes. -->
+    <_CtsGroup Include="image.extended_usage_bit_compatibility"
+               List="image/extended-usage-bit-compatibility" Requires="Core11"
+               Pattern="image_format_properties2?\.{ExtendedUsage}"
+               Count="730" />
     <_CtsGroup Include="image.mutable" List="image/mutable"
                Requires="OptimalCopies,ColorTargets"
                Pattern="2d(_array)?\.{Attachment}_{Attachment}_

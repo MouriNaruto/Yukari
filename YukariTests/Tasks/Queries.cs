@@ -60,6 +60,41 @@ namespace Yukari.Tests
                 "Incomplete image comparison or unexpected extra queries.");
         }
 
+        private void CheckExtendedUsage()
+        {
+            var Case = Test.Profile.ImageQueries[Leaf];
+            bool Second = Name.Contains(".image_format_properties2.");
+            var Expected = new List<string>();
+            void Query(
+                int Format,
+                int Flags,
+                bool Supported)
+            {
+                string Input = $"tiling={Case.Tiling} usage={Case.Usage} " +
+                    $"flags={Flags}";
+                string Limits = !Supported ? "result=-11 levels=0 layers=0" :
+                    Case.Tiling == 0 ? "result=0 levels=13 layers=256" :
+                    "result=0 levels=1 layers=1";
+                Expected.Add($"Image query format={Format} {Input} {Limits}");
+                if (Second)
+                {
+                    Expected.Add($"Image format2 handle=0 format={Format} " +
+                        $"type=1 {Input}" + (Supported ? " result=0 empty=0" :
+                            UnsupportedImage));
+                }
+            }
+            for (int I = 0; I < Case.Views.Length; ++I)
+            {
+                Query(Case.Views[I], 0, I == Case.Views.Length - 1);
+            }
+            const int Mutable = 8;
+            const int Extended = 256;
+            Query(Case.Format, Mutable | Extended, true);
+            Check(Node["Result"].InnerText == "Pass" &&
+                Sequence("Image query |Image format2 ", Expected),
+                "Incorrect compatible view or extended image queries.");
+        }
+
         private void CheckExternalQueries()
         {
             var Parts = Name.Split('.');

@@ -573,7 +573,7 @@ static VkResult TransferStorageImage(
     if (!Image->Memory || !::SameImageClass(View->Image->Format, Format) ||
         (!SameWidth && (!Read || !Slot.Image)) || Type != View->Type ||
         (Image->Volume && Type != VK_IMAGE_VIEW_TYPE_3D) ||
-        !(Image->Usage & VK_IMAGE_USAGE_STORAGE_BIT))
+        !(View->Usage & VK_IMAGE_USAGE_STORAGE_BIT))
     {
         return VK_ERROR_DEVICE_LOST;
     }
@@ -877,9 +877,13 @@ static VkResult GetStorageTexels(VkDescriptorSet_T const* Set,
     return VK_SUCCESS;
 }
 
-static bool ValidSample(VkImageView_T const& View, VkImageLayout Layout)
+static bool ValidSample(
+    VkImageView_T const& View,
+    VkImageLayout Layout,
+    VkImageUsageFlagBits Usage = VK_IMAGE_USAGE_SAMPLED_BIT)
 {
-    if (View.Image->Volume && View.Type != VK_IMAGE_VIEW_TYPE_3D)
+    if (!(View.Usage & Usage) ||
+        (View.Image->Volume && View.Type != VK_IMAGE_VIEW_TYPE_3D))
     {
         return false;
     }
@@ -1563,7 +1567,7 @@ VkResult Yukari::BindResources(
             View->Source()->Layer(Layer) != Image ||
             View->Base != Target.Level ||
             (!Image->Depth() && View->Image->Format != Target.Image->Format) ||
-            !(Image->Usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) ||
+            !(View->Usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) ||
             Ref.layout != Info.imageLayout ||
             Image->Layouts[Target.Level] != Ref.layout ||
             (Image->Volume && View->FirstLayer + State.ViewIndex !=
@@ -1881,12 +1885,13 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 auto const& Info = Set->Images[First];
                 auto Image = FromHandle<VkImageView_T>(Info.imageView);
                 bool Storage = Type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                auto Usage = Storage ? VK_IMAGE_USAGE_STORAGE_BIT :
+                    VK_IMAGE_USAGE_SAMPLED_BIT;
                 if (!Image || Image->Type != Pipeline->Dimensions[Slot] ||
-                    !::ValidSample(*Image, Info.imageLayout) || (Storage &&
-                        (Image->Count != 1 || !(Image->Source()->Usage &
-                            VK_IMAGE_USAGE_STORAGE_BIT) ||
-                            !::SameImageClass(Image->Image->Format,
-                                Pipeline->SampleFormats[Slot]))))
+                    !::ValidSample(*Image, Info.imageLayout, Usage) ||
+                    (Storage && (Image->Count != 1 ||
+                        !::SameImageClass(Image->Image->Format,
+                            Pipeline->SampleFormats[Slot]))))
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }

@@ -30,6 +30,8 @@ namespace Yukari.Tests
             new Dictionary<string, (int, int)>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> CoreFormats =
             new Dictionary<string, int>(StringComparer.Ordinal);
+        private readonly Dictionary<string, ImageQuery> ImageQueries =
+            new Dictionary<string, ImageQuery>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> PromotedFormats =
             new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> Parameters =
@@ -376,6 +378,32 @@ namespace Yukari.Tests
                 @"VK_COMPOSITE_ALPHA_(\w+)_BIT_KHR;");
         }
 
+        internal sealed class ImageQuery
+        {
+            internal int Format;
+            internal int Tiling;
+            internal int Usage;
+            internal int[] Views;
+        }
+
+        // The compatibility factory visits all core formats in enum order,
+        // including unsupported views before the first successful query.
+        private static string ViewClass(string Name)
+        {
+            if (Name.EndsWith("_block", StringComparison.Ordinal))
+            {
+                return Regex.Replace(Name, @"_(unorm|snorm|srgb)_block$", "");
+            }
+            if (Name.StartsWith("d", StringComparison.Ordinal) ||
+                Name == "s8_uint")
+            {
+                return Name;
+            }
+            int Bits = Regex.Matches(Name.Split('_')[0], @"\d+").Cast<Match>()
+                .Sum(Component => int.Parse(Component.Value));
+            return Bits + "bit";
+        }
+
         private void ReadFormats(string Directory, string Source)
         {
             var Formats = Declaration(Source,
@@ -503,6 +531,65 @@ namespace Yukari.Tests
                 @"!Yukari::SampleOnlyColor\(format\)\s*&&\s*" +
                 @"physicalDevice->Samples\.Four\[format\]\)");
             Capabilities.Add("LinearCopies", All);
+
+            // A nonempty tiling is required on the base image. The usage
+            // itself need only be supported by a compatible view format.
+            var Depth = Mapped.Intersect(Tokens(Function("IsDepthFormat")));
+            var Optimal = Colors.Concat(Depth).Concat(Etc).ToArray();
+            var Destinations = Targets.Where(Name =>
+                !Regex.IsMatch(Name, @"_[us]int(_|$)"))
+                .Except(Tokens(Function("Packed16"))).Union(LinearColors)
+                .Concat(Depth.Where(Name => Name != "d32_sfloat_s8_uint"))
+                .ToArray();
+            var Sampled = Linear.Cast<Match>().Where(Item =>
+                Item.Value.Contains("VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT"))
+                .SelectMany(Item => Tokens(Item.Groups[1].Value));
+            var Classes = CoreFormats.Where(Item => Item.Value != 0)
+                .OrderBy(Item => Item.Value).Select(Item => Item.Key)
+                .GroupBy(ViewClass).ToArray();
+            void AddUsage(
+                string Name,
+                int Usage,
+                IEnumerable<string> Views,
+                bool IsLinear = false)
+            {
+                var Images = IsLinear ? Destinations : Optimal;
+                var Supported = new HashSet<string>(Views);
+                string Suffix = (IsLinear ? "_linear_" : "_optimal_") +
+                    Name + "_bit";
+                foreach (var Group in Classes)
+                {
+                    var First = Group.FirstOrDefault(Supported.Contains);
+                    if (First == null)
+                    {
+                        continue;
+                    }
+                    var Queries = Group.TakeWhile(View => View != First)
+                        .Append(First).Select(View => CoreFormats[View])
+                        .ToArray();
+                    foreach (var Image in Group.Intersect(Images))
+                    {
+                        ImageQueries.Add(Image + Suffix, new ImageQuery
+                        {
+                            Format = CoreFormats[Image],
+                            Tiling = IsLinear ? 1 : 0,
+                            Usage = Usage,
+                            Views = Queries
+                        });
+                    }
+                }
+            }
+            AddUsage("transfer_src", 1, Optimal);
+            AddUsage("transfer_dst", 2, Optimal);
+            AddUsage("sampled", 4, Optimal);
+            AddUsage("storage", 8, Colors.Intersect(Writable));
+            AddUsage("color_attachment", 16, Targets);
+            AddUsage("depth_stencil_attachment", 32, Depth);
+            AddUsage("input_attachment", 128, Targets.Concat(Depth));
+            AddUsage("transfer_src", 1, LinearColors, true);
+            AddUsage("transfer_dst", 2, Destinations, true);
+            AddUsage("sampled", 4, Sampled, true);
+            Parameter("ExtendedUsage", ImageQueries.Keys);
         }
 
         internal string Description => string.Join(", ", Extensions.Keys
@@ -517,12 +604,15 @@ namespace Yukari.Tests
             internal readonly string[] DeviceExtensions;
             internal readonly Dictionary<string, bool> Features;
             internal readonly IReadOnlyDictionary<string, int> CoreFormats;
+            internal readonly IReadOnlyDictionary<string, ImageQuery>
+                ImageQueries;
             internal readonly IReadOnlyDictionary<string, int> PromotedFormats;
 
             internal Profile(VulkanScope Scope, int Mask, string[] Cases)
             {
                 this.Cases = Cases;
                 CoreFormats = Scope.CoreFormats;
+                ImageQueries = Scope.ImageQueries;
                 PromotedFormats = Scope.PromotedFormats;
                 string[] Names(string Kind) => Scope.Extensions
                     .Where(Item => Item.Value == Kind)

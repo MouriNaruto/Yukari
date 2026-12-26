@@ -1937,10 +1937,40 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         Image->Volume ? VK_IMAGE_VIEW_TYPE_3D : Image->SingleRow ?
         VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
     auto Format = pCreateInfo->format;
+    auto Usage = Image->Usage;
+    auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
+    for (; Next; Next = Next->pNext)
+    {
+        if (Next->sType == VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO)
+        {
+            Usage = reinterpret_cast<VkImageViewUsageCreateInfo const*>(
+                Next)->usage;
+            if (!Usage || (Usage & ~Image->Usage))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+        }
+    }
+    // Extended usage applies to the image, not to each individual view.
+    // Transfers use the image directly, not the descriptor or framebuffer.
+    auto Tiling = Image->Linear ? VK_IMAGE_TILING_LINEAR :
+        VK_IMAGE_TILING_OPTIMAL;
+    constexpr VkImageUsageFlags ViewUses = VK_IMAGE_USAGE_SAMPLED_BIT |
+        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    auto Supported = Yukari::FormatUsage(
+        device->PhysicalDevice,
+        Format,
+        Tiling);
+    if (Usage & ViewUses & ~Supported)
+    {
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
     bool Stencil = Range.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT;
     bool Aspect = Image->Depth() && Format == Image->Format &&
         (Stencil || Image->Samples == VK_SAMPLE_COUNT_4_BIT) &&
-        (Image->Usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
+        (Usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
             VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT));
     bool Alias = Format != Image->Format;
     bool BlockAlias = Alias && (Yukari::Etc(Format) ||
@@ -1979,6 +2009,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     View->Channels = Packed;
+    View->Usage = Usage;
     View->Image = Sliced ? Image : Image->Layer(Range.baseArrayLayer);
     View->FirstLayer = Range.baseArrayLayer;
     View->Layers = Layers;
@@ -2001,6 +2032,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
             {
                 Block.Reset();
             }
+            Peer.Usage = Usage;
             Peer.Format = !Aspect ? Format : Stencil ? VK_FORMAT_R32_UINT :
                 VK_FORMAT_R32_SFLOAT;
             Peer.Layers = Layers - I;
@@ -2024,7 +2056,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         Yukari::Trace("Typed view format=%u to=%u layers=%u", Image->Format,
             View->Image->Format, Layers);
     }
-    if (!Sliced && (Image->Usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
+    if (!Sliced && (Usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
         VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)))
     {
         VkResult Result = Image->Volume ? Yukari::SampleVolume(*View) :

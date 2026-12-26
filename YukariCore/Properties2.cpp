@@ -6,7 +6,7 @@
  * LICENSE:    The MIT License
  */
 
-#include "YukariCore.h"
+#include "Graphics.h"
 #include <Mile.Project.Version.h>
 #include <cstring>
 
@@ -275,8 +275,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2KHR(
             Info.flags,
             &Properties);
     }
-    if (Handle || (Info.format >= VK_FORMAT_G8B8G8R8_422_UNORM &&
-        Info.format <= VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM))
+    if (Handle || Yukari::TraceImageUsage(Info.type, Info.usage, Info.flags) ||
+        (Info.format >= VK_FORMAT_G8B8G8R8_422_UNORM &&
+            Info.format <= VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM))
     {
         bool Empty = !Properties.maxExtent.width &&
             !Properties.maxExtent.height &&

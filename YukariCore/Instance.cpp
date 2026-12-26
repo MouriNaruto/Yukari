@@ -559,6 +559,49 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
     }
 }
 
+VkImageUsageFlags Yukari::FormatUsage(
+    VkPhysicalDevice PhysicalDevice,
+    VkFormat Format,
+    VkImageTiling Tiling)
+{
+    if (Yukari::NativeFormat(Format) == DXGI_FORMAT_UNKNOWN)
+    {
+        return 0;
+    }
+    VkFormatProperties Properties = {};
+    ::vkGetPhysicalDeviceFormatProperties(PhysicalDevice, Format, &Properties);
+    auto Bits = Tiling == VK_IMAGE_TILING_LINEAR ?
+        Properties.linearTilingFeatures : Properties.optimalTilingFeatures;
+    VkImageUsageFlags Usage = 0;
+    if (Bits & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
+    {
+        Usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+    if (Bits & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+    {
+        Usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    }
+    if (Bits & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+    {
+        Usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    }
+    if (Bits & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
+    {
+        Usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
+    if (Bits & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)
+    {
+        Usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+            VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    }
+    if (Bits & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+    {
+        Usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+            VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    }
+    return Usage;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
     VkPhysicalDevice physicalDevice,
     VkFormat format,
@@ -569,54 +612,45 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
     VkImageFormatProperties* pImageFormatProperties)
 {
     *pImageFormatProperties = {};
-    VkImageUsageFlags Supported = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VkImageUsageFlags Attachment = Yukari::IsDepthFormat(format) ?
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT :
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (!Yukari::SampleOnlyColor(format))
+    auto Supported = Yukari::FormatUsage(physicalDevice, format, tiling);
+    constexpr VkImageCreateFlags Extended = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
+        VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    constexpr VkImageUsageFlags Attachments =
+        VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    auto Requested = usage & ~VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    // Each bit can come from a different view. Depth formats have no
+    // peers, and both members of each ETC2/EAC pair have identical uses.
+    auto Bytes = Yukari::ColorBytes(format);
+    if (Supported &&
+        Bytes &&
+        (flags & Extended) == Extended &&
+        (Requested & ~Supported))
     {
-        Supported |= Attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+        for (uint32_t I = VK_FORMAT_R4G4_UNORM_PACK8;
+            I <= VK_FORMAT_E5B9G9R9_UFLOAT_PACK32; ++I)
+        {
+            auto View = static_cast<VkFormat>(I);
+            if (Yukari::ColorBytes(View) == Bytes)
+            {
+                Supported |= Yukari::FormatUsage(physicalDevice, View, tiling);
+                if (!(Requested & ~Supported))
+                {
+                    break;
+                }
+            }
+        }
     }
-    // Only attachment uses are eligible for deferred backing.
-    auto Attachments = Attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-    if ((usage & Attachments) &&
-        !(usage & ~(Attachments | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)))
+    // A transient image must have an attachment use and no other uses.
+    if ((Requested & Attachments) &&
+        !(Requested & ~Attachments) &&
+        (Supported & Requested))
     {
         Supported |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
     }
-    bool Storage = Yukari::StorageImage(format);
-    if (Storage && physicalDevice->Compute != Yukari::ComputeMode::Unavailable)
-    {
-        Supported |= VK_IMAGE_USAGE_STORAGE_BIT;
-    }
-    if (tiling == VK_IMAGE_TILING_LINEAR)
-    {
-        Supported = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        VkFormatProperties Properties;
-        ::vkGetPhysicalDeviceFormatProperties(physicalDevice, format,
-            &Properties);
-        auto Bits = Properties.linearTilingFeatures;
-        if (!Bits)
-        {
-            return VK_ERROR_FORMAT_NOT_SUPPORTED;
-        }
-        if (Bits & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
-        {
-            Supported |= VK_IMAGE_USAGE_SAMPLED_BIT;
-        }
-        if (Bits & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
-        {
-            Supported |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        }
-    }
-    // Depth formats are only compatible with themselves. Mutable color
-    // views use typed peers within the uncompressed bit-size class.
-    // Extended usage permits a subset on a particular view. Keep the
-    // ordinary usage checks below for unsupported format classes.
-    // Identically created aliases use the same per-allocation backing.
-    flags &= ~(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
-        VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_ALIAS_BIT);
+    auto Original = flags;
+    flags &= ~(Extended | VK_IMAGE_CREATE_ALIAS_BIT);
     if (type == VK_IMAGE_TYPE_3D)
     {
         flags &= ~VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
@@ -638,30 +672,47 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
         pImageFormatProperties->maxResourceSize = Yukari::MaxResourceBytes;
         return VK_SUCCESS;
     }
-    if ((flags && (flags != VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT ||
-        tiling != VK_IMAGE_TILING_OPTIMAL)) || type != VK_IMAGE_TYPE_2D ||
-        (tiling != VK_IMAGE_TILING_OPTIMAL &&
-            tiling != VK_IMAGE_TILING_LINEAR) ||
-        Yukari::NativeFormat(format) == DXGI_FORMAT_UNKNOWN ||
-        (usage & ~Supported))
+    bool Cube = flags == VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT &&
+        tiling == VK_IMAGE_TILING_OPTIMAL;
+    bool Valid = type == VK_IMAGE_TYPE_2D &&
+        Supported &&
+        (!flags || Cube) &&
+        !(usage & ~Supported) &&
+        (tiling == VK_IMAGE_TILING_OPTIMAL || tiling == VK_IMAGE_TILING_LINEAR);
+    auto& Limits = *pImageFormatProperties;
+    if (Valid)
     {
-        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        Limits.maxExtent.width = Yukari::MaxExtent;
+        Limits.maxExtent.height = Yukari::MaxExtent;
+        Limits.maxExtent.depth = 1;
+        bool Mipmapped = tiling == VK_IMAGE_TILING_OPTIMAL;
+        Limits.maxMipLevels = Mipmapped ? 13 : 1;
+        Limits.maxArrayLayers =
+            tiling == VK_IMAGE_TILING_LINEAR ? 1 : Yukari::MaxLayers;
+        Limits.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        if (Mipmapped && !flags && !(usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
+            !Yukari::SampleOnlyColor(format) &&
+            physicalDevice->Samples.Four[format])
+        {
+            Limits.sampleCounts |= VK_SAMPLE_COUNT_4_BIT;
+        }
+        Limits.maxResourceSize = Yukari::MaxResourceBytes;
     }
-    pImageFormatProperties->maxExtent = {
-        Yukari::MaxExtent, Yukari::MaxExtent, 1 };
-    bool Mipmapped = tiling == VK_IMAGE_TILING_OPTIMAL;
-    pImageFormatProperties->maxMipLevels = Mipmapped ? 13 : 1;
-    pImageFormatProperties->maxArrayLayers =
-        tiling == VK_IMAGE_TILING_LINEAR ? 1 : Yukari::MaxLayers;
-    pImageFormatProperties->sampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    if (Mipmapped && !flags && !(usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
-        !Yukari::SampleOnlyColor(format) &&
-        physicalDevice->Samples.Four[format])
+    VkResult Result = Valid ? VK_SUCCESS : VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (Yukari::TraceImageUsage(type, usage, Original))
     {
-        pImageFormatProperties->sampleCounts |= VK_SAMPLE_COUNT_4_BIT;
+        Yukari::Trace(
+            "Image query format=%u tiling=%u usage=%u flags=%u "
+            "result=%d levels=%u layers=%u",
+            static_cast<uint32_t>(format),
+            static_cast<uint32_t>(tiling),
+            usage,
+            Original,
+            Result,
+            Limits.maxMipLevels,
+            Limits.maxArrayLayers);
     }
-    pImageFormatProperties->maxResourceSize = Yukari::MaxResourceBytes;
-    return VK_SUCCESS;
+    return Result;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProperties(
