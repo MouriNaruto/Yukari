@@ -864,6 +864,16 @@ static VkResult Compile(
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
+            // FXC can eliminate an entire groupshared exchange, including
+            // its synchronization. Use the ordered program rather than rely
+            // on inter-invocation ordering that we cannot verify in DXBC.
+            if (Threads > 1 &&
+                Pipeline->NativeSharedAtomics &&
+                !Description.cInterlockedInstructions)
+            {
+                Yukari::Trace("SM5 shared atomics removed: GPU replay");
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
             Yukari::Trace("DXBC %s threads=%u,%u,%u uavMask=%u "
                 "barriers=%u interlocked=%u", Target, X, Y, Z, Uavs,
                 Description.cBarrierInstructions,

@@ -138,6 +138,14 @@ namespace Yukari.Tests
                     "Missing bulk bindings, transfers or host checks.");
             }
             CheckDedicated();
+            if (Starts("renderpasses.") &&
+                Name.Contains(".formats.") &&
+                (Leaf.Contains("_use_input_aspect") ||
+                    Leaf.EndsWith("_depth_read_only") ||
+                    Leaf.EndsWith("_stencil_read_only")))
+            {
+                CheckPassFormats();
+            }
             CheckViewport();
             CheckSlices();
             CheckTemplate();

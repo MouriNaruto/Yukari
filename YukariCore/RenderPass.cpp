@@ -61,12 +61,20 @@ static VkResult CreatePass(
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    VkRenderPassInputAttachmentAspectCreateInfo const* Aspects = nullptr;
     uint32_t Masks[VkRenderPass_T::MaxPhases] = {};
     if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo>)
     {
+        constexpr auto InputAspects =
+            VK_STRUCTURE_TYPE_RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO;
         auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
         for (; Next; Next = Next->pNext)
         {
+            if (Next->sType == InputAspects)
+            {
+                Aspects = reinterpret_cast<decltype(Aspects)>(Next);
+                continue;
+            }
             if (Next->sType !=
                 VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO)
             {
@@ -212,7 +220,12 @@ static VkResult CreatePass(
         Part.InputCount = Step.inputAttachmentCount;
         for (uint32_t K = 0; K < Part.InputCount; ++K)
         {
-            Part.Inputs[K] = Reference(Step.pInputAttachments[K]);
+            auto const& Input = Step.pInputAttachments[K];
+            Part.Inputs[K] = Reference(Input);
+            if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo2>)
+            {
+                Part.InputAspects[K] = Input.aspectMask;
+            }
         }
         for (uint32_t K = 0; K < Part.FirstInput + Part.InputCount; ++K)
         {
@@ -252,16 +265,30 @@ static VkResult CreatePass(
             Pass->AttachmentViews[I] |= Masks[N] ? Masks[N] : 1u;
         }
     }
+    if (Aspects)
+    {
+        for (uint32_t I = 0; I < Aspects->aspectReferenceCount; ++I)
+        {
+            auto const& Ref = Aspects->pAspectReferences[I];
+            auto Index = Ref.inputAttachmentIndex;
+            if (Ref.subpass >= Steps ||
+                Index >= Pass->Phases[Ref.subpass].InputCount)
+            {
+                Yukari::Free(Pass, pAllocator);
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            Pass->Phases[Ref.subpass].InputAspects[Index] = Ref.aspectMask;
+        }
+    }
     for (uint32_t Plane = 0; Plane < Planes; ++Plane)
     {
         ::TrackUses(*Pass, Plane);
     }
-    if (!Count || Views || std::is_same_v<Info, VkRenderPassCreateInfo2>)
-    {
-        Yukari::Trace("Render pass version=%u subpasses=%u views=0x%X",
-            std::is_same_v<Info, VkRenderPassCreateInfo> ? 1u : 2u,
-            Steps, Views);
-    }
+    Yukari::Trace(
+        "Render pass version=%u subpasses=%u views=0x%X",
+        std::is_same_v<Info, VkRenderPassCreateInfo> ? 1u : 2u,
+        Steps,
+        Views);
     *pRenderPass = Yukari::ToHandle<VkRenderPass>(Pass);
     return VK_SUCCESS;
 }

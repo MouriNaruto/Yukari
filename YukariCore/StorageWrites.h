@@ -61,7 +61,7 @@ cbuffer YukariGrid : register(b0)
     {
         if (Pipeline.Ordered)
         {
-            return Pipeline.CheckpointWords ?
+            return Pipeline.CheckpointWords || Pipeline.Paired ?
                 "    YukariPhysicalGroup = Group;\n"
                 "    YukariPhysicalLane = Vertex;\n" :
                 "    YukariPhysicalGroup = Group;\n";
@@ -213,7 +213,7 @@ void YukariCheckpoint(uint Index, uint Bits)
         {
             return false;
         }
-        if (Pipeline.SparseJournal)
+        if (Pipeline.SparseJournal || Pipeline.Paired)
         {
             std::string Call = "YukariRejectJournal();";
             auto At = Source.find(Call);
@@ -221,9 +221,13 @@ void YukariCheckpoint(uint Index, uint Bits)
             {
                 return false;
             }
+            // CS4 cannot atomically set a shared rejection flag. Each
+            // pair has a distinct first word, even across workgroups.
+            std::string Flag = Pipeline.Paired ?
+                "(YukariWritable + YukariLinear.x)" : "YukariWritable";
             Source.replace(At, Call.size(), Scatter ?
-                "YukariEmit(Stream, YukariWritable, 1u);" :
-                "YukariOutput.Store(YukariWritable * 4u, 1u);");
+                "YukariEmit(Stream, " + Flag + ", 1u);" :
+                "YukariOutput.Store(" + Flag + " * 4u, 1u);");
         }
         Source.insert(0, Prefix);
         return true;

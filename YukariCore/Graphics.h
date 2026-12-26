@@ -380,6 +380,7 @@ struct VkRenderPass_T
         VkAttachmentReference Depth = { VK_ATTACHMENT_UNUSED };
         VkAttachmentReference Resolves[Yukari::ColorSlots] = {};
         VkAttachmentReference Inputs[Yukari::InputAttachments] = {};
+        VkImageAspectFlags InputAspects[Yukari::InputAttachments] = {};
         static constexpr uint32_t FirstResolve = Yukari::ColorSlots + 1;
         static constexpr uint32_t FirstInput = FirstResolve +
             Yukari::ColorSlots;

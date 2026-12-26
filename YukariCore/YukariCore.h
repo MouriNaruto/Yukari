@@ -752,6 +752,7 @@ struct VkPipeline_T : Yukari::StageMap
     // SM5 can update several independent views in one physical dispatch.
     // Aliased descriptors are not known until submission.
     bool NativeGroups = false;
+    bool NativeSharedAtomics = false;
     std::shared_ptr<VkPipeline_T> Replay;
     std::shared_ptr<VkPipeline_T> FragmentWriter;
     uint32_t FragmentCounter = UINT32_MAX;
@@ -763,6 +764,7 @@ struct VkPipeline_T : Yukari::StageMap
     uint32_t PrivateWords = 0;
     bool HalfPairs = false;
     bool Ordered = false;
+    bool Paired = false;
     uint32_t OrderedBatch = 0;
     uint32_t JournalBytes = 0;
     bool SparseJournal = false;

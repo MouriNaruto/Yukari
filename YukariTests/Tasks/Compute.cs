@@ -148,10 +148,17 @@ namespace Yukari.Tests
             bool Image = Atomic || Typed || Qualifier ||
                 Is(@"\.basic\.(copy_image_to_ssbo|copy_ssbo_to_image|image_)");
             bool Layout = Is(@"^dEQP-VK\.memory_model\.shared\.[a-z_]+\.\d+$");
-            bool Fence =
-                Is(@"^dEQP-VK\.memory_model\.(message_passing|write_after_read)\.core11\.u32\." +
-                @"coherent\.fence_fence\.atomicwrite\.workgroup\.payload_nonlocal\.workgroup\." +
-                @"guard_nonlocal\.workgroup\.comp$");
+            if (Is(@"^dEQP-VK\.memory_model\." +
+                @"(message_passing|write_after_read)\.core11\.u32\.coherent\." +
+                @"fence_fence\.atomicwrite\.(device|workgroup)\." +
+                @"payload_(local\.(buffer|image)|nonlocal\.workgroup)\." +
+                @"guard_(local\.(buffer|image)|nonlocal\.workgroup)\.comp$"))
+            {
+                CheckCompute = true;
+                CheckBatches();
+                CheckFence();
+                return;
+            }
             bool Uniform =
                 Name == "dEQP-VK.graphicsfuzz.two-nested-for-loops-with-returns";
             bool Arithmetic =
@@ -179,7 +186,6 @@ namespace Yukari.Tests
             if (!Indirect && !Dynamic && !Glsl && !Asm && !Image && !Group &&
                 !Views &&
                 !Extra && !Bounds && !Limits && !Size && !Lookup && !Layout &&
-                    !Fence &&
                 !Arithmetic && !Uniform &&
                     !Starts("compute.pipeline.basic.")) { return; }
             CheckCompute = true;
@@ -210,7 +216,7 @@ namespace Yukari.Tests
                 LocalBarrier || ((Layout || Workgroup || TwoOutputs || Asm) &&
                     Has("D3D11 native UAVs=")));
             string Plan = Layout ? "0 0 0 1 1" :
-                Fence ? "2 0 0 1 0" : Glsl ? (Leaf.EndsWith("_shared") ?
+                Glsl ? (Leaf.EndsWith("_shared") ?
                     "3 0 0 2 0" : "0 3 0 0 0") :
                 Atomic ? "0 0 1 0 0" : Qualifier ? "0 0 0 2 1" :
                 Name.Contains(".spec_constant.compute.local_size.") ?
@@ -263,10 +269,6 @@ namespace Yukari.Tests
             if (Layout)
             {
                 CheckSharedLayout(Native); return;
-            }
-            if (Fence)
-            {
-                CheckFence(); return;
             }
             if (Arithmetic)
             {

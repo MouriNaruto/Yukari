@@ -857,6 +857,22 @@ namespace
         }
         auto const& Use = Commands->Render->Use(Step.Index,
             Step.ViewMask ? Layer + 1 : 0);
+        if (Begin && !Layer)
+        {
+            for (uint32_t Index = 0; Index < Step.InputCount; ++Index)
+            {
+                auto const& Input = Step.Inputs[Index];
+                Yukari::Trace(
+                    "Input reference subpass=%u index=%u attachment=%u "
+                    "layout=%u aspects=%u feedback=%u",
+                    Step.Index,
+                    Index,
+                    Input.attachment,
+                    static_cast<uint32_t>(Input.layout),
+                    Step.InputAspects[Index],
+                    (Step.Feedback >> Index) & 1u);
+            }
+        }
         if (!Begin)
         {
             for (uint32_t I = 0; I < Step.ColorCount; ++I)
@@ -922,6 +938,20 @@ namespace
                 if (!(Use.First & Bit))
                 {
                     continue;
+                }
+                if (!Layer)
+                {
+                    Yukari::Trace(
+                        "Attachment first use index=%u format=%u samples=%u "
+                        "layout=%u load=%u store=%u stencil=%u,%u",
+                        N,
+                        static_cast<uint32_t>(Item.format),
+                        static_cast<uint32_t>(Item.samples),
+                        static_cast<uint32_t>(Ref.layout),
+                        static_cast<uint32_t>(Item.loadOp),
+                        static_cast<uint32_t>(Item.storeOp),
+                        static_cast<uint32_t>(Item.stencilLoadOp),
+                        static_cast<uint32_t>(Item.stencilStoreOp));
                 }
             }
             // A partial render area must retain untouched peer texels
@@ -2988,6 +3018,45 @@ static VkResult RunDispatch(
     uint32_t Y = Groups[1];
     uint32_t Z = Groups[2];
     uint64_t Remaining = static_cast<uint64_t>(X) * Y * Z;
+    uint32_t FlagBytes = 0;
+    if (Pipeline.Paired)
+    {
+        if (Z != 1 ||
+            Bindings.Base.X ||
+            Bindings.Base.Y ||
+            Bindings.Base.Z ||
+            Bindings.Passes != Pipeline.AliasCount + 1)
+        {
+            return VK_NOT_READY;
+        }
+        auto Words = Remaining * Pipeline.LocalSizeX * Pipeline.LocalSizeY;
+        if (Words > Yukari::MaxStorageBytes / sizeof(uint32_t))
+        {
+            return VK_NOT_READY;
+        }
+        // Defer every output, including the last. A conflict on any pass
+        // must leave all original input words available for ordered replay.
+        FlagBytes = static_cast<uint32_t>(Words * sizeof(uint32_t));
+        for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
+        {
+            auto Span = View(Pass);
+            // A scatter target needs one more element for continuation.
+            if (Span.Discard ||
+                Span.Bytes < FlagBytes ||
+                Span.Bytes % sizeof(uint32_t) ||
+                Span.Bytes >= Yukari::MaxStorageBytes - FlagBytes)
+            {
+                return VK_NOT_READY;
+            }
+            auto& Data = Bindings.Snapshot[Pass];
+            Data.reset(new (std::nothrow) uint8_t[Span.Bytes + FlagBytes]);
+            if (!Data)
+            {
+                return VK_NOT_READY;
+            }
+            ::memset(Data.get() + Span.Bytes, 0, FlagBytes);
+        }
+    }
     Yukari::Trace("Compute work groups=%u,%u,%u passes=%u batch=%u",
         X, Y, Z, Bindings.Passes, Pipeline.OrderedBatch);
     for (uint64_t First = 0; Remaining;)
@@ -3039,10 +3108,17 @@ static VkResult RunDispatch(
                 Output.Data = Journal.get();
                 Output.Bytes += 4;
             }
+            Output.Bytes += FlagBytes;
             auto Result = Yukari::Dispatch(Native, Pipeline, Bindings, X, Y, Z);
+            Output.Bytes -= FlagBytes;
             if (Result != VK_SUCCESS)
             {
                 return Result;
+            }
+            if (FlagBytes &&
+                ::memchr(Output.Data + Output.Bytes, 1, FlagBytes))
+            {
+                return VK_NOT_READY;
             }
             if (Journal)
             {
@@ -3057,7 +3133,7 @@ static VkResult RunDispatch(
                 ::memcpy(Output.Data, Journal.get(), Output.Bytes);
             }
         }
-        for (uint32_t Pass = 0; Pass + 1 < Bindings.Passes; ++Pass)
+        for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
         {
             if (auto Data = Bindings.Snapshot[Pass].get())
             {
@@ -3266,26 +3342,29 @@ struct Yukari::QueueWork
                     }
                     auto Selected = Item->Pipeline;
                     Yukari::ComputeBindings Bindings;
-                    auto Bind = [&]()
+                    for (;;)
                     {
+                        auto const& Pipeline = *Selected;
                         Bindings.Base = State.Base;
                         Bindings.Info.Groups[0] = Groups.x;
                         Bindings.Info.Groups[1] = Groups.y;
                         Bindings.Info.Groups[2] = Groups.z;
-                        return Yukari::GetComputeBindings(Device->Native,
-                            *Selected, State, Bindings);
-                    };
-                    Result = Bind();
-                    if (Result == VK_NOT_READY && Selected->Replay)
-                    {
-                        Yukari::Trace("SM5 overlapping UAV views: GPU replay");
-                        Selected = Selected->Replay.get();
-                        Bindings = {};
-                        Result = Bind();
-                    }
-                    if (Result == VK_SUCCESS)
-                    {
-                        auto const& Pipeline = *Selected;
+                        Result = Yukari::GetComputeBindings(
+                            Device->Native,
+                            Pipeline,
+                            State,
+                            Bindings);
+                        if (Result == VK_NOT_READY && Pipeline.Replay)
+                        {
+                            Trace("SM5 overlapping UAV views: GPU replay");
+                            Selected = Pipeline.Replay.get();
+                            Bindings = {};
+                            continue;
+                        }
+                        if (Result != VK_SUCCESS)
+                        {
+                            break;
+                        }
                         if (Pipeline.CaptureIndex != UINT32_MAX)
                         {
                             Yukari::Trace("Compute capture=%u groups=%u,%u,%u "
@@ -3295,14 +3374,22 @@ struct Yukari::QueueWork
                                 Pipeline.LocalSizeZ,
                                 Pipeline.GroupPhases ? 1u : 0u);
                         }
-                        Result = ::RunDispatch(Device->Native, Pipeline,
+                        Result = ::RunDispatch(
+                            Device->Native,
+                            Pipeline,
                             Bindings);
+                        if (Result != VK_NOT_READY || !Pipeline.Paired)
+                        {
+                            break;
+                        }
+                        Trace("Storage partition rejected");
+                        Selected = Pipeline.Replay.get();
+                        Bindings = {};
                     }
-                    if (Result == VK_SUCCESS && (Item->Pipeline->ImageOutput ||
-                        Item->Pipeline->WordImages))
+                    if (Result == VK_SUCCESS &&
+                        (Selected->ImageOutput || Selected->WordImages))
                     {
-                        Result = Yukari::PublishStorageImages(*Item->Pipeline,
-                            State);
+                        Result = Yukari::PublishStorageImages(*Selected, State);
                     }
                     ++Dispatches;
                     Pending = !Item->Pipeline->Storage;
@@ -3418,6 +3505,22 @@ struct Yukari::QueueWork
                         Item + 1);
                     Result = Copy->Image->Layouts[Copy->Level] == Item->Layout ?
                         Yukari::CopyImage(*Copy) : VK_ERROR_DEVICE_LOST;
+                    if (Result == VK_SUCCESS && Copy->Read)
+                    {
+                        VkImageAspectFlags Aspect = Copy->Stencil ?
+                            VK_IMAGE_ASPECT_STENCIL_BIT : Copy->Image->Depth() ?
+                            VK_IMAGE_ASPECT_DEPTH_BIT :
+                            VK_IMAGE_ASPECT_COLOR_BIT;
+                        Trace(
+                            "Image to buffer format=%u aspect=%u mip=%u "
+                            "size=%ux%u pitch=%u",
+                            static_cast<uint32_t>(Copy->Image->Format),
+                            Aspect,
+                            Copy->Level,
+                            Copy->Region.extent.width,
+                            Copy->Region.extent.height,
+                            Copy->Pitch);
+                    }
                     Pending = false;
                     break;
                 }

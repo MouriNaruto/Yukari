@@ -121,7 +121,16 @@
     <_CtsGroup Include="renderpasses" List="renderpasses" Requires="Core11"
                Pattern="renderpass[12]\.dedicated_allocation\..+"
                Replace=".dedicated_allocation." With=".suballocation."
-               Count="5408" />
+               Count="7646" />
+    <!-- Match the same allocation, format, operations and sample count. -->
+    <_CtsGroup Include="renderpasses" List="renderpasses" Count="4476"
+               Requires="Core11"
+               Pattern="(renderpass[12]\.(?:suballocation|
+                        dedicated_allocation)\.formats\..+?)
+                        (?:_use_input_aspect(?:_depth_read_only|
+                        _stencil_read_only)?|_depth_read_only|
+                        _stencil_read_only)(_ms)?"
+               Like="renderpasses.$1$2" />
     <!-- LoadStoreTest honors tiling even for single-layer views. Only
          optimal images have STORAGE_IMAGE. Texels use the buffer bits. -->
     <_CtsGroup Include="image.load_store.with_format" List="image/load-store"
@@ -151,6 +160,16 @@
                         relaxed_block(_instance_array)?(_comp_access)?
                         (_store_cols)?|
                         random\.relaxed\.\d+" Count="116" />
+    <!-- All memory types are device-local. Workgroup variables have no
+         allocation despite the nonlocal label in the factory. -->
+    <_CtsGroup Include="memory_model" List="memory-model" Count="36"
+               Requires="Core11,Spirv13,StorageBuffers,StorageImages,
+                         StorageAtomics"
+               Pattern="(message_passing|write_after_read)\.core11\.u32\.
+                        coherent\.fence_fence\.atomicwrite\.(device|workgroup)\.
+                        payload_(local\.(buffer|image)|nonlocal\.workgroup)\.
+                        guard_(local\.(buffer|image)|nonlocal\.workgroup)
+                        \.comp" />
     <_CtsGroup Include="ssbo.unsized_array_length" List="ssbo"
                Requires="Core11,StorageBuffers" Count="4"
                Pattern="float_(no_)?offset_(explicit|whole)_size" />

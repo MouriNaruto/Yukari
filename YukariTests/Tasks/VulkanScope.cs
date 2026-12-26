@@ -28,6 +28,8 @@ namespace Yukari.Tests
             StringComparer.Ordinal);
         private readonly Dictionary<string, (int Standard, int Wide)> Limits =
             new Dictionary<string, (int, int)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> CoreFormats =
+            new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> PromotedFormats =
             new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> Parameters =
@@ -89,13 +91,22 @@ namespace Yukari.Tests
                 var Text = Read(Headers, File);
                 if (File == "vulkan_core.h")
                 {
-                    foreach (Match Format in Regex.Matches(Text,
-                        @"\bVK_FORMAT_(\w+)\s*=\s*(10001560\d\d),"))
+                    var Enumeration = Declaration(Text,
+                        @"enum VkFormat\s*\{([^}]+)\}");
+                    foreach (Match Format in Regex.Matches(
+                        Enumeration.Groups[1].Value,
+                        @"\bVK_FORMAT_(\w+)\s*=\s*(\d{1,3}|10001560\d\d),"))
                     {
-                        PromotedFormats.Add(
+                        int Value = int.Parse(Format.Groups[2].Value);
+                        var Table = Value < 1000156000 ?
+                            CoreFormats : PromotedFormats;
+                        Table.Add(
                             Format.Groups[1].Value.ToLowerInvariant(),
-                            int.Parse(Format.Groups[2].Value));
+                            Value);
                     }
+                    Check(CoreFormats.Values.OrderBy(Value => Value)
+                        .SequenceEqual(Enumerable.Range(0, 185)),
+                        "Unexpected Vulkan 1.0 format enumeration.");
                     Check(PromotedFormats.Values.OrderBy(Value => Value)
                         .SequenceEqual(Enumerable.Range(1000156000, 34)),
                         "Review Vulkan 1.1 format enumerants.");
@@ -505,11 +516,13 @@ namespace Yukari.Tests
             internal readonly string[] InstanceExtensions;
             internal readonly string[] DeviceExtensions;
             internal readonly Dictionary<string, bool> Features;
+            internal readonly IReadOnlyDictionary<string, int> CoreFormats;
             internal readonly IReadOnlyDictionary<string, int> PromotedFormats;
 
             internal Profile(VulkanScope Scope, int Mask, string[] Cases)
             {
                 this.Cases = Cases;
+                CoreFormats = Scope.CoreFormats;
                 PromotedFormats = Scope.PromotedFormats;
                 string[] Names(string Kind) => Scope.Extensions
                     .Where(Item => Item.Value == Kind)

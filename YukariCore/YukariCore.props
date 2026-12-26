@@ -69,6 +69,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)BufferArrays.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)AtomicOrder.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)OrderedGroups.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)PairedLanes.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)LaneState.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)PhaseStorage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Checkpoints.h" />

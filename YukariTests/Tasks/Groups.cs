@@ -216,31 +216,257 @@ namespace Yukari.Tests
                 "Incorrect workgroup execution, replay or readback.");
         }
 
+        private int[] CheckFencePrograms(
+            string[] Resources,
+            int Side,
+            bool Message,
+            bool Native)
+        {
+            string Guard = Resources[1];
+            int Lanes = Side * Side;
+            string Local = $"{Side},{Side},1";
+            int Images = Resources.Count(Item => Item == "image");
+            int Shared = Resources.Count(Item => Item == "workgroup");
+            int Barriers = Shared == 0 ? 0 : 1;
+            int Outputs = Resources.Length - Shared;
+            string Atomics = Guard == "buffer" ? "0 2 0" :
+                Guard == "image" ? "0 0 2" : "2 0 0";
+            string Plan = Synchronization(Atomics + $" {Barriers} " +
+                (Outputs == 1 ? "0" : "1"));
+
+            // Native UAVs and paired workers can both have a validated
+            // serial program in reserve. Require the actual dispatch path.
+            bool Paired = !Native && Outputs > 1;
+            int Programs = Outputs > 1 ? 2 : 1;
+            bool Retry = Model == "5_0" && Outputs == 1 && !Native;
+            int Attempts = Programs + (Retry ? 1 : 0);
+            string Shader = $"Compute profile={Profile} verified local=" +
+                Local + " storage=1 " + (Points ? "scatter=1 " : "");
+            // R32_UINT clears use a typed pixel shader of their own.
+            int Clears = Images == 0 ? 0 : 1;
+            int Streams = Points ? Programs : 0;
+            Check(StorageShaders == Programs &&
+                Count("SM5 shared atomics removed: GPU replay" + End) ==
+                    (Retry ? 1 : 0) &&
+                Count("Specialization id=0 bits=" + Side + End) ==
+                    3 * Attempts &&
+                Count("Specialization id=1 bits=8" + End) == Attempts &&
+                Line(Shader + "phases=" + (Native || Paired ? 0 : 1)) &&
+                VertexShaders == Clears && PixelShaders == Streams + Clears &&
+                Count($"Graphics profile=ps_{Model} verified bindings=0" +
+                    End) == Streams &&
+                Count($"Graphics profile=ps_{Model} verified bindings=1" +
+                    End) == Clears &&
+                (!Points || Count($"Graphics profile={Worker} verified ") ==
+                    Programs),
+                "Missing fence specialization or reflected shader stages.");
+            if (Native)
+            {
+                Check(Model == "5_0" && !Points && Images == 0 &&
+                    Line($"SM5 native {Plan} uavs={Outputs}") &&
+                    Line($"DXBC {Worker} threads={Local} " +
+                        $"uavMask={(1 << Outputs) - 1} " +
+                        $"barriers={2 + Barriers} interlocked=2") &&
+                    Count($@"DXBC {Worker} shared=g\d+ bytes=" +
+                        Lanes * 4 + End) == Shared &&
+                    Count("SM5 alias replay ready local=" + Local + End) ==
+                        Programs - 1 && (Programs == 1 ||
+                            (Line(Shader + "phases=1") && Line("SM4 ordered " +
+                                Plan + $" lanes={Lanes} batch=1"))),
+                    "Missing native fence or atomic UAVs.");
+            }
+            else
+            {
+                Check(Line($"SM4 ordered {Plan} lanes={Lanes} batch=" +
+                    (Paired ? 1 : 0)) && Line(Shader + "phases=1") &&
+                    (!Paired || Line("Paired storage " + Plan)),
+                    "Missing ordered fence program or storage partition.");
+                if (!Paired)
+                {
+                    CheckBank(Lanes * 2);
+                    Check(Line($@"DXBC {Worker} indexable=x\d+ rows={Lanes} " +
+                        "components=4") && Line("SM4 private values=" +
+                        (Message ? 5 : 4) + " packedRows=2 scratch=0 lanes=" +
+                        Lanes),
+                        "Missing private state across the shared barrier.");
+                }
+            }
+
+            // Reflection orders buffers before images, not necessarily in
+            // descriptor binding order. Check each binding before using that
+            // order for masks and the number of writes to each output.
+            var Slots = All(@"SM4 descriptor set=0 binding=([012]) " +
+                @"element=0 type=([37])" + End).Cast<Match>().ToArray();
+            var Order = Slots.Take(Outputs).Select(Item => Number(Item, 1))
+                .ToArray();
+            Check(Slots.Length == Outputs * Attempts &&
+                Order.Distinct().Count() == Outputs &&
+                Slots.Select((Item, Index) => Number(Item, 1) ==
+                    Order[Index % Outputs] && Resources[Number(Item, 1)] ==
+                    (Number(Item, 2) == 3 ? "image" : "buffer")).All(V => V),
+                "Incorrect payload, guard or flag bindings.");
+            return Order;
+        }
+
         private void CheckFence()
         {
-            int Values = Name.Contains(".message_passing.") ? 5 : 4;
-            CheckBank(1458);
-            Check(Line(
-                $@"DXBC {Worker} indexable=x\d+ rows=729 components=4") &&
-                Line(
-                    $"SM4 private values={Values} packedRows=2 scratch=0 lanes=729") &&
-                Count("Specialization id=0 bits=27" + End) == 3 &&
-                Line("Specialization id=1 bits=8") &&
-                Line(
-                    @"Compute profile=\w+ verified local=27,27,1 storage=1 (scatter=1 )?phases=1"),
-                "Missing fence specialization, bank or lane state.");
-            var Native = Points ? DrawGrid("8,8,1", 64, 0, true) :
-                "Dispatch groups=8,8,1 first=0 logical=8 plane=0/1 planes=1 stripes=1" + Then + Event;
-            string Path = Prefix +
-                "Compute output set=0 binding=2 bytes=186624" + Then +
-                Work + "8,8,1 passes=1 batch=0" + Then + Native + Then +
-                    Readback + 186624 + End;
-            var Parts = Regex.Split(Text, Prefix + Submit + 50 + End);
-            Check(Parts.Length == 5 && StorageReads == 200 && Calls == 200 &&
-                Submitted == 200 && StorageShaders == 1 &&
-                Parts.Take(4).All(Part => Regex.Matches(Part,
-                    Path).Count == 50),
-                "Incomplete fence submissions, completion or flag readback.");
+            var Parts = Name.Split('.');
+            var Resources = new[] { Parts[10], Parts[12], "buffer" };
+            bool Message = Parts[2] == "message_passing";
+            bool Native = Has("D3D11 native UAVs=");
+            int Side = Model == "5_0" ? 31 : 27;
+            int Lanes = Side * Side;
+            int Width = Side * 8;
+            int Words = Width * Width;
+            int Bytes = Words * 4;
+            var Order = CheckFencePrograms(Resources, Side, Message, Native);
+            int Outputs = Order.Length;
+            int Passes = Native ? 1 : Outputs;
+            bool Paired = Passes > 1;
+            int Images = Resources.Count(Item => Item == "image");
+            string Size = " bytes=" + Bytes;
+            string Fill = "Transfer Fill source=0 destination=0" + Size;
+            string Image = $" format=98 width={Width} height={Width} " +
+                "pitch=" + Width * 4;
+            string View = "Compute image view type=1 first=0 layers=1 " +
+                $"base=0 planes=1 stride={Bytes} read=";
+            string Clear = "Integer clear format=98 level=0 bits=00000000";
+            string Triangle = Api + " draw vertices=3 " + Normal;
+            // The barrier drains all preceding transfers, not each clear
+            // individually. An image transition also drains the flag fill.
+            string Last = Resources.Take(2).LastOrDefault(
+                Item => Item != "workgroup");
+            string Local = "Transfer path source=inline destination=local" +
+                Size;
+            int Fills = (Last == "buffer" ? 200 : 0) +
+                (Images != 0 || Last == null ? 1 : 0);
+            Check(Count(Local + Then + Event + End) == Fills &&
+                Count(Clear + Then + Triangle + End) == 200 * Images &&
+                Count(Triangle + Then + Event + End) ==
+                    (Last == "image" ? 200 : 0) &&
+                Count(Api + " image read" + Image + Then + Event + Then +
+                    View + 1 + End) == 200 * Images &&
+                Count(Api + " image upload" + Image + Then + Event + Then +
+                    View + 0 + End) == 200 * Images,
+                "Missing fence image clear, download or publication.");
+            var Round = new List<string>();
+            foreach (string Kind in Resources.Take(2))
+            {
+                if (Kind == "image")
+                {
+                    Round.Add("Clear format=98 mip=0 slice=4294967295 " +
+                        $"aspect=1 rect=0,0,{Width}x{Width} draw=1");
+                    Round.Add(Clear);
+                    Round.Add(Triangle);
+                }
+                else if (Kind == "buffer")
+                {
+                    Round.Add(Fill);
+                }
+            }
+            for (int I = 0; I < Outputs; ++I)
+            {
+                int Binding = Order[I];
+                if (Native)
+                {
+                    Round.Add($"Compute UAV u{I} set=0 binding={Binding}" +
+                        Size);
+                }
+                else if (Resources[Binding] == "image")
+                {
+                    Round.Add(Api + " image read" + Image);
+                    Round.Add(View + 1);
+                }
+                else if (Binding != 2)
+                {
+                    Round.Add($"Storage input binding={Binding} offset=0 " +
+                        "whole=0" + Size);
+                }
+            }
+            if (Paired)
+            {
+                Round.Add($"Compute inputs={Outputs - 1} push=0 " +
+                    $"aliases={Outputs - 1} lanes=1 scatter=" +
+                    (Points ? 1 : 0));
+            }
+            string Output = $"Compute output set=0 binding={Order[0]}" + Size;
+            string Grid = Work + $"8,8,1 passes={Passes} batch=0";
+            Round.Add(Output);
+            Round.Add(Grid);
+            string Path = Output + Then + Grid;
+            if (Native)
+            {
+                Path += Then + "D3D11 native UAVs=" + Outputs;
+            }
+            // A center invocation observes its own guard. In the device
+            // domain the full grid is even and there are no such centers.
+            bool Global = Parts[8] == "device" && Outputs == 3;
+            int Published = Global ? Words / 2 : (Lanes + 1) / 2 * 64;
+            for (int I = 0; I < Passes; ++I)
+            {
+                if (Paired)
+                {
+                    Path += Then + $"Compute replay pass={I} mask={1 << I}" +
+                        Size;
+                }
+                int Written = Order[I] == 2 ? 0 : Order[I] == 0 && !Message ?
+                    Published : Words;
+                Path += Then + (Points ?
+                    DrawGrid("8,8,1", Paired ? Words : 64, Written, true) :
+                    "Dispatch groups=8,8,1 first=0 logical=8 " +
+                    "plane=0/1 planes=1 stripes=1" + Then + Event);
+                Path += Then + Readback + (Paired ? Bytes * 2 : Bytes);
+            }
+            if (Native)
+            {
+                for (int I = 1; I < Outputs; ++I)
+                {
+                    Path += Then + $"D3D11 additional UAV u{I} readback" + Size;
+                }
+            }
+            if (Paired)
+            {
+                Path += Then + "Compute storage passes=" + Outputs;
+                Round.Add("Compute storage passes=" + Outputs);
+            }
+            for (int I = 0; I < Images; ++I)
+            {
+                Round.Add(Api + " image upload" + Image);
+                Round.Add(View + 0);
+            }
+            var Expected = new List<string> { Fill };
+            for (int Batch = 0; Batch < 4; ++Batch)
+            {
+                for (int I = 0; I < 50; ++I)
+                {
+                    Expected.AddRange(Round);
+                }
+                if (Batch == 3)
+                {
+                    Expected.Add("Transfer Copy source=0 destination=0" + Size);
+                    Expected.Add("Transfer path source=local " +
+                        "destination=visible" + Size);
+                }
+                Expected.Add(Submit + 50);
+            }
+            string Copy = "Transfer path source=local destination=visible" +
+                Size + Then + Api + " CopySubresourceRegion" + Size + Then +
+                Event + Then + Api + " staging readback" + Size;
+            Check(Node["Result"].InnerText == "Pass" &&
+                !Messages.Any(Item => Item.StartsWith("Failed invocation: ",
+                    StringComparison.Ordinal) || Item.StartsWith(
+                        "Total Errors: ", StringComparison.Ordinal)),
+                "Missing or inconsistent fence comparison result.");
+            Check(Submitted == 200 && Calls == 200 * Passes &&
+                StorageReads == Calls && Count(Path + End) == 200 &&
+                Count(Local + End) == 1 + 200 * (Outputs - Images - 1) &&
+                Sequence("Transfer (Fill |Copy |path source=local )|" +
+                    "Clear format=|Integer clear |Storage input |Compute " +
+                    "(inputs=|UAV |output |work |image view |" +
+                    "storage passes=|submit )|" + Api +
+                    " (image (read|upload) |draw vertices=)", Expected) &&
+                Line(Copy + Then + Submit + 50),
+                "Incomplete fence execution, publication or flag copy.");
         }
 
         private void CheckSubgroup()

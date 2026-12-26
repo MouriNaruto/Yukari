@@ -1489,7 +1489,11 @@ VkResult Yukari::GetComputeBindings(
                 }
                 // Delay publication of a read/write binding until every
                 // other output has consumed the same input snapshot.
-                if (N + 1 < Bindings.Passes && !Bindings.Snapshot[N])
+                // Paired execution reserves a larger snapshot with conflict
+                // flags for every pass after the grid has been validated.
+                if (!Pipeline.Paired &&
+                    N + 1 < Bindings.Passes &&
+                    !Bindings.Snapshot[N])
                 {
                     Bindings.Snapshot[N].reset(
                         new (std::nothrow) uint8_t[View.Bytes]);
@@ -1564,6 +1568,17 @@ VkResult Yukari::BindResources(
             Image->Layouts[Target.Level] != Ref.layout ||
             (Image->Volume && View->FirstLayer + State.ViewIndex !=
                 Target.Slice))
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
+        // The descriptor selects one aspect. Both render pass APIs may
+        // further restrict which aspects are available to this input.
+        auto Aspects = State.Pass->InputAspects[Source.Image];
+        VkImageAspectFlags Aspect = !Image->Depth() ?
+            VK_IMAGE_ASPECT_COLOR_BIT :
+            View->Image->Format == VK_FORMAT_R32_UINT ?
+            VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (Aspects && !(Aspects & Aspect))
         {
             return VK_ERROR_DEVICE_LOST;
         }
@@ -1660,8 +1675,12 @@ VkResult Yukari::BindResources(
             return Result;
         }
         Constants.Attachments[N] = Read.Sample;
-        Trace("Subpass input index=%u attachment=%u t%u", Source.Image,
-            Ref.attachment, FirstAttachment + N);
+        Trace(
+            "Subpass input index=%u attachment=%u t%u aspect=%u",
+            Source.Image,
+            Ref.attachment,
+            FirstAttachment + N,
+            Aspect);
     }
     // Array and depth projections can draw and clear native state. Finish
     // them before binding any constant buffers or read-only resources.

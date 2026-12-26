@@ -15,7 +15,7 @@
 #include "Integer16.h"
 #include "TileExchange.h"
 #include "PhaseLoops.h"
-#include "OrderedGroups.h"
+#include "PairedLanes.h"
 #include "WorkgroupMemory.h"
 #include "ComputeSelections.h"
 #include "VectorComponents.h"
@@ -1639,10 +1639,20 @@ namespace
                 Yukari::Trace("Unsupported composite storage copy");
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
+            if (Pipeline.Paired &&
+                (!Order.Eligible ||
+                    !Order.BufferFence ||
+                    Order.Loop ||
+                    Order.Private ||
+                    LocalCalls ||
+                    Subgroups))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
             bool Packed = false;
             bool Fenced = Order.BufferFence && Order.Barriers &&
                 !Order.Shared && !Order.Storage && !Order.Images && !Subgroups;
-            if (Order.Workgroup && (!Native || Fenced))
+            if (Order.Workgroup && !Pipeline.Paired && (!Native || Fenced))
             {
                 spirv_cross::CompilerHLSL Original(Words);
                 Original.set_entry_point(Stage.pName,
@@ -2066,6 +2076,7 @@ namespace
                 }
                 Pipeline.CanStripe = false;
                 Pipeline.NativeGroups = true;
+                Pipeline.NativeSharedAtomics = Order.Shared != 0;
                 if (!Yukari::NativeBarriers(Source, Order.BufferFence) ||
                     !Yukari::LowerBufferAccess(Source, Slots, Count, Pipeline,
                         false) || !Pipeline.Storage)
@@ -2156,14 +2167,36 @@ namespace
                     return Result;
                 }
             }
-            if ((Packed || Order.Required || Replay) &&
+            if (Pipeline.Paired)
+            {
+                for (uint32_t Index = 0; Index < Count; ++Index)
+                {
+                    if (Slots[Index].Half)
+                    {
+                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    }
+                }
+                if (Private || Count < 2 ||
+                    !Yukari::GroupPhases::PairLanes(
+                        Source,
+                        Pipeline,
+                        Order,
+                        Count))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+            }
+            else if ((Packed || Order.Required || Replay) &&
                 !Yukari::GroupPhases::Schedule(Source, Pipeline, Order, Count,
                     &Compiler, Subgroups ? &Compiler.Program : nullptr))
             {
                 Yukari::Trace("Unsupported ordered execution");
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            if (Pipeline.Ordered && !Point && !Pipeline.CheckpointWords)
+            if (Pipeline.Ordered &&
+                !Pipeline.Paired &&
+                !Point &&
+                !Pipeline.CheckpointWords)
             {
                 Yukari::GroupPhases::LaneState::ClearRows(Source, Pipeline);
             }
@@ -2202,11 +2235,14 @@ namespace
             }
             // CS4 supports native reductions but restricts shared writes to
             // SV_GroupIndex. Both paths can serialize a shared permutation.
-            Pipeline.GroupPhases = Pipeline.Ordered || (Phases &&
-                (!TryPhases || !LocalCalls) &&
+            Pipeline.GroupPhases = Pipeline.Ordered ? !Pipeline.Paired :
+                Phases && (!TryPhases || !LocalCalls) &&
                 Yukari::GroupPhases::Lower(Source, Pipeline, Comparisons,
-                    Point));
-            if (Phases && !Pipeline.GroupPhases && Pipeline.Storage &&
+                    Point);
+            if (Phases &&
+                !Pipeline.Ordered &&
+                !Pipeline.GroupPhases &&
+                Pipeline.Storage &&
                 !Pipeline.ImageOutput)
             {
                 Independent = Yukari::GroupPhases::TileExchange().Lower(
@@ -2222,8 +2258,12 @@ namespace
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            if (!Independent && !Pipeline.GroupPhases && Order.Eligible &&
-                Pipeline.Storage && !Pipeline.ImageOutput)
+            if (!Independent &&
+                !Pipeline.Ordered &&
+                !Pipeline.GroupPhases &&
+                Order.Eligible &&
+                Pipeline.Storage &&
+                !Pipeline.ImageOutput)
             {
                 Yukari::GroupPhases::Schedule(Source, Pipeline, Order, Count);
             }
@@ -2242,7 +2282,22 @@ namespace
                 Yukari::Trace("Unsupported checkpoint storage");
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
-            if (Point && !Independent && !Pipeline.GroupPhases)
+            if (Pipeline.Paired)
+            {
+                if (Pipeline.Lanes != 1 || !Pipeline.MaskedStores)
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                Yukari::Trace(
+                    "Paired storage sharedAtomics=%u bufferAtomics=%u "
+                    "imageAtomics=%u barriers=%u storageFence=%u",
+                    Order.Shared,
+                    Order.Storage,
+                    Order.Images,
+                    Order.Barriers,
+                    Order.BufferFence ? 1u : 0u);
+            }
+            else if (Point && !Independent && !Pipeline.GroupPhases)
             {
                 Yukari::Trace("Unsupported workgroup synchronization");
                 return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -2325,7 +2380,43 @@ static VkResult BuildComputePipeline(VkDevice Device, VkPipelineCache Cache,
             return Result;
         }
     }
-    return ::CompilePipeline(Device, Cache, Info, Pipeline);
+    auto Result = ::CompilePipeline(Device, Cache, Info, Pipeline);
+    // A single group per batch requires a complete readback of every
+    // output at each group boundary. Keep the validated ordered program
+    // when the partition is unavailable or a later dispatch rejects it.
+    if (Result == VK_SUCCESS &&
+        Pipeline.OrderedBatch == 1 &&
+        Pipeline.MaskedStores &&
+        !Pipeline.JournalBytes &&
+        !Pipeline.CheckpointWords &&
+        Pipeline.Lanes == 1)
+    {
+        VkPipeline_T Trial;
+        Trial.Paired = true;
+        auto Status = ::CompilePipeline(Device, Cache, Info, Trial);
+        if (Status == VK_SUCCESS && Trial.Paired)
+        {
+            try
+            {
+                Trial.Replay = std::make_shared<VkPipeline_T>(
+                    std::move(Pipeline));
+                Pipeline = std::move(Trial);
+            }
+            catch (std::bad_alloc const&)
+            {
+                // The original pipeline is still usable.
+            }
+        }
+        else if (Status != VK_SUCCESS &&
+            Status != VK_ERROR_FEATURE_NOT_PRESENT &&
+            Status != VK_PIPELINE_COMPILE_REQUIRED &&
+            Status != VK_ERROR_OUT_OF_HOST_MEMORY &&
+            Status != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+        {
+            return Status;
+        }
+    }
+    return Result;
 }
 
 // Keep one fully validated program per device. Native shader references are
