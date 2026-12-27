@@ -63,6 +63,87 @@ namespace Yukari
         }
     };
 
+    // Repeated additions of the same SSA value are a multiply and an add
+    // modulo 2^32. Leave the last addition intact: only the intermediates
+    // proven to have no other uses or decorations can be reassociated.
+    inline size_t FoldUnsignedAdds(
+        uint32_t const* Words,
+        size_t Count,
+        size_t Start,
+        std::vector<uint8_t>& Occurrences,
+        std::vector<uint32_t>& Constants,
+        std::vector<uint32_t>& Output)
+    {
+        constexpr uint32_t Width = 5;
+        constexpr uint32_t Add = (Width << 16) | spv::OpIAdd;
+        auto First = Words + Start;
+        auto Second = First + Width;
+        if (Count - Start < 4 * Width ||
+            Second[0] != Add ||
+            First[2 * Width] != Add ||
+            First[3 * Width] != Add)
+        {
+            return 0;
+        }
+        auto Step = Second[3] == First[2] ? Second[4] : Second[3];
+        if (Step != First[3] && Step != First[4])
+        {
+            return 0;
+        }
+        if (Occurrences.empty())
+        {
+            // Counting literals as possible references can only shorten a
+            // chain. Saturate after the definition and one use.
+            Occurrences.resize(Words[3]);
+            for (size_t I = 5; I < Count; ++I)
+            {
+                auto Id = Words[I];
+                if (Id < Occurrences.size() && Occurrences[Id] < 3)
+                {
+                    ++Occurrences[Id];
+                }
+            }
+        }
+        size_t Offset = Start;
+        uint32_t Sum = 0;
+        while (Count - Offset >= 2 * Width)
+        {
+            auto Current = Words + Offset;
+            auto Next = Current + Width;
+            auto Id = Current[2];
+            if (!Id ||
+                Id >= Occurrences.size() ||
+                Occurrences[Id] != 2 ||
+                Next[0] != Add ||
+                Next[1] != First[1] ||
+                !((Next[3] == Id && Next[4] == Step) ||
+                    (Next[3] == Step && Next[4] == Id)))
+            {
+                break;
+            }
+            Sum = Id;
+            Offset += Width;
+        }
+        auto Terms = static_cast<uint32_t>((Offset - Start) / Width);
+        if (Terms < 3)
+        {
+            return 0;
+        }
+
+        // Reuse two private result IDs without increasing the module bound.
+        auto Type = First[1];
+        auto Factor = First[2];
+        auto Product = Second[2];
+        auto Base = First[3] == Step ? First[4] : First[3];
+        Constants.insert(Constants.end(), {
+            (4u << 16) | spv::OpConstant, Type, Factor, Terms });
+        Output.insert(Output.end(), {
+            (5u << 16) | spv::OpIMul, Type, Product, Step, Factor,
+            Add, Type, Sum, Base, Product });
+        Trace("Unsigned additions folded=%u", Terms);
+        return Offset - Start;
+    }
+
     // FXC emits X3556 for signed integer division and modulus. Keep /WX and
     // use unsigned magnitudes, including for INT_MIN. Restore the sign of
     // the quotient (SDiv), dividend (SRem), or divisor (SMod) as specified.
@@ -76,6 +157,8 @@ namespace Yukari
         }
         uint32_t Standard = 0;
         SmoothEdges Edges;
+        std::vector<uint8_t> Occurrences;
+        std::vector<uint32_t> Factors;
         // Narrowing preserves the original type IDs when widening SSA
         // registers. Match the actual operand type, not the last signed
         // declaration: both int and a widened short can now have width 32.
@@ -128,6 +211,25 @@ namespace Yukari
                 Code[4] == GLSLstd450SmoothStep &&
                 Edges.Equal(Code[5], Code[6]);
             Edges.Observe(Op, Code, Length);
+            if (Functions &&
+                Op == spv::OpIAdd &&
+                Length == 5 &&
+                Unsigned &&
+                Code[1] == Unsigned)
+            {
+                auto Folded = FoldUnsignedAdds(
+                    Words,
+                    Count,
+                    Offset - Length,
+                    Occurrences,
+                    Factors,
+                    Output);
+                if (Folded)
+                {
+                    Offset += Folded - Length;
+                    continue;
+                }
+            }
             if (Op == spv::OpExtInstImport && Length == 6 &&
                 !::memcmp(Code + 2, "GLSL.std.450", sizeof("GLSL.std.450")))
             {
@@ -745,6 +847,13 @@ namespace Yukari
             Output.insert(Output.end(), {
                 ((3u + Width) << 16) | Build, Code[1], Code[2] });
             Output.insert(Output.end(), Values, Values + Width);
+        }
+        if (!Factors.empty())
+        {
+            Output.insert(
+                Output.begin() + Functions,
+                Factors.begin(),
+                Factors.end());
         }
         Output[3] = Next;
         return Output;

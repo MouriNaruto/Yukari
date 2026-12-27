@@ -1,7 +1,8 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <!-- The driver declarations select capabilities. These rules describe the
-       prerequisites of the pinned Khronos registrations, not test results.
+  <!-- Requires denotes functionality, not a request to enable an extension.
+       Promoted names use the Vulkan 1.2 core path, including feature checks.
+       Keep actual extension enumeration separate from these prerequisites.
        Like (or Replace/With) requires an applicable sibling registration.
        This preserves its format, stage, allocation and queue requirements
        even when that sibling itself depends on another capability.
@@ -9,50 +10,64 @@
        Patterns ignore whitespace and match the entire registration suffix. -->
   <ItemGroup>
     <_CtsExtension Include="VK_KHR_get_physical_device_properties2;
-                            VK_KHR_device_group_creation;VK_KHR_surface"
-                   Kind="Instance" />
+                            VK_KHR_device_group_creation"
+                   Kind="Instance" Promoted="1.1" />
+    <_CtsExtension Include="VK_KHR_surface" Kind="Instance" />
     <_CtsExtension Include="VK_KHR_win32_surface" Kind="Instance"
                    Depends="VK_KHR_surface" />
     <_CtsExtension Include="VK_KHR_swapchain" Kind="Device"
                    Depends="VK_KHR_surface" />
     <_CtsExtension Include="VK_KHR_multiview" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
-                   Feature="multiview" />
+                   Promoted="1.1" Feature="multiview" />
     <_CtsExtension Include="VK_KHR_create_renderpass2" Kind="Device"
-                   Depends="VK_KHR_multiview" />
-    <_CtsExtension Include="VK_KHR_draw_indirect_count" Kind="Device" />
+                   Promoted="1.2" Depends="VK_KHR_multiview" />
+    <_CtsExtension Include="VK_KHR_draw_indirect_count" Kind="Device"
+                   Promoted="1.2" Feature="drawIndirectCount" />
     <_CtsExtension Include="VK_KHR_driver_properties" Kind="Device"
+                   Promoted="1.2"
                    Depends="VK_KHR_get_physical_device_properties2" />
     <_CtsExtension Include="VK_KHR_timeline_semaphore" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
-                   Feature="timelineSemaphore" />
+                   Promoted="1.2" Feature="timelineSemaphore" />
     <_CtsExtension Include="VK_KHR_shader_subgroup_extended_types"
-                   Kind="Device" Feature="shaderSubgroupExtendedTypes" />
+                   Kind="Device" Promoted="1.2"
+                   Feature="shaderSubgroupExtendedTypes" />
     <_CtsExtension Include="VK_EXT_host_query_reset" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
-                   Feature="hostQueryReset" />
+                   Promoted="1.2" Feature="hostQueryReset" />
     <_CtsExtension Include="VK_EXT_pipeline_creation_cache_control"
                    Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
                    Feature="pipelineCreationCacheControl" />
     <_CtsExtension Include="VK_KHR_sampler_mirror_clamp_to_edge"
-                   Kind="Device" />
+                   Kind="Device" Promoted="1.2"
+                   Feature="samplerMirrorClampToEdge" />
   </ItemGroup>
 
   <!-- Core promotions must also work without enabling their KHR names. -->
   <ItemGroup>
-    <_CtsGroup Include="api.info" List="api" Requires="Core12" Count="9"
+    <_CtsGroup Include="api.info" List="api" Requires="Core12" Count="6"
                Pattern="vulkan1p2\.(feature_bits_influence|features|properties|
                         (feature|property)_extensions_consistency)|
-                        vulkan1p2_limits_validation\.general|
-                        get_physical_device_properties2\.features\.
-                        (imageless_framebuffer|uniform_buffer_standard_layout|
-                        separate_depth_stencil_layouts)_features" />
-    <!-- With the promoted structures in the feature chain these two
-         factories perform the individual negative device creations. -->
-    <_CtsGroup Include="api.device_init.create_device_unsupported_features"
+                        vulkan1p2_limits_validation\.general" />
+    <!-- The pinned generated single-structure queries and negative device
+         tests mix one instance's dispatch table with another's physical
+         device. Retain existing regressions, not as core evidence. The
+         promoted chain factories use the same instance throughout. -->
+    <_CtsGroup Include="api.info.get_physical_device_properties2.features"
                List="api" Requires="Core12" Count="2"
+               Pattern="create_device_with_promoted1[12]_structures" />
+    <_CtsGroup Include="api.info.get_physical_device_properties2.features"
+               List="api" Requires="Core12" Count="3" RegressionOnly="true"
+               Pattern="(imageless_framebuffer|uniform_buffer_standard_layout|
+                        separate_depth_stencil_layouts)_features" />
+    <_CtsGroup Include="api.device_init.create_device_unsupported_features"
+               List="api" Requires="Core12" Count="2" RegressionOnly="true"
                Pattern="vulkan1[12]_features" />
+    <_CtsGroup Include="spirv_assembly.instruction.compute.float_controls"
+               List="spirv-assembly" Requires="Core12" Count="1"
+               Pattern="independence_settings\.independence_settings" />
     <_CtsGroup Include="spirv_assembly.instruction" List="spirv-assembly"
                Requires="Core12" Count="6"
                Pattern="compute\.spirv_version\.1_[45]_compute|
@@ -84,7 +99,7 @@
   <!-- Vulkan 1.1 promotions do not require enumerating the old extension
        names. Test zero feature structures as well as refused enables. -->
   <ItemGroup>
-    <_CtsGroup Include="api" List="api" Requires="Core11"
+    <_CtsGroup Include="api" List="api" Requires="Core11" RegressionOnly="true"
                Pattern="(info\.get_physical_device_properties2\.features|
                         device_init\.create_device_unsupported_features)\.
                         (16_bit_storage|protected_memory|
@@ -105,6 +120,12 @@
                List="api" Requires="Core11,OptimalCopies"
                Pattern="(2d_to_3d|3d_to_2d)_(whole|regions|by_layers|by_slices)"
                Count="6" />
+    <!-- The other pinned factories pass a zero source stage mask to
+         vkCmdPipelineBarrier, which requires synchronization2. The view
+         transition uses nonzero stages in both render pass versions. -->
+    <_CtsGroup Include="renderpasses.renderpass1.remaining_array_layers"
+               List="renderpasses" Requires="Core11" Count="1"
+               Pattern="view_transition\.3d_texture_view_transition" />
     <_CtsGroup Include="memory.binding" List="memory" Requires="Core11"
                Pattern="(regular\.(dedicated|overallocated|suballocated)|
                         aliasing\.suballocated)\.(buffer_\d+|image_\d+_\d+)"
@@ -132,7 +153,7 @@
     <!-- The 16-bit arithmetic factory also requires 16-bit SSBO storage.
          The extended types feature alone does not enable those cases. -->
     <_CtsGroup Include="api.info.get_physical_device_properties2.features"
-               List="api" Count="1"
+               List="api" Count="1" RegressionOnly="true"
                Requires="Core11,VK_KHR_shader_subgroup_extended_types"
                Pattern="shader_subgroup_extended_types_features" />
     <_CtsGroup Include="subgroups.basic.compute" List="subgroups"
@@ -351,11 +372,12 @@
                List="pipeline/monolithic/cache"
                Requires="VK_EXT_pipeline_creation_cache_control"
                Pattern="vertex_stage_fragment_stage_externally_synchronized" />
+    <_CtsGroup Include="api.info.get_physical_device_properties2.features"
+               List="api" Requires="VK_KHR_timeline_semaphore" Count="1"
+               RegressionOnly="true" Pattern="timeline_semaphore_features" />
     <_CtsGroup Include="api.info" List="api"
-               Requires="VK_KHR_timeline_semaphore" Count="2"
-               Pattern="get_physical_device_properties2\.features\.
-                        timeline_semaphore_features|
-                        vulkan1p2_limits_validation\.timeline_semaphore" />
+               Requires="VK_KHR_timeline_semaphore" Count="1"
+               Pattern="vulkan1p2_limits_validation\.timeline_semaphore" />
     <_CtsGroup Include="api.external.semaphore" List="api"
                Requires="Core11,VK_KHR_timeline_semaphore" Count="4"
                Pattern="(opaque_fd|opaque_win32(_kmt)?|sync_fd)\.
@@ -385,6 +407,7 @@
                         host_wait_before_signal)|device_host\.misc\.
                         (initial_value|max_difference_value)" Count="9" />
     <_CtsGroup Include="api" List="api" Requires="VK_EXT_host_query_reset"
+               RegressionOnly="true" Count="2"
                Pattern="(info\.get_physical_device_properties2\.features|
                         device_init\.create_device_unsupported_features)\.
                         host_query_reset_features" />
@@ -398,10 +421,12 @@
        queries or timestamps. Indirect draws have a single-draw path. -->
   <ItemGroup>
     <_CtsGroup Include="api" List="api" Requires="VK_KHR_multiview"
+               RegressionOnly="true" Count="2"
                Pattern="(info\.get_physical_device_properties2\.features|
                         device_init\.create_device_unsupported_features)\.
-                        multiview_features|info\.vulkan1p2_limits_validation\.
-                        khr_multiview" Count="3" />
+                        multiview_features" />
+    <_CtsGroup Include="api.info" List="api" Requires="VK_KHR_multiview"
+               Pattern="vulkan1p2_limits_validation\.khr_multiview" Count="1" />
     <_CtsGroup Include="multiview" List="multiview"
                Requires="VK_KHR_multiview"
                Pattern="((clear_attachments|depth|depth_without_fragment_shader|

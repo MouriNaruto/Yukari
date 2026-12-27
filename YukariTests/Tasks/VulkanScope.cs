@@ -17,7 +17,12 @@ namespace Yukari.Tests
         internal const int SM40 = 1;
         internal const int SM41 = 2;
         internal const int SM50 = 4;
-        private const int All = SM40 | SM41 | SM50;
+        // One universal queue, the baseline limits and formats, and no
+        // optional feature bits beyond the selected compression family.
+        // Track this floor through the same sibling closure, not a new run.
+        internal const int Minimum12 = 8;
+        private const int Modes = SM40 | SM41 | SM50;
+        private const int All = Modes | Minimum12;
         private readonly Dictionary<string, int> Capabilities =
             new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> Extensions =
@@ -79,7 +84,7 @@ namespace Yukari.Tests
             Check(Position > 0, "Empty extension table: " + Table);
             Declaration(Source, @"\bCount\s*=\s*ARRAYSIZE\((?:::)?" + Table +
                 @"\)\s*;");
-            Capabilities.Add(Kind + "Extensions", All);
+            Capabilities.Add(Kind + "Extensions", Modes);
         }
 
         private void ReadExtensions(string Directory, string Source,
@@ -135,11 +140,8 @@ namespace Yukari.Tests
             ReadTable(Source, "g_Extensions", "Instance", Names);
             ReadTable(Source, "Extensions", "Device", Names);
             var Features = Read(Directory, "Properties2.cpp");
-            if (Extensions.ContainsKey("VK_KHR_multiview"))
-            {
-                Declaration(Features,
-                    @"maxMultiviewViewCount\s*=\s*Yukari::MaxViews;");
-            }
+            Declaration(Features,
+                @"maxMultiviewViewCount\s*=\s*Yukari::MaxViews;");
             var Rules = Definitions.ToDictionary(Item => Item.ItemSpec,
                 StringComparer.Ordinal);
             KnownExtensions.UnionWith(Rules.Keys);
@@ -148,16 +150,41 @@ namespace Yukari.Tests
                 Check(Rules.TryGetValue(Pair.Key, out var Definition) &&
                     Definition.GetMetadata("Kind") == Pair.Value,
                     $"No CTS scope for {Pair.Value} extension {Pair.Key}");
-                var Dependency = Definition.GetMetadata("Depends");
-                Check(Dependency == "" || Extensions.ContainsKey(Dependency),
-                    Pair.Key + " requires " + Dependency);
+            }
+            foreach (var Definition in Definitions)
+            {
+                var Name = Definition.ItemSpec;
+                var Version = Definition.GetMetadata("Promoted");
+                Check(Version == "" || Version == "1.1" || Version == "1.2",
+                    "Review the core version for " + Name);
+                if (Version == "" && !Extensions.ContainsKey(Name))
+                {
+                    continue;
+                }
                 var Feature = Definition.GetMetadata("Feature");
                 if (Feature.Length != 0)
                 {
                     Declaration(Features, @"\b" + Regex.Escape(Feature) +
                         @"\s*=\s*VK_TRUE\s*;");
                 }
-                Capabilities.Add(Pair.Key, All);
+                // These two promoted features are optional in core 1.2.
+                // Both ICDs support them, but neither defines the minimum.
+                bool Required = Version != "" &&
+                    Feature != "drawIndirectCount" &&
+                    Feature != "samplerMirrorClampToEdge";
+                Capabilities.Add(Name, Required ? All : Modes);
+            }
+            foreach (var Name in KnownExtensions)
+            {
+                var Dependency = Rules[Name].GetMetadata("Depends");
+                if (Dependency != "" && Capabilities.TryGetValue(Name,
+                    out int Mask))
+                {
+                    Check(
+                        Capabilities.TryGetValue(Dependency, out int Bits) &&
+                            (Mask & Bits) == Mask,
+                        Name + " requires " + Dependency);
+                }
             }
         }
 
@@ -175,7 +202,10 @@ namespace Yukari.Tests
                 string Name = Item.Groups[1].Value;
                 Check(CoreFeatures.Contains(Name),
                     "Unknown core feature: " + Name);
-                Capabilities.Add(Name, Wide ? SM41 | SM50 : All);
+                bool Required = Name == "robustBufferAccess" ||
+                    Name == "textureCompressionETC2";
+                Capabilities.Add(Name, Wide ? SM41 | SM50 :
+                    Required ? All : Modes);
             }
             var Rest = Regex.Replace(Body.Remove(Block.Index, Block.Length),
                 Feature, "");
@@ -212,7 +242,8 @@ namespace Yukari.Tests
             Declaration(Source,
                 @"Family\.queueFlags\s*\|=\s*VK_QUEUE_COMPUTE_BIT;");
             Declaration(Source, @"Family\.queueCount\s*=\s*Yukari::MaxQueues;");
-            Capabilities.Add("TwoQueues", Constant("MaxQueues") >= 2 ? All : 0);
+            Capabilities.Add("TwoQueues",
+                Constant("MaxQueues") >= 2 ? Modes : 0);
             Declaration(Source, @"memoryTypes\[Yukari::LazyMemory\]" +
                 @"\.propertyFlags\s*=\s*VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT" +
                 @"\s*\|\s*VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;");
@@ -270,12 +301,9 @@ namespace Yukari.Tests
             var Api = Declaration(Header, @"\bApiVersion\s*=\s*" +
                 @"VK_API_VERSION_1_(\d+)\s*;");
             int Minor = int.Parse(Api.Groups[1].Value);
-            bool Vulkan11 = Minor >= 1;
-            Capabilities.Add("Spirv13", Vulkan11 ? All : 0);
-            int Promoted = Vulkan11 &&
-                Extensions.ContainsKey("VK_KHR_device_group_creation") ?
-                    All : 0;
-            Capabilities.Add("GroupEnumeration", Promoted);
+            Check(Minor == 2, "Review the Vulkan 1.2 core coverage.");
+            Capabilities.Add("Spirv13", All);
+            Capabilities.Add("GroupEnumeration", All);
             var Dispatch = Read(Directory, "Dispatch.cpp");
             foreach (var Command in new[] { "TrimCommandPool",
                 "GetDescriptorSetLayoutSupport", "BindBufferMemory2",
@@ -289,13 +317,22 @@ namespace Yukari.Tests
             {
                 Declaration(Dispatch, @"YukariEntry\(vk" + Command + @"\)");
             }
-            Declaration(Dispatch,
-                @"YukariPromoted\(vkGetPhysicalDeviceImageFormatProperties2\)");
-            Capabilities.Add("Core11", Vulkan11 ? All : 0);
+            foreach (var Query in new[] { "Features", "Properties" })
+            {
+                Declaration(Dispatch,
+                    @"YukariEntry\(vkGetPhysicalDevice" + Query + @"2\)");
+            }
+            foreach (var Query in new[] { "Memory", "QueueFamily", "Format",
+                "ImageFormat", "SparseImageFormat" })
+            {
+                Declaration(Dispatch, @"YukariPromoted\(vkGetPhysicalDevice" +
+                    Query + @"Properties2\)");
+            }
+            Capabilities.Add("Core11", All);
             var Properties = Read(Directory, "Properties2.cpp");
             // Core availability is independent of the extension strings
             // removed by the CTS when creating a Vulkan 1.2 device.
-            Check(Minor >= 2, "Missing Vulkan 1.2 core coverage.");
+            Declaration(Properties, @"Core11\.multiview\s*=\s*VK_TRUE;");
             foreach (var Feature in new[] { "samplerMirrorClampToEdge",
                 "drawIndirectCount", "imagelessFramebuffer",
                 "uniformBufferStandardLayout", "shaderSubgroupExtendedTypes",
@@ -326,27 +363,24 @@ namespace Yukari.Tests
             Declaration(Properties, @"Group\.supportedOperations\s*=\s*" +
                 @"VK_SUBGROUP_FEATURE_BASIC_BIT\s*\|\s*" +
                 @"VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;");
-            Capabilities.Add("ComputeSubgroups", Vulkan11 ? All : 0);
+            Capabilities.Add("ComputeSubgroups", All);
             // The arithmetic reference uses these two mask operations, not
             // the complete, separately advertised BALLOT feature group.
             var Waves = Read(Directory, "Subgroups.h");
             Check(Waves.Contains("OpGroupNonUniformBallotBitExtract") &&
                 Waves.Contains("case OpGroupNonUniformBallot:"),
                 "Review the subgroup arithmetic reference operations.");
-            Capabilities.Add("SubgroupArithmetic", Vulkan11 ? All : 0);
+            Capabilities.Add("SubgroupArithmetic", Modes);
             Declaration(Read(Directory, "FragmentStore.h"),
                 @"VkResult\s+LowerFragmentCounter\(");
-            Capabilities.Add("FragmentCounter", All);
-            if (Extensions.ContainsKey("VK_KHR_multiview"))
-            {
-                var Views = Declaration(Header, @"\bMaxViews\s*=\s*(\d+);");
-                Check(int.Parse(Views.Groups[1].Value) == 6,
-                    "Review the multiview masks and limits.");
-            }
+            Capabilities.Add("FragmentCounter", Modes);
+            var Views = Declaration(Header, @"\bMaxViews\s*=\s*(\d+);");
+            Check(int.Parse(Views.Groups[1].Value) == 6,
+                "Review the multiview masks and limits.");
+            Declaration(Properties, @"maxTimelineSemaphoreValueDifference" +
+                @"\s*=\s*UINT64_MAX;");
             if (Extensions.ContainsKey("VK_KHR_timeline_semaphore"))
             {
-                Declaration(Properties, @"maxTimelineSemaphoreValueDifference" +
-                    @"\s*=\s*UINT64_MAX;");
                 foreach (var Name in new[] { "GetSemaphoreCounterValue",
                     "WaitSemaphores", "SignalSemaphore" })
                 {
@@ -362,7 +396,6 @@ namespace Yukari.Tests
             }
             if (Extensions.ContainsKey("VK_KHR_create_renderpass2"))
             {
-                Check(Vulkan11, "Render pass 2 requires maintenance2.");
                 foreach (var Name in new[] { "CreateRenderPass2",
                     "CmdBeginRenderPass2", "CmdNextSubpass2",
                     "CmdEndRenderPass2" })
@@ -370,8 +403,13 @@ namespace Yukari.Tests
                     Declaration(Dispatch, @"YukariEntry\(vk" + Name + @"KHR\)");
                 }
             }
-            Declaration(Dispatch,
-                @"YukariEntry\(vkEnumeratePhysicalDeviceGroupsKHR\)");
+            Declaration(Dispatch, "\"vkEnumeratePhysicalDeviceGroups\"" +
+                "[^}]*::vkEnumeratePhysicalDeviceGroupsKHR");
+            if (Extensions.ContainsKey("VK_KHR_device_group_creation"))
+            {
+                Declaration(Dispatch,
+                    @"YukariEntry\(vkEnumeratePhysicalDeviceGroupsKHR\)");
+            }
             Declaration(Read(Directory, "Device.cpp"),
                 @"VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO\)\s*" +
                 @"\{[^{}]+Group->physicalDeviceCount\s*>\s*1\b");
@@ -380,7 +418,7 @@ namespace Yukari.Tests
             {
                 Declaration(Dispatch, @"YukariEntry\(vk" + Command + @"\)");
             }
-            Capabilities.Add("SingleDeviceGroup", Promoted);
+            Capabilities.Add("SingleDeviceGroup", All);
             foreach (var Command in new[] { "AcquireNextImage2",
                 "GetDeviceGroupPresentCapabilities",
                 "GetDeviceGroupSurfacePresentModes",
@@ -390,7 +428,7 @@ namespace Yukari.Tests
             }
             Capabilities.Add("GroupPresentation",
                 Extensions.ContainsKey("VK_KHR_win32_surface") &&
-                Extensions.ContainsKey("VK_KHR_swapchain") ? Promoted : 0);
+                Extensions.ContainsKey("VK_KHR_swapchain") ? Modes : 0);
         }
 
         // The incremental-present reference factory does not require the
@@ -669,7 +707,8 @@ namespace Yukari.Tests
             {
                 var Needs = Item.GetMetadata("Requires").Split(',')
                     .Select(Key => Key.Trim()).ToArray();
-                int Mask = All;
+                int Mask = Item.GetMetadata("RegressionOnly") == "true" ?
+                    Modes : All;
                 foreach (var Key in Needs)
                 {
                     if (!Capabilities.TryGetValue(Key, out var Available))
@@ -809,7 +848,8 @@ namespace Yukari.Tests
                     if (Rule.Limit != "")
                     {
                         var Maximum = Limits[Rule.Limit];
-                        Mask &= (Needed <= Maximum.Standard ? SM40 : 0) |
+                        Mask &= (Needed <= Maximum.Standard ?
+                            SM40 | Minimum12 : 0) |
                             (Needed <= Maximum.Wide ? SM41 | SM50 : 0);
                     }
                     if (Mask != 0)

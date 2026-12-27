@@ -163,9 +163,16 @@ namespace
                 Next));
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES:
-            ::SetFloatControls(::ClearProperties<
-                VkPhysicalDeviceFloatControlsProperties>(Next));
+        {
+            using Properties = VkPhysicalDeviceFloatControlsProperties;
+            auto& Info = ::ClearProperties<Properties>(Next);
+            ::SetFloatControls(Info);
+            Yukari::Trace(
+                "Float controls denorm=%u rounding=%u",
+                static_cast<uint32_t>(Info.denormBehaviorIndependence),
+                static_cast<uint32_t>(Info.roundingModeIndependence));
             break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES:
             ::ClearProperties<VkPhysicalDeviceDescriptorIndexingProperties>(
                 Next);
@@ -356,6 +363,11 @@ static void QueryFeatures(
         if (Next == pFeatures->pNext && !Next->pNext)
         {
             Yukari::Trace("Single feature query type=%u", Next->sType);
+        }
+        else if (Next->sType != Core11.sType && Next->sType != Core12.sType)
+        {
+            Yukari::Trace("Chained feature query type=%u",
+                static_cast<uint32_t>(Next->sType));
         }
     }
 }

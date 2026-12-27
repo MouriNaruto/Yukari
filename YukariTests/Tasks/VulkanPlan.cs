@@ -35,6 +35,9 @@ namespace Yukari.Tests
         private const string FloorHash =
             "B61B4FB68D2EE1644347F529B4F16DE96ED35E36D51B0EAD769A4E498798178A";
 
+        private const string Minimum12Hash =
+            "939807AC68D3B054000AD7DDD71B17E69D69FFFE0D2C4F8CE18EF9AE0C65E7C7";
+
         private static string Digest(IEnumerable<string> Values)
         {
             var Bytes = Encoding.ASCII.GetBytes(string.Join("\n", Values) +
@@ -160,6 +163,19 @@ namespace Yukari.Tests
                 Log.LogMessage(MessageImportance.Low, "{0}: {1} registrations",
                     Rule.Prefix, Rule.Count);
             }
+            // An ICD declaration change must not silently shrink the core
+            // obligation, even when a supplemental rule selects the same case.
+            var Required = Extra.Where(Item =>
+                (Item.Value & VulkanScope.Minimum12) != 0);
+            var Minimum = Cases.Concat(Required.Select(Item => Item.Key))
+                .ToArray();
+            var MinimumHash = Digest(Minimum);
+            Files.Check(Minimum.Length == 137761 &&
+                MinimumHash == Minimum12Hash,
+                "Review Vulkan 1.2 floor membership or order: " + MinimumHash);
+            Log.LogMessage(MessageImportance.High,
+                "Vulkan 1.2 without additional extensions: {0} CTS cases; " +
+                "SHA256 {1}", Minimum.Length, MinimumHash);
             var Digests = new List<string>();
             var Plans = new Dictionary<string, VulkanScope.Profile>();
             var Order = (Category[])Enum.GetValues(typeof(Category));
@@ -175,12 +191,14 @@ namespace Yukari.Tests
                 Files.Check(Names.Length > Cases.Count &&
                     Unique.Count == Names.Length,
                     "Missing additions or duplicate cases: " + Model);
+                Files.Check(Minimum.All(Unique.Contains),
+                    "Missing Vulkan 1.2 floor cases: " + Model);
                 var Hash = Digest(Names);
                 Digests.Add(Model + "=" + Hash);
                 Log.LogMessage(MessageImportance.High,
                     "{0}: {1} core + {2} additional = {3} CTS cases; " +
-                    "SHA256 {4}", Model, Cases.Count,
-                    Names.Length - Cases.Count, Names.Length, Hash);
+                    "SHA256 {4}", Model, Minimum.Length,
+                    Names.Length - Minimum.Length, Names.Length, Hash);
                 Plans.Add(Level, new VulkanScope.Profile(Scope, Mask, Names));
 
                 // Preserve plan order within each job. Check the disjoint
@@ -231,7 +249,7 @@ namespace Yukari.Tests
                     "Unexpected Vulkan 1.0 floor.");
                 var Scope = new VulkanScope(DriverSource, Extensions);
                 Log.LogMessage(MessageImportance.High,
-                    "Vulkan 1.0 + ICD extensions: {0}", Scope.Description);
+                    "Vulkan 1.2 ICD extensions: {0}", Scope.Description);
                 Generate(Lines, Scope);
                 SourceFiles = Scope.SourceFiles.ToArray();
                 return true;

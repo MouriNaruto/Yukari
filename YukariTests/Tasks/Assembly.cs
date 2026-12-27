@@ -215,6 +215,26 @@ namespace Yukari.Tests
 
         private void CheckReplay()
         {
+            if (Name == "dEQP-VK.spirv_assembly.instruction.compute." +
+                "spirv_ids_abuse.lots_ids")
+            {
+                // One invocation iterates over all sixteen words. Check the
+                // actual buffers and comparison, not an optimization trace.
+                string[] Buffers =
+                {
+                    "Storage input binding=0 offset=0 whole=1 bytes=64",
+                    "Storage input binding=1 offset=0 whole=1 bytes=64",
+                    "Compute output set=0 binding=2 bytes=64"
+                };
+                string Result = Node["Result"].InnerText;
+                Check(Result == "Output match with expected" &&
+                    Sequence("Storage input binding=|Compute output ", Buffers),
+                    "Missing integer chain inputs, output or comparison.");
+                CheckCompute = true;
+                Submitted = Count(Work);
+                SingleGrid(1, 1, 16, 64);
+                return;
+            }
             var Module = Regex.Match(Name,
                 @"^dEQP-VK\.spirv_assembly\.instruction\.(compute|graphics)\." +
                 @"(?:spirv_version\.1_(\d)_(?:compute|vertex|fragment)|" +

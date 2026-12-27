@@ -10,6 +10,47 @@ namespace Yukari.Tests
 {
     internal sealed partial class Evidence
     {
+        private void CheckPromotedDevice(string Result)
+        {
+            // The pinned factories use the individual structures in reverse
+            // declaration order, not the default device's aggregate query.
+            var Types = Leaf == "create_device_with_promoted11_structures" ?
+                new[]
+                {
+                    1000120000, 1000063000, 1000156004, 1000145001,
+                    1000053001, 1000083000
+                } : new[]
+                {
+                    1000211000, 1000253000, 1000207000, 1000175000,
+                    1000082000, 1000180000, 1000241000, 1000221000,
+                    1000108000, 1000261000, 1000161001, 1000257000,
+                    1000177000
+                };
+            var Instances = All(@"vkCreateInstance api=1\.2 ");
+            Check(Result == "Pass" && Instances.Count >= 2 &&
+                Count("vkCreateDevice queues=") >= 2,
+                "Missing custom instance or promoted device.");
+            string Trace = Text.Substring(Instances[Instances.Count - 1].Index);
+            var Expected = new List<string>
+            {
+                "vkGetPhysicalDeviceFeatures2 core"
+            };
+            foreach (var Type in Types)
+            {
+                Expected.Add("Chained feature query type=" + Type);
+            }
+            Expected.Add("Device robustBufferAccess=1");
+            Expected.Add("vkCreateDevice queues=1 compute=1 swapchain=0 " +
+                "cacheControl=0");
+            Expected.Add("vkGetDeviceQueue family=0 index=0 valid=1");
+            Check(Sequence(
+                "vkGetPhysicalDeviceFeatures2|Chained feature query type=|" +
+                    "Device robustBufferAccess=|vkCreateDevice queues=|" +
+                    "vkGetDeviceQueue ",
+                Expected,
+                Trace), "Missing promoted feature chain, device or queue.");
+        }
+
         private void CheckFeatureRejections()
         {
             // DeviceFeatures chains the two aggregates instead of their
@@ -122,6 +163,10 @@ namespace Yukari.Tests
             {
                 switch (Leaf)
                 {
+                case "create_device_with_promoted11_structures":
+                case "create_device_with_promoted12_structures":
+                    CheckPromotedDevice(Result);
+                    break;
                 case "imageless_framebuffer_features":
                     CheckSupportedFeature(
                         "VkPhysicalDeviceImagelessFramebufferFeatures",
@@ -142,15 +187,23 @@ namespace Yukari.Tests
                     break;
                 }
             }
+            if (Name == "dEQP-VK.spirv_assembly.instruction.compute." +
+                "float_controls.independence_settings.independence_settings")
+            {
+                // This factory queries properties, not a compute pipeline.
+                Check(Result == "Pass" &&
+                    Line("Float controls denorm=2 rounding=2" + Next + Prefix +
+                        @"vkGetPhysicalDeviceProperties2 core api=1\.2\.0"),
+                    "Missing independent float controls query.");
+            }
             if (Starts("ubo.") && Name.Contains(".std430"))
             {
-                Check(Result == "Full white image ok" && Uniforms > 0 &&
-                    VertexShaders > 0 && PixelShaders > 0 &&
-                    Line(Api + " draw vertices=6 instances=1 depth=0 " +
-                        "indexed=1 discard=0") && ColorImage(100, 100) &&
-                    Line("Image to buffer format=37 aspect=1 mip=0 " +
-                        "size=100x100 pitch=400") && Completions >= 2,
-                    "Missing standard uniform block draw or white image.");
+                CheckStandardBlock(Result);
+            }
+            if (Starts("renderpasses.") &&
+                Name.Contains(".remaining_array_layers."))
+            {
+                CheckVolumeTransition(Result);
             }
             if (Starts("api.image_clearing.") &&
                 Leaf.Contains("_separate_layouts_"))
@@ -228,6 +281,96 @@ namespace Yukari.Tests
             {
                 CheckViewMasks(Result);
             }
+        }
+
+        private void CheckStandardBlock(string Result)
+        {
+            // In the pinned generateSingleCompare, component loads omit
+            // non-matrices, mat3 and mat3x2. An array of block instances
+            // still has one scalar, vector or matrix member per instance.
+            bool DeclaredOnly = Is(@"^dEQP-VK\.ubo\." +
+                @"(single|instance_array)_basic_type\.std430\." +
+                @"((low|medium|high)p\.)?(bool|float|u?int|[biu]?vec[234]|" +
+                @"((column|row)_major_)?mat3(x2)?)\." +
+                @"(vertex|fragment|both)_comp_access$");
+            if (DeclaredOnly)
+            {
+                int Slots = Starts("ubo.instance_array_basic_type.") ? 3 : 1;
+                string[] Stages =
+                {
+                    $"Graphics profile=ps_{Model} verified bindings=0",
+                    $"Graphics profile=vs_{Model} verified bindings=0"
+                };
+                Check(Line($"Descriptor layout bindings=1 slots={Slots} " +
+                    "last=0") && Sequence("Graphics profile=", Stages) &&
+                    Uniforms == 0 && !Has("SM4 descriptor set="),
+                    "Unexpected active resources or missing block layout.");
+            }
+            else
+            {
+                int Slots = Count(@"Uniform slot=\d+ bytes=[1-9]\d*" + End);
+                Check(Slots > 0 && Slots == Uniforms &&
+                    Has(@"SM4 descriptor set=0 binding=\d+ element=\d+ " +
+                        "type=6" + End),
+                    "Missing active standard uniform block.");
+            }
+            string[] Work =
+            {
+                Api + " draw vertices=6 instances=1 depth=0 " +
+                    "indexed=1 discard=0",
+                Event,
+                Api + " image read format=37 width=100 height=100 pitch=400",
+                Event,
+                "Image to buffer format=37 aspect=1 mip=0 " +
+                    "size=100x100 pitch=400"
+            };
+            Check(Result == "Full white image ok" && VertexShaders == 1 &&
+                PixelShaders == 1 && Sequence(Api + " (draw |image read )|" +
+                    Event + "|Image to buffer ", Work),
+                "Missing standard uniform block draw or white image.");
+        }
+
+        private void CheckVolumeTransition(string Result)
+        {
+            int Version = Starts("renderpasses.renderpass2.") ? 2 : 1;
+            string Pass = $"Render pass version={Version} " +
+                "subpasses=1 views=0x0";
+            var Expected = new List<string>
+            {
+                Api + " volume format=37 size=1x1x2",
+                Pass,
+                Pass,
+                "Frame extent=1x1 first=0 layers=2 volume=1",
+                "Frame extent=1x1 first=0 layers=1 volume=1"
+            };
+            void Clear(int Slice)
+            {
+                Expected.Add($"Clear format=37 mip=0 slice={Slice} " +
+                    "aspect=1 rect=0,0,1x1 draw=1");
+                Expected.Add(Api + " draw vertices=3 " + Normal);
+            }
+            // The array view clears both slices blue. The second pass
+            // clears only slice zero, first red and then white.
+            Clear(0);
+            Clear(1);
+            Expected.Add(Event);
+            Clear(0);
+            Clear(0);
+            Expected.Add(Event);
+            for (int Slice = 0; Slice < 2; ++Slice)
+            {
+                Expected.Add(Api + " image read format=37 width=1 " +
+                    $"height=1 pitch=4 slice={Slice}");
+                Expected.Add(Event);
+                Expected.Add("Image to buffer format=37 aspect=1 mip=0 " +
+                    "size=1x1 pitch=4");
+            }
+            string Work = "Render pass version=|Frame extent=|Clear format=|" +
+                "Vertex base=|Image to buffer |" + Event + "|" + Api +
+                " (volume |draw |image read )";
+            Check(Leaf == "3d_texture_view_transition" && Result == "Pass" &&
+                Sequence(Work, Expected),
+                "Missing 3D attachment slice, clear, draw or readback.");
         }
 
         private void CheckViewMasks(string Result)
