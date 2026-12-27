@@ -197,6 +197,28 @@ namespace Yukari
             {
                 Op = spv::OpBitcast;
             }
+            // A widened signed min/max starts its exclusive scan at INT_MAX
+            // or INT_MIN. Keep the ordered values in the high half so that
+            // the empty prefix also narrows to the correct signed limit.
+            bool HighHalf = To.Signed &&
+                (Op == spv::OpGroupNonUniformSMin ||
+                    Op == spv::OpGroupNonUniformSMax) &&
+                Length == 6 &&
+                C[4] == spv::GroupOperationExclusiveScan;
+            if (HighHalf)
+            {
+                Words Inputs;
+                for (uint32_t K = 0; K < To.Count; ++K)
+                {
+                    auto V = this->Part(To, C[5], K);
+                    Inputs.push_back(this->Emit(
+                        spv::OpShiftLeftLogical,
+                        To.Scalar,
+                        { V, this->Shift }));
+                }
+                C[5] = this->Next++;
+                this->Join(C[1], C[5], Inputs);
+            }
             auto Raw = this->Next++;
             auto& Code = this->Output;
             Code.insert(Code.end(), { (Length << 16) | Op, C[1], Raw });
@@ -205,7 +227,10 @@ namespace Yukari
             for (uint32_t K = 0; K < To.Count; ++K)
             {
                 auto V = this->Part(To, Raw, K);
-                Values.push_back(this->Extend(To, V));
+                Values.push_back(HighHalf ? this->Emit(
+                    spv::OpShiftRightArithmetic,
+                    To.Scalar,
+                    { V, this->Shift }) : this->Extend(To, V));
             }
             this->Join(C[1], C[2], Values);
             ++this->Operations;

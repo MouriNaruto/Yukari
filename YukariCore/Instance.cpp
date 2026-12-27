@@ -237,6 +237,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
         {
             VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
             VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION
+        },
+        {
+            VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_EXTENSION_NAME,
+            VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_SPEC_VERSION
         }
     };
     constexpr uint32_t Count = ARRAYSIZE(Extensions);

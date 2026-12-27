@@ -225,7 +225,7 @@ namespace Yukari::GroupPhases
                 {
                     for (size_t J = I + 1; J < Parts.size(); ++J)
                     {
-                        Live |= FindName(Parts[J], State.Name) !=
+                        Live |= State.FindReference(Parts[J]) !=
                             std::string::npos;
                     }
                 }
@@ -237,10 +237,7 @@ namespace Yukari::GroupPhases
                     }
                     for (size_t J = I; J < Parts.size(); ++J)
                     {
-                        if (!State.Redirect(Parts[J], J == I ? Start : 0))
-                        {
-                            return false;
-                        }
+                        State.Redirect(Parts[J], J == I ? Start : 0);
                     }
                 }
                 Start = Code.find('\n', Start) + 1;

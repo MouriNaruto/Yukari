@@ -152,6 +152,18 @@ namespace Yukari.Tests
             }
         }
 
+        private void CheckSupportedFeature(
+            string Structure,
+            string Field,
+            int Type)
+        {
+            var Info = Table(Structure);
+            Check(Node["Result"].InnerText == "Querying succeeded" &&
+                Count("Single feature query type=" + Type + End) == 2 &&
+                Regex.IsMatch(Info, @"(?m)^\s*" + Field + " = 1" + End),
+                "Missing repeated feature query: " + Field);
+        }
+
         private void CheckProperties()
         {
             if (Name == "dEQP-VK.info.device_properties")
@@ -174,14 +186,22 @@ namespace Yukari.Tests
             {
                 CheckExtendedUsage();
             }
-            if (Name == "dEQP-VK.api.info.get_physical_device_properties2." +
-                "features.timeline_semaphore_features")
+            if (Starts("api.info.get_physical_device_properties2.features."))
             {
-                var Info = Table("VkPhysicalDeviceTimelineSemaphoreFeatures");
-                Check(Node["Result"].InnerText == "Querying succeeded" &&
-                    Count("Single feature query type=1000207000" + End) == 2 &&
-                    Regex.IsMatch(Info, @"(?m)^\s*timelineSemaphore = 1" + End),
-                    "Missing repeated timeline semaphore feature query.");
+                if (Leaf == "timeline_semaphore_features")
+                {
+                    CheckSupportedFeature(
+                        "VkPhysicalDeviceTimelineSemaphoreFeatures",
+                        "timelineSemaphore",
+                        1000207000);
+                }
+                if (Leaf == "shader_subgroup_extended_types_features")
+                {
+                    CheckSupportedFeature(
+                        "VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures",
+                        "shaderSubgroupExtendedTypes",
+                        1000175000);
+                }
             }
             if (Name == "dEQP-VK.api.info.vulkan1p2_limits_validation." +
                 "timeline_semaphore")

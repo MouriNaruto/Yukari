@@ -136,11 +136,25 @@ namespace Yukari::GroupPhases
             return Identifier(this->Name);
         }
 
+        // A member or swizzle is not a use of a local with the same name.
+        // Apply the same rule to liveness and to every rewritten reference.
+        size_t FindReference(
+            std::string const& Code,
+            size_t At = 0) const
+        {
+            At = FindName(Code, this->Name, At);
+            while (At != std::string::npos && At && Code[At - 1] == '.')
+            {
+                At = FindName(Code, this->Name, At + this->Name.size());
+            }
+            return At;
+        }
+
         bool Move(std::string& Code, size_t& At, std::string& Locals,
             std::string const& Threads, bool Persistent, bool Cache = false)
         {
             if (!this->Names.insert(this->Name).second ||
-                FindName(Locals, this->Name) != std::string::npos)
+                this->FindReference(Locals) != std::string::npos)
             {
                 return false;
             }
@@ -178,18 +192,15 @@ namespace Yukari::GroupPhases
             return true;
         }
 
-        bool Redirect(std::string& Code, size_t At = 0) const
+        void Redirect(
+            std::string& Code,
+            size_t At = 0) const
         {
-            while ((At = FindName(Code, this->Name, At)) != std::string::npos)
+            while ((At = this->FindReference(Code, At)) != std::string::npos)
             {
-                if (At && Code[At - 1] == '.')
-                {
-                    return false;
-                }
                 Code.replace(At, this->Name.size(), this->Slot);
                 At += this->Slot.size();
             }
-            return true;
         }
 
         std::string SpareWord() const

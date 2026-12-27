@@ -112,7 +112,6 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
             Info.scalarBlockLayout ||
             Info.imagelessFramebuffer ||
             Info.uniformBufferStandardLayout ||
-            Info.shaderSubgroupExtendedTypes ||
             Info.separateDepthStencilLayouts ||
             Info.bufferDeviceAddress ||
             Info.bufferDeviceAddressCaptureReplay ||
@@ -165,12 +164,6 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
         using Features = VkPhysicalDeviceUniformBufferStandardLayoutFeatures;
         auto Info = reinterpret_cast<Features const*>(Next);
         return Info->uniformBufferStandardLayout != 0;
-    }
-    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES:
-    {
-        using Features = VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures;
-        auto Info = reinterpret_cast<Features const*>(Next);
-        return Info->shaderSubgroupExtendedTypes != 0;
     }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES:
     {
@@ -244,6 +237,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     bool DrawCountExtension = false;
     bool TimelineExtension = false;
     bool TimelineSemaphore = false;
+    bool SubgroupTypesExtension = false;
+    bool SubgroupTypes = false;
     bool ControlExtension = false;
     bool CacheControl = false;
     bool MirrorClamp = false;
@@ -267,6 +262,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         else if (!::strcmp(Name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME))
         {
             TimelineExtension = true;
+        }
+        else if (!::strcmp(
+            Name,
+            VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_EXTENSION_NAME))
+        {
+            SubgroupTypesExtension = true;
         }
         else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) ||
             !::strcmp(Name, VK_KHR_MULTIVIEW_EXTENSION_NAME))
@@ -304,6 +305,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    constexpr auto SubgroupFeatures =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
     bool DrawIndirectCount = DrawCountExtension;
     VkPhysicalDeviceFeatures const* Requested = pCreateInfo->pEnabledFeatures;
     for (auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
@@ -345,6 +348,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
             DrawIndirectCount = Count;
             HostQueryReset = Info->hostQueryReset != VK_FALSE;
             TimelineSemaphore = Info->timelineSemaphore != VK_FALSE;
+            SubgroupTypes = Info->shaderSubgroupExtendedTypes != VK_FALSE;
+        }
+        else if (Next->sType == SubgroupFeatures)
+        {
+            using Features =
+                VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            SubgroupTypes = Info->shaderSubgroupExtendedTypes != VK_FALSE;
         }
         else if (Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES)
@@ -388,7 +399,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     }
     if (Yukari::ApiVersion < VK_API_VERSION_1_2 &&
         ((HostQueryReset && !HostResetExtension) ||
-            (TimelineSemaphore && !TimelineExtension)))
+            (TimelineSemaphore && !TimelineExtension) ||
+            (SubgroupTypes && !SubgroupTypesExtension)))
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }

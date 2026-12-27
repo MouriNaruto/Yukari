@@ -26,6 +26,8 @@
     <_CtsExtension Include="VK_KHR_timeline_semaphore" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
                    Feature="timelineSemaphore" />
+    <_CtsExtension Include="VK_KHR_shader_subgroup_extended_types"
+                   Kind="Device" Feature="shaderSubgroupExtendedTypes" />
     <_CtsExtension Include="VK_EXT_host_query_reset" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
                    Feature="hostQueryReset" />
@@ -85,6 +87,12 @@
                Pattern="depth_(attachment_stencil_read_only|
                         read_only_stencil_attachment)_optimal\.
                         d32_sfloat_s8_uint\.\w+" Count="6" />
+    <!-- The 16-bit arithmetic factory also requires 16-bit SSBO storage.
+         The extended types feature alone does not enable those cases. -->
+    <_CtsGroup Include="api.info.get_physical_device_properties2.features"
+               List="api" Count="1"
+               Requires="Core11,VK_KHR_shader_subgroup_extended_types"
+               Pattern="shader_subgroup_extended_types_features" />
     <_CtsGroup Include="subgroups.basic.compute" List="subgroups"
                Requires="ComputeSubgroups" Count="6"
                Pattern="subgroup(barrier|elect|

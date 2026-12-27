@@ -476,9 +476,9 @@ namespace Yukari::GroupPhases
                     for (size_t I = 0; I < this->Steps.size(); ++I)
                     {
                         auto const& S = this->Steps[I];
-                        Uses[I] = (&S != &Current && FindName(S.Code,
-                            State.Name) != std::string::npos) ||
-                            FindName(S.Test, State.Name) != std::string::npos;
+                        Uses[I] = (&S != &Current &&
+                            State.FindReference(S.Code) != std::string::npos) ||
+                            State.FindReference(S.Test) != std::string::npos;
                         Live |= Uses[I];
                     }
                     if (Live)
@@ -491,11 +491,8 @@ namespace Yukari::GroupPhases
                         }
                         for (auto& S : this->Steps)
                         {
-                            if (!State.Redirect(S.Code) ||
-                                !State.Redirect(S.Test))
-                            {
-                                return false;
-                            }
+                            State.Redirect(S.Code);
+                            State.Redirect(S.Test);
                         }
                     }
                     At = Code.find('\n', At) + 1;

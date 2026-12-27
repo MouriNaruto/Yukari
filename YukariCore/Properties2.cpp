@@ -216,6 +216,7 @@ static void QueryFeatures(
     VkPhysicalDeviceVulkan12Features Core12 = {};
     Core12.samplerMirrorClampToEdge = VK_TRUE;
     Core12.drawIndirectCount = VK_TRUE;
+    Core12.shaderSubgroupExtendedTypes = VK_TRUE;
     Core12.hostQueryReset = VK_TRUE;
     Core12.timelineSemaphore = VK_TRUE;
     auto Next = static_cast<VkBaseOutStructure*>(pFeatures->pNext);
@@ -272,9 +273,14 @@ static void QueryFeatures(
                 VkPhysicalDeviceUniformBufferStandardLayoutFeatures>(Next);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES:
-            ::ClearProperties<
-                VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures>(Next);
+        {
+            using Features =
+                VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures;
+            auto& Info = ::ClearProperties<Features>(Next);
+            Info.shaderSubgroupExtendedTypes =
+                Core12.shaderSubgroupExtendedTypes;
             break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES:
             ::ClearProperties<
                 VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures>(Next);
