@@ -333,6 +333,35 @@ VKAPI_ATTR VkResult VKAPI_CALL vkInvalidateMappedMemoryRanges(
     return ::CheckMappings(device, memoryRangeCount, pMemoryRanges);
 }
 
+// These core entry points require features that cannot be enabled here.
+// Neither a host mapping nor an offset in a buffer part is a device address.
+VKAPI_ATTR VkDeviceAddress VKAPI_CALL vkGetBufferDeviceAddress(
+    VkDevice device,
+    VkBufferDeviceAddressInfo const* pInfo)
+{
+    UNREFERENCED_PARAMETER(device);
+    UNREFERENCED_PARAMETER(pInfo);
+    return 0;
+}
+
+VKAPI_ATTR uint64_t VKAPI_CALL vkGetBufferOpaqueCaptureAddress(
+    VkDevice device,
+    VkBufferDeviceAddressInfo const* pInfo)
+{
+    UNREFERENCED_PARAMETER(device);
+    UNREFERENCED_PARAMETER(pInfo);
+    return 0;
+}
+
+VKAPI_ATTR uint64_t VKAPI_CALL vkGetDeviceMemoryOpaqueCaptureAddress(
+    VkDevice device,
+    VkDeviceMemoryOpaqueCaptureAddressInfo const* pInfo)
+{
+    UNREFERENCED_PARAMETER(device);
+    UNREFERENCED_PARAMETER(pInfo);
+    return 0;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
     VkDevice device,
     VkBufferCreateInfo const* pCreateInfo,

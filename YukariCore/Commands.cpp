@@ -3184,16 +3184,23 @@ static VkResult ClearInherited(RecordedCommand const& Item,
     return VK_SUCCESS;
 }
 
-// Most submissions finish before returning. A host event, however, may be
-// set by the submitting thread *after* vkQueueSubmit. Keep a cursor for that
-// queue only, with owned handle arrays, and relinquish the native context.
+// A host event or timeline signal may follow vkQueueSubmit. Own the
+// submitted handles and values while the native context is relinquished.
 struct Yukari::QueueWork
 {
+    struct SemaphoreOp
+    {
+        VkSemaphore Handle = VK_NULL_HANDLE;
+        uint64_t Value = 1; // A binary wait consumes the signaled state.
+    };
+
     QueueWork* Next = nullptr;
-    std::unique_ptr<VkSemaphore[]> Semaphores;
+    std::unique_ptr<SemaphoreOp[]> Semaphores;
     std::unique_ptr<VkCommandBuffer[]> Buffers;
     uint32_t Waits = 0;
     uint32_t Signals = 0;
+    uint32_t BinaryWaits = 0;
+    uint32_t BinarySignals = 0;
     uint32_t Count = 0;
     uint32_t Index = 0;
     uint32_t Dispatches = 0;
@@ -3203,68 +3210,139 @@ struct Yukari::QueueWork
     RecordedCommand* Caller = nullptr;
     QueryState Query;
 
-    bool Initialize(VkSubmitInfo const& Info)
+    VkResult Initialize(VkSubmitInfo const& Info)
     {
-        Waits = Info.waitSemaphoreCount;
-        Signals = Info.signalSemaphoreCount;
-        Count = Info.commandBufferCount;
-        if (Waits > UINT32_MAX - Signals)
+        this->Waits = Info.waitSemaphoreCount;
+        this->Signals = Info.signalSemaphoreCount;
+        this->Count = Info.commandBufferCount;
+        if (this->Waits > UINT32_MAX - this->Signals ||
+            this->Waits + this->Signals > SIZE_MAX / sizeof(SemaphoreOp) ||
+            this->Count > SIZE_MAX / sizeof(VkCommandBuffer))
         {
-            return false;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
-        if (Waits || Signals)
+        uint32_t Total = this->Waits + this->Signals;
+        if (Total)
         {
-            Semaphores.reset(new (std::nothrow) VkSemaphore[Waits + Signals]);
-            if (!Semaphores)
+            VkTimelineSemaphoreSubmitInfo const* Timeline = nullptr;
+            auto Node = static_cast<VkBaseInStructure const*>(Info.pNext);
+            for (; Node; Node = Node->pNext)
             {
-                return false;
+                if (Node->sType ==
+                    VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
+                {
+                    Timeline = reinterpret_cast<decltype(Timeline)>(Node);
+                    break;
+                }
             }
-            if (Waits)
+            this->Semaphores.reset(new (std::nothrow) SemaphoreOp[Total]);
+            if (!this->Semaphores)
             {
-                ::memcpy(Semaphores.get(), Info.pWaitSemaphores,
-                    sizeof(VkSemaphore) * Waits);
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
             }
-            if (Signals)
+            for (uint32_t I = 0; I < Total; ++I)
             {
-                ::memcpy(Semaphores.get() + Waits, Info.pSignalSemaphores,
-                    sizeof(VkSemaphore) * Signals);
+                bool Wait = I < this->Waits;
+                uint32_t Slot = Wait ? I : I - this->Waits;
+                auto& Op = this->Semaphores[I];
+                Op.Handle = Wait ? Info.pWaitSemaphores[Slot] :
+                    Info.pSignalSemaphores[Slot];
+                auto Object = FromHandle<VkSemaphore_T>(Op.Handle);
+                if (!Object)
+                {
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+                if (!Object->Timeline)
+                {
+                    if (Wait)
+                    {
+                        ++this->BinaryWaits;
+                    }
+                    else
+                    {
+                        ++this->BinarySignals;
+                    }
+                    continue;
+                }
+                if (!Timeline)
+                {
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+                auto Values = Wait ? Timeline->pWaitSemaphoreValues :
+                    Timeline->pSignalSemaphoreValues;
+                auto Length = Wait ? Timeline->waitSemaphoreValueCount :
+                    Timeline->signalSemaphoreValueCount;
+                if (!Values || Length != (Wait ? this->Waits : this->Signals))
+                {
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+                Op.Value = Values[Slot];
             }
         }
-        if (Count)
+        if (this->Count)
         {
-            Buffers.reset(new (std::nothrow) VkCommandBuffer[Count]);
-            if (!Buffers)
+            this->Buffers.reset(
+                new (std::nothrow) VkCommandBuffer[this->Count]);
+            if (!this->Buffers)
             {
-                return false;
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
             }
-            ::memcpy(Buffers.get(), Info.pCommandBuffers,
-                sizeof(VkCommandBuffer) * Count);
+            ::memcpy(
+                this->Buffers.get(),
+                Info.pCommandBuffers,
+                sizeof(VkCommandBuffer) * this->Count);
         }
-        return true;
+        return VK_SUCCESS;
     }
 
     VkResult Run(VkQueue Queue)
     {
         auto Device = Queue->Device;
-        if (!Started)
+        if (!this->Started)
         {
-            for (uint32_t I = 0; I < Waits; ++I)
+            // Consume binary waits only when every dependency is satisfied.
+            for (uint32_t I = 0; I < this->Waits; ++I)
             {
-                if (!FromHandle<VkSemaphore_T>(Semaphores[I])->Signaled)
+                auto const& Op = this->Semaphores[I];
+                auto Object = FromHandle<VkSemaphore_T>(Op.Handle);
+                if (Object->Value.load() < Op.Value)
                 {
+                    if (Object->Timeline)
+                    {
+                        Trace(
+                            "Timeline blocked queue=%u wait=%llu",
+                            Queue->Index,
+                            Op.Value);
+                    }
                     return VK_NOT_READY;
                 }
             }
-            if (ConsumeSemaphores(Waits, Semaphores.get()) != VK_SUCCESS)
+            for (uint32_t I = 0; I < this->Waits; ++I)
             {
-                return VK_ERROR_DEVICE_LOST;
+                auto const& Op = this->Semaphores[I];
+                if (FromHandle<VkSemaphore_T>(Op.Handle)->Timeline)
+                {
+                    Trace(
+                        "Timeline queue=%u wait=%llu commands=%u",
+                        Queue->Index,
+                        Op.Value,
+                        this->Count);
+                }
+                else if (ConsumeSemaphores(1, &Op.Handle) != VK_SUCCESS)
+                {
+                    return VK_ERROR_DEVICE_LOST;
+                }
             }
             if (Device->QueueCount > 1)
             {
-                Trace("Queue index=%u commands=%u wait=%u signal=%u",
-                    Queue->Index, Count, Waits, Signals);
+                Trace(
+                    "Queue index=%u commands=%u wait=%u signal=%u",
+                    Queue->Index,
+                    this->Count,
+                    this->Waits,
+                    this->Signals);
             }
-            Started = true;
+            this->Started = true;
         }
         bool Pending = false;
         for (; Index < Count; ++Index)
@@ -3596,9 +3674,23 @@ struct Yukari::QueueWork
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        for (uint32_t N = 0; N < Signals; ++N)
+        for (uint32_t N = 0; N < this->Signals; ++N)
         {
-            if (SignalSemaphore(Semaphores[Waits + N]) != VK_SUCCESS)
+            auto const& Op = this->Semaphores[this->Waits + N];
+            auto Object = FromHandle<VkSemaphore_T>(Op.Handle);
+            if (Object->Timeline)
+            {
+                if (SignalTimeline(Device, *Object, Op.Value) != VK_SUCCESS)
+                {
+                    return VK_ERROR_DEVICE_LOST;
+                }
+                Trace(
+                    "Timeline queue=%u signal=%llu commands=%u",
+                    Queue->Index,
+                    Op.Value,
+                    this->Count);
+            }
+            else if (SignalSemaphore(Op.Handle) != VK_SUCCESS)
             {
                 return VK_ERROR_DEVICE_LOST;
             }
@@ -3607,13 +3699,21 @@ struct Yukari::QueueWork
         {
             Trace("Compute submit complete dispatches=%u", Dispatches);
         }
-        if (Waits || Signals)
+        if (this->BinaryWaits || this->BinarySignals)
         {
-            Trace("Binary wait=%u signal=%u", Waits, Signals);
+            Trace(
+                "Binary wait=%u signal=%u",
+                this->BinaryWaits,
+                this->BinarySignals);
         }
-        if (Fence)
+        if (this->Fence)
         {
-            FromHandle<VkFence_T>(Fence)->Signaled = true;
+            FromHandle<VkFence_T>(this->Fence)->Signaled = true;
+            if (this->BinaryWaits != this->Waits ||
+                this->BinarySignals != this->Signals)
+            {
+                Trace("Timeline fence queue=%u", Queue->Index);
+            }
         }
         return VK_SUCCESS;
     }
@@ -3708,11 +3808,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(
             }
         }
         auto Work = new (std::nothrow) Yukari::QueueWork();
-        if (!Work || !Work->Initialize(Info))
+        auto Status = Work ? Work->Initialize(Info) :
+            VK_ERROR_OUT_OF_HOST_MEMORY;
+        if (Status != VK_SUCCESS)
         {
             delete Work;
             ::FreeWork(First);
-            return VK_ERROR_OUT_OF_HOST_MEMORY;
+            return Status;
         }
         (Last ? Last->Next : First) = Work;
         Last = Work;

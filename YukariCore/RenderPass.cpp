@@ -95,7 +95,7 @@ static VkResult CreatePass(
     }
     else
     {
-        if (!device->RenderPass2)
+        if (!device->RenderPass2 && Yukari::ApiVersion < VK_API_VERSION_1_2)
         {
             return VK_ERROR_EXTENSION_NOT_PRESENT;
         }

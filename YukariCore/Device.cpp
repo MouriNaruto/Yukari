@@ -50,10 +50,150 @@ Yukari::Submission::~Submission()
     State.Available.notify_all();
 }
 
+template<typename T>
+static bool RequestsIndexing(T const& Info)
+{
+    return Info.shaderInputAttachmentArrayDynamicIndexing ||
+        Info.shaderUniformTexelBufferArrayDynamicIndexing ||
+        Info.shaderStorageTexelBufferArrayDynamicIndexing ||
+        Info.shaderUniformBufferArrayNonUniformIndexing ||
+        Info.shaderSampledImageArrayNonUniformIndexing ||
+        Info.shaderStorageBufferArrayNonUniformIndexing ||
+        Info.shaderStorageImageArrayNonUniformIndexing ||
+        Info.shaderInputAttachmentArrayNonUniformIndexing ||
+        Info.shaderUniformTexelBufferArrayNonUniformIndexing ||
+        Info.shaderStorageTexelBufferArrayNonUniformIndexing ||
+        Info.descriptorBindingUniformBufferUpdateAfterBind ||
+        Info.descriptorBindingSampledImageUpdateAfterBind ||
+        Info.descriptorBindingStorageImageUpdateAfterBind ||
+        Info.descriptorBindingStorageBufferUpdateAfterBind ||
+        Info.descriptorBindingUniformTexelBufferUpdateAfterBind ||
+        Info.descriptorBindingStorageTexelBufferUpdateAfterBind ||
+        Info.descriptorBindingUpdateUnusedWhilePending ||
+        Info.descriptorBindingPartiallyBound ||
+        Info.descriptorBindingVariableDescriptorCount ||
+        Info.runtimeDescriptorArray;
+}
+
 static bool UnsupportedFeatures(VkBaseInStructure const* Next)
 {
     switch (Next->sType)
     {
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
+    {
+        using Features = VkPhysicalDeviceVulkan11Features;
+        auto const& Info = *reinterpret_cast<Features const*>(Next);
+        return Info.storageBuffer16BitAccess ||
+            Info.uniformAndStorageBuffer16BitAccess ||
+            Info.storagePushConstant16 ||
+            Info.storageInputOutput16 ||
+            Info.multiviewGeometryShader ||
+            Info.multiviewTessellationShader ||
+            Info.variablePointersStorageBuffer ||
+            Info.variablePointers ||
+            Info.protectedMemory ||
+            Info.samplerYcbcrConversion ||
+            Info.shaderDrawParameters;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
+    {
+        using Features = VkPhysicalDeviceVulkan12Features;
+        auto const& Info = *reinterpret_cast<Features const*>(Next);
+        return Info.storageBuffer8BitAccess ||
+            Info.uniformAndStorageBuffer8BitAccess ||
+            Info.storagePushConstant8 ||
+            Info.shaderBufferInt64Atomics ||
+            Info.shaderSharedInt64Atomics ||
+            Info.shaderFloat16 ||
+            Info.shaderInt8 ||
+            Info.descriptorIndexing ||
+            ::RequestsIndexing(Info) ||
+            Info.samplerFilterMinmax ||
+            Info.scalarBlockLayout ||
+            Info.imagelessFramebuffer ||
+            Info.uniformBufferStandardLayout ||
+            Info.shaderSubgroupExtendedTypes ||
+            Info.separateDepthStencilLayouts ||
+            Info.bufferDeviceAddress ||
+            Info.bufferDeviceAddressCaptureReplay ||
+            Info.bufferDeviceAddressMultiDevice ||
+            Info.vulkanMemoryModel ||
+            Info.vulkanMemoryModelDeviceScope ||
+            Info.vulkanMemoryModelAvailabilityVisibilityChains ||
+            Info.shaderOutputViewportIndex ||
+            Info.shaderOutputLayer ||
+            Info.subgroupBroadcastDynamicId;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES:
+    {
+        using Features = VkPhysicalDevice8BitStorageFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->storageBuffer8BitAccess ||
+            Info->uniformAndStorageBuffer8BitAccess ||
+            Info->storagePushConstant8;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES:
+    {
+        using Features = VkPhysicalDeviceShaderAtomicInt64Features;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->shaderBufferInt64Atomics || Info->shaderSharedInt64Atomics;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
+    {
+        using Features = VkPhysicalDeviceShaderFloat16Int8Features;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->shaderFloat16 || Info->shaderInt8;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES:
+    {
+        using Features = VkPhysicalDeviceDescriptorIndexingFeatures;
+        return ::RequestsIndexing(*reinterpret_cast<Features const*>(Next));
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES:
+    {
+        using Features = VkPhysicalDeviceScalarBlockLayoutFeatures;
+        return reinterpret_cast<Features const*>(Next)->scalarBlockLayout != 0;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES:
+    {
+        using Features = VkPhysicalDeviceImagelessFramebufferFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->imagelessFramebuffer != 0;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES:
+    {
+        using Features = VkPhysicalDeviceUniformBufferStandardLayoutFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->uniformBufferStandardLayout != 0;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES:
+    {
+        using Features = VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->shaderSubgroupExtendedTypes != 0;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES:
+    {
+        using Features = VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->separateDepthStencilLayouts != 0;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES:
+    {
+        using Features = VkPhysicalDeviceBufferDeviceAddressFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->bufferDeviceAddress ||
+            Info->bufferDeviceAddressCaptureReplay ||
+            Info->bufferDeviceAddressMultiDevice;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES:
+    {
+        using Features = VkPhysicalDeviceVulkanMemoryModelFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->vulkanMemoryModel ||
+            Info->vulkanMemoryModelDeviceScope ||
+            Info->vulkanMemoryModelAvailabilityVisibilityChains;
+    }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES:
     {
         auto Info = reinterpret_cast<VkPhysicalDevice16BitStorageFeatures const*>(
@@ -101,7 +241,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     bool Swapchain = false;
     bool Multiview = false;
     bool RenderPass2 = false;
-    bool DrawIndirectCount = false;
+    bool DrawCountExtension = false;
+    bool TimelineExtension = false;
+    bool TimelineSemaphore = false;
     bool ControlExtension = false;
     bool CacheControl = false;
     bool MirrorClamp = false;
@@ -120,7 +262,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         }
         else if (!::strcmp(Name, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME))
         {
-            DrawIndirectCount = true;
+            DrawCountExtension = true;
+        }
+        else if (!::strcmp(Name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME))
+        {
+            TimelineExtension = true;
         }
         else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) ||
             !::strcmp(Name, VK_KHR_MULTIVIEW_EXTENSION_NAME))
@@ -158,6 +304,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    bool DrawIndirectCount = DrawCountExtension;
     VkPhysicalDeviceFeatures const* Requested = pCreateInfo->pEnabledFeatures;
     for (auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
         Next; Next = Next->pNext)
@@ -173,6 +320,40 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                 Next)->features;
         }
         else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES)
+        {
+            using Features = VkPhysicalDeviceVulkan11Features;
+            Multiview = reinterpret_cast<Features const*>(Next)->multiview != 0;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+        {
+            using Features = VkPhysicalDeviceVulkan12Features;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            bool Clamp = Info->samplerMirrorClampToEdge != VK_FALSE;
+            bool Count = Info->drawIndirectCount != VK_FALSE;
+            if ((DrawCountExtension && !Count) || (MirrorClamp && !Clamp))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            if (Yukari::ApiVersion < VK_API_VERSION_1_2 &&
+                (Count != DrawCountExtension || Clamp != MirrorClamp))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            MirrorClamp = Clamp;
+            DrawIndirectCount = Count;
+            HostQueryReset = Info->hostQueryReset != VK_FALSE;
+            TimelineSemaphore = Info->timelineSemaphore != VK_FALSE;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES)
+        {
+            using Features = VkPhysicalDeviceTimelineSemaphoreFeatures;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            TimelineSemaphore = Info->timelineSemaphore != VK_FALSE;
+        }
+        else if (Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES)
         {
             using Features = VkPhysicalDeviceMultiviewFeatures;
@@ -184,10 +365,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
             using Reset = VkPhysicalDeviceHostQueryResetFeatures;
             HostQueryReset = reinterpret_cast<Reset const*>(Next)->
                 hostQueryReset != VK_FALSE;
-            if (HostQueryReset && !HostResetExtension)
-            {
-                return VK_ERROR_FEATURE_NOT_PRESENT;
-            }
         }
         else if (ControlExtension && Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES)
@@ -208,6 +385,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
                 return VK_ERROR_INITIALIZATION_FAILED;
             }
         }
+    }
+    if (Yukari::ApiVersion < VK_API_VERSION_1_2 &&
+        ((HostQueryReset && !HostResetExtension) ||
+            (TimelineSemaphore && !TimelineExtension)))
+    {
+        return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     VkPhysicalDeviceFeatures Enabled = {};
     if (Requested && physicalDevice->Options.ShaderModel() >= 41)
@@ -261,7 +444,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     Device->MirrorClamp = MirrorClamp;
     Device->Multiview = Multiview;
     Device->RenderPass2 = RenderPass2;
+    Device->DrawCountExtension = DrawCountExtension;
     Device->DrawIndirectCount = DrawIndirectCount;
+    Device->TimelineExtension = TimelineExtension;
+    Device->TimelineSemaphore = TimelineSemaphore;
     Device->HostResetExtension = HostResetExtension;
     Device->HostQueryReset = HostQueryReset;
     Device->CacheControl = CacheControl;

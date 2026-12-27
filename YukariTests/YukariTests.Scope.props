@@ -23,6 +23,9 @@
     <_CtsExtension Include="VK_KHR_draw_indirect_count" Kind="Device" />
     <_CtsExtension Include="VK_KHR_driver_properties" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2" />
+    <_CtsExtension Include="VK_KHR_timeline_semaphore" Kind="Device"
+                   Depends="VK_KHR_get_physical_device_properties2"
+                   Feature="timelineSemaphore" />
     <_CtsExtension Include="VK_EXT_host_query_reset" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
                    Feature="hostQueryReset" />
@@ -298,6 +301,39 @@
                List="pipeline/monolithic/cache"
                Requires="VK_EXT_pipeline_creation_cache_control"
                Pattern="vertex_stage_fragment_stage_externally_synchronized" />
+    <_CtsGroup Include="api.info" List="api"
+               Requires="VK_KHR_timeline_semaphore" Count="2"
+               Pattern="get_physical_device_properties2\.features\.
+                        timeline_semaphore_features|
+                        vulkan1p2_limits_validation\.timeline_semaphore" />
+    <_CtsGroup Include="api.external.semaphore" List="api"
+               Requires="Core11,VK_KHR_timeline_semaphore" Count="4"
+               Pattern="(opaque_fd|opaque_win32(_kmt)?|sync_fd)\.
+                        info_timeline" />
+    <_CtsGroup Include="synchronization.basic.binary_semaphore"
+               List="synchronization" Requires="VK_KHR_timeline_semaphore"
+               Pattern="one_queue_typed" />
+    <_CtsGroup Include="synchronization.basic.binary_semaphore"
+               List="synchronization"
+               Requires="VK_KHR_timeline_semaphore,TwoQueues"
+               Pattern="multi_queue_typed" />
+    <!-- The smoke factory checks timelineSemaphore for both types. -->
+    <_CtsGroup Include="synchronization.smoke" List="synchronization"
+               Requires="VK_KHR_timeline_semaphore,TwoQueues"
+               Pattern="(binary|timeline)_semaphores" Count="2" />
+    <_CtsGroup Include="synchronization.basic.timeline_semaphore"
+               List="synchronization" Requires="VK_KHR_timeline_semaphore"
+               Pattern="chain|one_queue|two_threads|
+                        wait_for_(any|all)_(current|lesser)_value" Count="7" />
+    <_CtsGroup Include="synchronization.basic.timeline_semaphore"
+               List="synchronization" Count="1"
+               Requires="VK_KHR_timeline_semaphore,TwoQueues"
+               Pattern="multi_queue" />
+    <_CtsGroup Include="synchronization.timeline_semaphore"
+               List="synchronization" Requires="VK_KHR_timeline_semaphore"
+               Pattern="wait\.((all|one|poll)_signal_from_(device|host)|
+                        host_wait_before_signal)|device_host\.misc\.
+                        (initial_value|max_difference_value)" Count="9" />
     <_CtsGroup Include="api" List="api" Requires="VK_EXT_host_query_reset"
                Pattern="(info\.get_physical_device_properties2\.features|
                         device_init\.create_device_unsupported_features)\.

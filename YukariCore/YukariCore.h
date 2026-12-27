@@ -467,9 +467,12 @@ struct VkDevice_T
     bool MirrorClamp = false;
     bool Multiview = false;
     bool RenderPass2 = false;
+    bool DrawCountExtension = false;
     bool DrawIndirectCount = false;
     bool HostResetExtension = false;
     bool HostQueryReset = false;
+    bool TimelineExtension = false;
+    bool TimelineSemaphore = false;
     bool Robust = false;
     bool IndependentBlend = false;
     bool CubeArrays = false;
@@ -550,7 +553,8 @@ struct VkEvent_T
 
 struct VkSemaphore_T
 {
-    std::atomic<bool> Signaled = false;
+    bool Timeline = false;
+    std::atomic<uint64_t> Value = 0;
 };
 
 namespace Yukari
@@ -802,6 +806,13 @@ namespace Yukari
         VkSemaphore const* Semaphores);
 
     VkResult SignalSemaphore(VkSemaphore Semaphore);
+
+    // Publish only after completing the work that precedes this signal.
+    // Queue and host signals are serialized by the submission gate.
+    VkResult SignalTimeline(
+        VkDevice Device,
+        VkSemaphore_T& Semaphore,
+        uint64_t Value);
 
     VkResult CompileShader(
         NativeDevice const& Native,

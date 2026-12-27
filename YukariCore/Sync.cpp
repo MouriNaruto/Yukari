@@ -1,12 +1,13 @@
 ﻿/*
  * PROJECT:    Yukari
  * FILE:       Sync.cpp
- * PURPOSE:    Fences, binary semaphores and host-visible events
+ * PURPOSE:    Fences, semaphores and host-visible events
  *
  * LICENSE:    The MIT License
  */
 
 #include "YukariCore.h"
+#include <algorithm>
 #include <chrono>
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateFence(
@@ -116,19 +117,40 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSemaphore(
     {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    VkSemaphoreTypeCreateInfo const* Type = nullptr;
     for (auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
         Next; Next = Next->pNext)
     {
-        if (Next->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO &&
-            reinterpret_cast<VkSemaphoreTypeCreateInfo const*>(Next)->
-                semaphoreType != VK_SEMAPHORE_TYPE_BINARY)
+        if (Next->sType != VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)
+        {
+            continue;
+        }
+        Type = reinterpret_cast<VkSemaphoreTypeCreateInfo const*>(Next);
+        if (Type->semaphoreType != VK_SEMAPHORE_TYPE_BINARY &&
+            (Type->semaphoreType != VK_SEMAPHORE_TYPE_TIMELINE ||
+                !device->TimelineSemaphore))
         {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
+        break;
     }
     auto Semaphore = Yukari::Allocate<VkSemaphore_T>(pAllocator);
+    if (!Semaphore)
+    {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    if (Type && Type->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE)
+    {
+        Semaphore->Timeline = true;
+        Semaphore->Value = Type->initialValue;
+        Yukari::Trace("Timeline initial=%llu", Type->initialValue);
+    }
+    else if (Type)
+    {
+        Yukari::Trace("Binary typed");
+    }
     *pSemaphore = Yukari::ToHandle<VkSemaphore>(Semaphore);
-    return Semaphore ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
+    return VK_SUCCESS;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkDestroySemaphore(
@@ -140,8 +162,132 @@ VKAPI_ATTR void VKAPI_CALL vkDestroySemaphore(
     Yukari::Free(Yukari::FromHandle<VkSemaphore_T>(semaphore), pAllocator);
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL vkGetSemaphoreCounterValueKHR(
+    VkDevice device,
+    VkSemaphore semaphore,
+    uint64_t* pValue)
+{
+    auto Object = Yukari::FromHandle<VkSemaphore_T>(semaphore);
+    if (device->Lost || !Object->Timeline)
+    {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    *pValue = Object->Value.load();
+    Yukari::Trace("Timeline counter=%llu", *pValue);
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphoresKHR(
+    VkDevice device,
+    VkSemaphoreWaitInfo const* pWaitInfo,
+    uint64_t timeout)
+{
+    using std::chrono::nanoseconds;
+    using std::chrono::steady_clock;
+    auto Start = steady_clock::now();
+    if (!pWaitInfo->semaphoreCount)
+    {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    bool Any = (pWaitInfo->flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
+    std::unique_lock<std::mutex> Lock(device->SubmissionMutex);
+    for (;;)
+    {
+        if (device->Lost)
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
+        uint32_t Ready = 0;
+        uint32_t Count = pWaitInfo->semaphoreCount;
+        for (uint32_t Index = 0; Index < Count; ++Index)
+        {
+            auto Object = Yukari::FromHandle<VkSemaphore_T>(
+                pWaitInfo->pSemaphores[Index]);
+            if (!Object->Timeline)
+            {
+                return VK_ERROR_DEVICE_LOST;
+            }
+            if (Object->Value.load() >= pWaitInfo->pValues[Index])
+            {
+                ++Ready;
+            }
+        }
+        bool Satisfied = Any ? Ready != 0 : Ready == Count;
+        auto Elapsed = std::chrono::duration_cast<nanoseconds>(
+            steady_clock::now() - Start);
+        auto Used = static_cast<uint64_t>(Elapsed.count());
+        if (Satisfied || Used >= timeout)
+        {
+            for (uint32_t Index = 0; Index < Count; ++Index)
+            {
+                auto Object = Yukari::FromHandle<VkSemaphore_T>(
+                    pWaitInfo->pSemaphores[Index]);
+                Yukari::Trace(
+                    "Timeline target=%llu observed=%llu",
+                    pWaitInfo->pValues[Index],
+                    Object->Value.load());
+            }
+            Lock.unlock();
+            Yukari::Trace(
+                "Timeline host ready=%u count=%u any=%u timeout=%llu",
+                Ready,
+                Count,
+                Any ? 1u : 0u,
+                timeout);
+            return Satisfied ? VK_SUCCESS : VK_TIMEOUT;
+        }
+        if (timeout == UINT64_MAX)
+        {
+            device->Available.wait(Lock);
+        }
+        else
+        {
+            // Do not overflow the clock deadline for large finite timeouts.
+            constexpr nanoseconds Interval = std::chrono::seconds(1);
+            auto Remaining = std::min<uint64_t>(
+                timeout - Used,
+                Interval.count());
+            device->Available.wait_for(Lock, nanoseconds(Remaining));
+        }
+    }
+}
+
+VkResult Yukari::SignalTimeline(
+    VkDevice Device,
+    VkSemaphore_T& Semaphore,
+    uint64_t Value)
+{
+    std::lock_guard<std::mutex> Lock(Device->SubmissionMutex);
+    if (!Semaphore.Timeline || Value <= Semaphore.Value.load())
+    {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    Semaphore.Value = Value;
+    Device->Available.notify_all();
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkSignalSemaphoreKHR(
+    VkDevice device,
+    VkSemaphoreSignalInfo const* pSignalInfo)
+{
+    Yukari::Submission Lock(&device->Queues[0]);
+    auto Object = Yukari::FromHandle<VkSemaphore_T>(pSignalInfo->semaphore);
+    if (device->Lost)
+    {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    auto Result = Yukari::SignalTimeline(device, *Object, pSignalInfo->value);
+    if (Result != VK_SUCCESS)
+    {
+        return Result;
+    }
+    Yukari::Trace("Timeline host signal=%llu", pSignalInfo->value);
+    return Yukari::Resume(device);
+}
+
 // No sparse queue family or sparse resource support is advertised. Never
-// accept a memory bind. Empty batches still respect binary waits and fences.
+// accept a memory bind. Empty batches still respect waits and fences.
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(
     VkQueue queue,
     uint32_t bindInfoCount,
@@ -166,6 +312,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
         Submits[I].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        Submits[I].pNext = Bind.pNext;
         Submits[I].pWaitSemaphores = Bind.pWaitSemaphores;
         Submits[I].waitSemaphoreCount = Bind.waitSemaphoreCount;
         Submits[I].pSignalSemaphores = Bind.pSignalSemaphores;
@@ -183,7 +330,7 @@ VkResult Yukari::ConsumeSemaphores(
     for (uint32_t Index = 0; Index < Count; ++Index)
     {
         auto Semaphore = FromHandle<VkSemaphore_T>(Semaphores[Index]);
-        if (!Semaphore || !Semaphore->Signaled.exchange(false))
+        if (!Semaphore || Semaphore->Timeline || !Semaphore->Value.exchange(0))
         {
             Trace("Unmatched binary semaphore wait");
             return VK_ERROR_DEVICE_LOST;
@@ -195,7 +342,7 @@ VkResult Yukari::ConsumeSemaphores(
 VkResult Yukari::SignalSemaphore(VkSemaphore Semaphore)
 {
     auto Object = FromHandle<VkSemaphore_T>(Semaphore);
-    if (!Object || Object->Signaled.exchange(true))
+    if (!Object || Object->Timeline || Object->Value.exchange(1))
     {
         Trace("Invalid binary semaphore signal");
         return VK_ERROR_DEVICE_LOST;

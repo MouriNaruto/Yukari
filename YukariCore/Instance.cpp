@@ -233,6 +233,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
         {
             VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME,
             VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_SPEC_VERSION
+        },
+        {
+            VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+            VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION
         }
     };
     constexpr uint32_t Count = ARRAYSIZE(Extensions);

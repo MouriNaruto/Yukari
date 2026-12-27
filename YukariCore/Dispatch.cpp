@@ -80,7 +80,6 @@ namespace
         YukariPromoted(vkGetPhysicalDeviceFormatProperties2),
         YukariPromoted(vkGetPhysicalDeviceImageFormatProperties2),
         YukariPromoted(vkGetPhysicalDeviceSparseImageFormatProperties2),
-#undef YukariPromoted
         YukariEntry(vkGetPhysicalDeviceExternalBufferProperties),
         YukariEntry(vkGetPhysicalDeviceExternalFenceProperties),
         YukariEntry(vkGetPhysicalDeviceExternalSemaphoreProperties),
@@ -124,6 +123,13 @@ namespace
     Entry const g_HostResetCommands[] =
     {
         YukariEntry(vkResetQueryPoolEXT),
+    };
+
+    Entry const g_TimelineCommands[] =
+    {
+        YukariEntry(vkGetSemaphoreCounterValueKHR),
+        YukariEntry(vkWaitSemaphoresKHR),
+        YukariEntry(vkSignalSemaphoreKHR),
     };
 
     Entry const g_DrawCountCommands[] =
@@ -301,7 +307,36 @@ namespace
         YukariEntry(vkDestroySamplerYcbcrConversion),
     };
 
+    Entry const g_Vulkan12Commands[] =
+    {
+        YukariPromoted(vkCreateRenderPass2),
+        YukariPromoted(vkCmdBeginRenderPass2),
+        YukariPromoted(vkCmdNextSubpass2),
+        YukariPromoted(vkCmdEndRenderPass2),
+        YukariPromoted(vkCmdDrawIndirectCount),
+        YukariPromoted(vkCmdDrawIndexedIndirectCount),
+        { "vkResetQueryPool", reinterpret_cast<PFN_vkVoidFunction>(
+            ::vkResetQueryPoolEXT) },
+        YukariPromoted(vkGetSemaphoreCounterValue),
+        YukariPromoted(vkWaitSemaphores),
+        YukariPromoted(vkSignalSemaphore),
+        YukariEntry(vkGetBufferDeviceAddress),
+        YukariEntry(vkGetBufferOpaqueCaptureAddress),
+        YukariEntry(vkGetDeviceMemoryOpaqueCaptureAddress),
+    };
+
+#undef YukariPromoted
 #undef YukariEntry
+
+    PFN_vkVoidFunction LookupCoreDeviceCommand(char const* Name)
+    {
+        auto Address = ::Lookup(g_DeviceCommands, Name);
+        if (!Address && Yukari::ApiVersion >= VK_API_VERSION_1_2)
+        {
+            Address = ::Lookup(g_Vulkan12Commands, Name);
+        }
+        return Address;
+    }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(
@@ -347,12 +382,16 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     {
         return nullptr;
     }
-    auto Address = ::Lookup(g_DeviceCommands, pName);
+    auto Address = ::LookupCoreDeviceCommand(pName);
     if (!Address && device->HostResetExtension)
     {
         Address = ::Lookup(g_HostResetCommands, pName);
     }
-    if (!Address && device->DrawIndirectCount)
+    if (!Address && device->TimelineExtension)
+    {
+        Address = ::Lookup(g_TimelineCommands, pName);
+    }
+    if (!Address && device->DrawCountExtension)
     {
         Address = ::Lookup(g_DrawCountCommands, pName);
     }
@@ -403,6 +442,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
     }
     if (!Address)
     {
+        Address = ::Lookup(g_TimelineCommands, pName);
+    }
+    if (!Address)
+    {
         Address = ::Lookup(g_DrawCountCommands, pName);
     }
     if (!Address)
@@ -413,7 +456,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
     {
         Address = ::Lookup(g_SwapchainCommands, pName);
     }
-    return Address ? Address : ::Lookup(g_DeviceCommands, pName);
+    return Address ? Address : ::LookupCoreDeviceCommand(pName);
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(

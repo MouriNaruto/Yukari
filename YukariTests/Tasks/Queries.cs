@@ -113,7 +113,8 @@ namespace Yukari.Tests
             var Queries = new List<string>();
             if (Kind == "fence" || Kind == "semaphore")
             {
-                string Type = Kind == "semaphore" ? " type=0" : "";
+                string Type = Kind != "semaphore" ? "" :
+                    Leaf == "info_timeline" ? " type=1" : " type=0";
                 Queries.Add($"External {Kind} handle={Handle}" + Type + None);
             }
             else if (Parts[6] == "buffer")

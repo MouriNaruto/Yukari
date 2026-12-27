@@ -174,8 +174,29 @@ namespace Yukari.Tests
             {
                 CheckExtendedUsage();
             }
+            if (Name == "dEQP-VK.api.info.get_physical_device_properties2." +
+                "features.timeline_semaphore_features")
+            {
+                var Info = Table("VkPhysicalDeviceTimelineSemaphoreFeatures");
+                Check(Node["Result"].InnerText == "Querying succeeded" &&
+                    Count("Single feature query type=1000207000" + End) == 2 &&
+                    Regex.IsMatch(Info, @"(?m)^\s*timelineSemaphore = 1" + End),
+                    "Missing repeated timeline semaphore feature query.");
+            }
+            if (Name == "dEQP-VK.api.info.vulkan1p2_limits_validation." +
+                "timeline_semaphore")
+            {
+                var Info = Table("VkPhysicalDeviceTimelineSemaphoreProperties");
+                Check(Node["Result"].InnerText == "pass" &&
+                    Line("Timeline difference=" + ulong.MaxValue) &&
+                    Regex.IsMatch(Info,
+                        @"(?m)^\s*maxTimelineSemaphoreValueDifference = " +
+                        ulong.MaxValue + End),
+                    "Missing timeline semaphore value difference.");
+            }
             if (Starts("api.external.") &&
-                (Leaf == "info" || Leaf == "info_binary"))
+                (Leaf == "info" || Leaf == "info_binary" ||
+                    Leaf == "info_timeline"))
             {
                 CheckExternalQueries();
             }

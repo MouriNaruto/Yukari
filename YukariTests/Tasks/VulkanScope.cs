@@ -317,6 +317,16 @@ namespace Yukari.Tests
                 Check(int.Parse(Views.Groups[1].Value) == 6,
                     "Review the multiview masks and limits.");
             }
+            if (Extensions.ContainsKey("VK_KHR_timeline_semaphore"))
+            {
+                Declaration(Properties, @"maxTimelineSemaphoreValueDifference" +
+                    @"\s*=\s*UINT64_MAX;");
+                foreach (var Name in new[] { "GetSemaphoreCounterValue",
+                    "WaitSemaphores", "SignalSemaphore" })
+                {
+                    Declaration(Dispatch, @"YukariEntry\(vk" + Name + @"KHR\)");
+                }
+            }
             if (Extensions.ContainsKey("VK_KHR_draw_indirect_count"))
             {
                 Declaration(Dispatch,

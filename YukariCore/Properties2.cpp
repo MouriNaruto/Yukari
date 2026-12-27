@@ -25,7 +25,9 @@ namespace
     }
 
     template<typename T>
-    void SetIdentity(VkPhysicalDevice Device, T& Id)
+    void SetIdentity(
+        VkPhysicalDevice Device,
+        T& Id)
     {
         auto const& Desc = Device->Description;
         static_assert(sizeof(Desc.AdapterLuid) == VK_LUID_SIZE);
@@ -45,57 +47,149 @@ namespace
         ::memcpy(Id.driverUUID, Driver, VK_UUID_SIZE);
     }
 
-    void SetProperties(VkPhysicalDevice Device, VkBaseOutStructure* Next)
+    template<typename T>
+    void SetDriver(T& Driver)
+    {
+        // Leave conformanceVersion zero until conformance is achieved.
+        Driver.driverID = Yukari::DriverId;
+        ::strcpy_s(Driver.driverName, "Yukari");
+        ::strcpy_s(Driver.driverInfo, MILE_PROJECT_DOT_VERSION_UTF8_STRING
+            MILE_PROJECT_VERSION_TAG_UTF8_STRING);
+    }
+
+    template<typename T>
+    void SetMultiview(T& Views)
+    {
+        Views.maxMultiviewViewCount = Yukari::MaxViews;
+        Views.maxMultiviewInstanceIndex = INT32_MAX;
+    }
+
+    template<typename T>
+    void SetMaintenance3(T& Limits)
+    {
+        Limits.maxPerSetDescriptors = Yukari::DescriptorSlots;
+        Limits.maxMemoryAllocationSize = Yukari::MaxResourceBytes;
+        Yukari::Trace(
+            "Maintenance3 descriptors=%u allocation=%llu",
+            Limits.maxPerSetDescriptors,
+            Limits.maxMemoryAllocationSize);
+    }
+
+    void SetSubgroup(
+        VkPhysicalDevice Device,
+        VkPhysicalDeviceSubgroupProperties& Group)
+    {
+        if (Device->Compute != Yukari::ComputeMode::Unavailable)
+        {
+            Group.subgroupSize = Yukari::SubgroupWidth;
+            Group.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+            Group.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT |
+                VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+            Yukari::Trace(
+                "Subgroup width=%u stages=%u operations=%u",
+                Group.subgroupSize,
+                Group.supportedStages,
+                Group.supportedOperations);
+        }
+    }
+
+    template<typename T>
+    void SetFloatControls(T& Controls)
+    {
+        Controls.denormBehaviorIndependence =
+            VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+        Controls.roundingModeIndependence =
+            VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+    }
+
+    template<typename T>
+    void SetTimeline(T& Limits)
+    {
+        Limits.maxTimelineSemaphoreValueDifference = UINT64_MAX;
+        Yukari::Trace(
+            "Timeline difference=%llu",
+            Limits.maxTimelineSemaphoreValueDifference);
+    }
+
+    void SetProperties(
+        VkPhysicalDevice Device,
+        VkBaseOutStructure* Next)
     {
         switch (Next->sType)
         {
-        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES:
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES:
         {
-            auto& Driver = ::ClearProperties<
-                VkPhysicalDeviceDriverProperties>(Next);
-            // Leave conformanceVersion zero until conformance is achieved.
-            Driver.driverID = Yukari::DriverId;
-            ::strcpy_s(Driver.driverName, "Yukari");
-            ::strcpy_s(Driver.driverInfo, MILE_PROJECT_DOT_VERSION_UTF8_STRING
-                MILE_PROJECT_VERSION_TAG_UTF8_STRING);
+            using Properties = VkPhysicalDeviceVulkan11Properties;
+            auto& Info = ::ClearProperties<Properties>(Next);
+            ::SetIdentity(Device, Info);
+            ::SetMultiview(Info);
+            ::SetMaintenance3(Info);
+            Info.pointClippingBehavior =
+                VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
+            VkPhysicalDeviceSubgroupProperties Group = {};
+            ::SetSubgroup(Device, Group);
+            Info.subgroupSize = Group.subgroupSize;
+            Info.subgroupSupportedStages = Group.supportedStages;
+            Info.subgroupSupportedOperations = Group.supportedOperations;
+            Info.subgroupQuadOperationsInAllStages =
+                Group.quadOperationsInAllStages;
             break;
         }
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES:
+        {
+            using Properties = VkPhysicalDeviceVulkan12Properties;
+            auto& Info = ::ClearProperties<Properties>(Next);
+            ::SetDriver(Info);
+            ::SetFloatControls(Info);
+            ::SetTimeline(Info);
+            Info.framebufferIntegerColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+            break;
+        }
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES:
+            ::SetDriver(::ClearProperties<VkPhysicalDeviceDriverProperties>(
+                Next));
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES:
+            ::SetFloatControls(::ClearProperties<
+                VkPhysicalDeviceFloatControlsProperties>(Next));
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES:
+            ::ClearProperties<VkPhysicalDeviceDescriptorIndexingProperties>(
+                Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES:
+            ::ClearProperties<VkPhysicalDeviceDepthStencilResolveProperties>(
+                Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES:
+            ::ClearProperties<VkPhysicalDeviceSamplerFilterMinmaxProperties>(
+                Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES:
+            ::SetTimeline(::ClearProperties<
+                VkPhysicalDeviceTimelineSemaphoreProperties>(Next));
+            break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES:
-            ::SetIdentity(Device,
+            ::SetIdentity(
+                Device,
                 ::ClearProperties<VkPhysicalDeviceIDProperties>(Next));
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES:
         {
-            auto& Limits = ::ClearProperties<
-                VkPhysicalDeviceMaintenance3Properties>(Next);
-            Limits.maxPerSetDescriptors = Yukari::DescriptorSlots;
-            Limits.maxMemoryAllocationSize = Yukari::MaxResourceBytes;
-            Yukari::Trace("Maintenance3 descriptors=%u allocation=%llu",
-                Limits.maxPerSetDescriptors, Limits.maxMemoryAllocationSize);
+            using Properties = VkPhysicalDeviceMaintenance3Properties;
+            ::SetMaintenance3(::ClearProperties<Properties>(Next));
             break;
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES:
         {
-            auto& Views = ::ClearProperties<
-                VkPhysicalDeviceMultiviewProperties>(Next);
-            Views.maxMultiviewViewCount = Yukari::MaxViews;
-            Views.maxMultiviewInstanceIndex = INT32_MAX;
+            using Properties = VkPhysicalDeviceMultiviewProperties;
+            ::SetMultiview(::ClearProperties<Properties>(Next));
             break;
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES:
         {
-            auto& Group = ::ClearProperties<
-                VkPhysicalDeviceSubgroupProperties>(Next);
-            if (Device->Compute != Yukari::ComputeMode::Unavailable)
-            {
-                Group.subgroupSize = Yukari::SubgroupWidth;
-                Group.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
-                Group.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT |
-                    VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-                Yukari::Trace("Subgroup width=%u stages=%u operations=%u",
-                    Group.subgroupSize, Group.supportedStages,
-                    Group.supportedOperations);
-            }
+            using Properties = VkPhysicalDeviceSubgroupProperties;
+            ::SetSubgroup(Device, ::ClearProperties<Properties>(Next));
             break;
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES:
@@ -117,6 +211,13 @@ static void QueryFeatures(
     VkPhysicalDeviceFeatures2* pFeatures)
 {
     ::vkGetPhysicalDeviceFeatures(physicalDevice, &pFeatures->features);
+    VkPhysicalDeviceVulkan11Features Core11 = {};
+    Core11.multiview = VK_TRUE;
+    VkPhysicalDeviceVulkan12Features Core12 = {};
+    Core12.samplerMirrorClampToEdge = VK_TRUE;
+    Core12.drawIndirectCount = VK_TRUE;
+    Core12.hostQueryReset = VK_TRUE;
+    Core12.timelineSemaphore = VK_TRUE;
     auto Next = static_cast<VkBaseOutStructure*>(pFeatures->pNext);
     for (; Next; Next = Next->pNext)
     {
@@ -129,9 +230,61 @@ static void QueryFeatures(
         }
         switch (Next->sType)
         {
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
+            Core11.sType = Next->sType;
+            Core11.pNext = Next->pNext;
+            *reinterpret_cast<VkPhysicalDeviceVulkan11Features*>(Next) = Core11;
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
+            Core12.sType = Next->sType;
+            Core12.pNext = Next->pNext;
+            *reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(Next) = Core12;
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceTimelineSemaphoreFeatures>(Next)
+                .timelineSemaphore = Core12.timelineSemaphore;
+            break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES:
             ::ClearProperties<VkPhysicalDeviceHostQueryResetFeatures>(Next)
-                .hostQueryReset = VK_TRUE;
+                .hostQueryReset = Core12.hostQueryReset;
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES:
+            ::ClearProperties<VkPhysicalDevice8BitStorageFeatures>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceShaderAtomicInt64Features>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceShaderFloat16Int8Features>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceDescriptorIndexingFeatures>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceScalarBlockLayoutFeatures>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceImagelessFramebufferFeatures>(
+                Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES:
+            ::ClearProperties<
+                VkPhysicalDeviceUniformBufferStandardLayoutFeatures>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES:
+            ::ClearProperties<
+                VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES:
+            ::ClearProperties<
+                VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures>(Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceBufferDeviceAddressFeatures>(
+                Next);
+            break;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES:
+            ::ClearProperties<VkPhysicalDeviceVulkanMemoryModelFeatures>(Next);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES:
             ::ClearProperties<VkPhysicalDevice16BitStorageFeatures>(Next);
@@ -141,7 +294,7 @@ static void QueryFeatures(
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES:
             ::ClearProperties<VkPhysicalDeviceMultiviewFeatures>(Next)
-                .multiview = VK_TRUE;
+                .multiview = Core11.multiview;
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES:
             ::ClearProperties<VkPhysicalDeviceProtectedMemoryFeatures>(Next);

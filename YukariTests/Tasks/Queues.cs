@@ -10,6 +10,27 @@ namespace Yukari.Tests
     {
         private void CheckQueues()
         {
+            if (Starts("synchronization.basic.timeline_semaphore.") ||
+                Starts("synchronization.timeline_semaphore."))
+            {
+                CheckTimeline();
+                return;
+            }
+            if (Starts("synchronization.smoke.") &&
+                (Leaf == "timeline_semaphores" || Leaf == "binary_semaphores"))
+            {
+                CheckSemaphoreDraws();
+                return;
+            }
+            if (Starts("synchronization.basic.binary_semaphore.") &&
+                (Leaf == "one_queue_typed" || Leaf == "multi_queue_typed"))
+            {
+                string Queues = Leaf == "one_queue_typed" ? "one" : "multi";
+                Check(Line("Binary typed") && !Has("Timeline initial=") &&
+                    Node["Result"].InnerText ==
+                        $"Basic semaphore tests with {Queues} queue passed",
+                    "Missing typed binary semaphore or result.");
+            }
             var Sequence = Regex.Match(Name,
                 @"^dEQP-VK\.synchronization\.signal_order\.binary_semaphore\." +
                 @"write_(ssbo|image)_compute(_indirect)?_read_\1_compute" +
