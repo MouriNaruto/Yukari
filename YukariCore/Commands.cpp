@@ -87,6 +87,8 @@ struct RecordedCommand
     VkImage_T* Peer = nullptr;
     VkImageLayout Old = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout Layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout OldStencil = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout StencilLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageAspectFlags Aspects = 0;
     VkClearValue Clear = {};
     VkRect2D Area = {};
@@ -105,12 +107,12 @@ struct RecordedCommand
         uint32_t Ready = 0;
         for (uint32_t I = 0; I < this->Y; ++I)
         {
-            auto Current = this->Image->Layer(I)->Layouts[this->X];
-            if (Current == this->Layout)
+            auto Layer = this->Image->Layer(I);
+            if (Layer->Matches(this->X, this->Layout, this->Aspects))
             {
                 ++Ready;
             }
-            else if (Current != Attachment)
+            else if (!Layer->Matches(this->X, Attachment, this->Aspects))
             {
                 return false;
             }
@@ -121,7 +123,10 @@ struct RecordedCommand
         }
         for (uint32_t I = 0; I < this->Y; ++I)
         {
-            this->Image->Layer(I)->Layouts[this->X] = this->Layout;
+            this->Image->Layer(I)->SetLayout(
+                this->X,
+                this->Layout,
+                this->Aspects);
         }
         Yukari::Trace("Attachment read mip=%u layers=%u ready=%u",
             this->X, this->Y, Ready);
@@ -157,6 +162,7 @@ struct VkCommandBuffer_T
     Yukari::ComputeState Compute;
     Yukari::GraphicsState Graphics;
     VkRenderPass_T const* Render = nullptr;
+    VkFramebuffer_T* BoundFrames = nullptr;
     std::unique_ptr<VkClearValue[]> Clears;
 
     RecordedCommand* Append(CommandType Type, size_t ExtraBytes = 0)
@@ -196,7 +202,8 @@ struct VkCommandBuffer_T
         VkImage_T* Image,
         VkImageLayout Old,
         VkImageLayout Layout,
-        uint32_t Level = 0)
+        uint32_t Level,
+        VkImageAspectFlags Aspects)
     {
         if (auto Item = this->Append(CommandType::Transition))
         {
@@ -204,6 +211,25 @@ struct VkCommandBuffer_T
             Item->X = Level;
             Item->Old = Old;
             Item->Layout = Layout;
+            Item->Aspects = Aspects;
+        }
+    }
+
+    void TransitionAttachment(
+        VkImage_T* Image,
+        uint32_t Level,
+        VkImageLayout Old,
+        VkImageLayout Layout,
+        VkImageLayout OldStencil,
+        VkImageLayout StencilLayout)
+    {
+        auto Aspect = Image->Depth() ? VK_IMAGE_ASPECT_DEPTH_BIT :
+            VK_IMAGE_ASPECT_COLOR_BIT;
+        this->Transition(Image, Old, Layout, Level, Aspect);
+        if (Image->Stencil())
+        {
+            this->Transition(Image, OldStencil, StencilLayout, Level,
+                VK_IMAGE_ASPECT_STENCIL_BIT);
         }
     }
 
@@ -267,6 +293,12 @@ struct VkCommandBuffer_T
             Yukari::Free(Item, this->Pool->Allocator());
         }
         this->Last = nullptr;
+        while (this->BoundFrames)
+        {
+            auto Frame = this->BoundFrames;
+            this->BoundFrames = Frame->Next;
+            Yukari::Free(Frame, this->Pool->Allocator());
+        }
     }
 
     void Reset()
@@ -875,14 +907,16 @@ namespace
         }
         if (!Begin)
         {
-            for (uint32_t I = 0; I < Step.ColorCount; ++I)
+            for (uint32_t I = 0; I <= Step.ColorCount; ++I)
             {
-                auto To = Step.Resolves[I];
-                if (To.attachment == VK_ATTACHMENT_UNUSED)
+                bool Depth = I == Step.ColorCount;
+                auto To = Depth ? Step.ResolveDepth : Step.Resolves[I];
+                if (To.attachment == VK_ATTACHMENT_UNUSED ||
+                    (Depth && !Step.ResolveAspects))
                 {
                     continue;
                 }
-                auto From = Step.Ref(I);
+                auto From = Depth ? Step.Depth : Step.Ref(I);
                 auto Item = Commands->Append(CommandType::Resolve,
                     sizeof(Yukari::TextureCopy));
                 if (!Item)
@@ -898,6 +932,15 @@ namespace
                 auto Copy = ::new (Item + 1) Yukari::TextureCopy();
                 Copy->Source = A.Image;
                 Copy->Target = B.Image;
+                if (Depth)
+                {
+                    Item->OldStencil = Step.StencilLayouts[Yukari::ColorSlots];
+                    Item->StencilLayout =
+                        Step.StencilLayouts[Step.DepthResolve];
+                    auto& Region = Copy->Region;
+                    Region.srcSubresource.aspectMask = Step.ResolveAspects;
+                    Region.dstSubresource.aspectMask = Step.ResolveAspects;
+                }
                 Copy->Region.srcSubresource.mipLevel = A.Level;
                 Copy->Region.dstSubresource.mipLevel = B.Level;
                 auto Origin = State.Area.offset;
@@ -932,8 +975,13 @@ namespace
             {
                 if (Change)
                 {
-                    Commands->Transition(Image, Layout.Previous[I], Ref.layout,
-                        Target.Level);
+                    Commands->TransitionAttachment(
+                        Image,
+                        Target.Level,
+                        Layout.Previous[I],
+                        Ref.layout,
+                        Layout.PreviousStencil[I],
+                        Step.StencilLayouts[I]);
                 }
                 if (!(Use.First & Bit))
                 {
@@ -974,8 +1022,13 @@ namespace
             {
                 if (Change && (Layout.Last & Bit))
                 {
-                    Commands->Transition(Image, Ref.layout, Item.finalLayout,
-                        Target.Level);
+                    Commands->TransitionAttachment(
+                        Image,
+                        Target.Level,
+                        Ref.layout,
+                        Item.finalLayout,
+                        Step.StencilLayouts[I],
+                        Item.StencilFinal);
                 }
             }
             else if (Item.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ||
@@ -986,6 +1039,7 @@ namespace
                 {
                     Clear->Image = Target.Image;
                     Clear->X = Target.Level;
+                    Clear->StencilLayout = Step.StencilLayouts[I];
                     Clear->Layout = Target.Original ?
                         VK_IMAGE_LAYOUT_UNDEFINED : Ref.layout;
                     if (Item.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -1037,6 +1091,24 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(
     {
         commandBuffer->Status = VK_ERROR_FEATURE_NOT_PRESENT;
         return;
+    }
+    if (Frame->Requirements)
+    {
+        if (commandBuffer->Status != VK_SUCCESS)
+        {
+            return;
+        }
+        commandBuffer->Status = Frame->Bind(
+            pRenderPassBegin->renderPass,
+            pRenderPassBegin->pNext,
+            commandBuffer->Pool->Allocator(),
+            Frame);
+        if (commandBuffer->Status != VK_SUCCESS)
+        {
+            return;
+        }
+        Frame->Next = commandBuffer->BoundFrames;
+        commandBuffer->BoundFrames = Frame;
     }
     auto Values = pRenderPassBegin->pClearValues;
     for (uint32_t N = 0; N < Pass->Count; ++N)
@@ -1130,8 +1202,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer commandBuffer)
             auto First = Pass->ViewMask ? std::countr_zero(Pass->ViewMask) : 0;
             if (!Image->Volume || Layer == uint32_t(First))
             {
-                commandBuffer->Transition(Image, Info.initialLayout,
-                    Info.finalLayout, Target.Level);
+                commandBuffer->TransitionAttachment(
+                    Image,
+                    Target.Level,
+                    Info.initialLayout,
+                    Info.finalLayout,
+                    Info.StencilInitial,
+                    Info.StencilFinal);
             }
         }
     }
@@ -1438,7 +1515,9 @@ namespace
             auto Base = Range.baseMipLevel;
             auto Levels = Range.levelCount == VK_REMAINING_MIP_LEVELS ?
                 Image->Levels - Base : Range.levelCount;
-            if ((!Image->Target && !Image->SharedExponent()) ||
+            if (!(Image->UsageFor(Range.aspectMask) &
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+                (!Image->Target && !Image->SharedExponent()) ||
                 Base >= Image->Levels || !Levels ||
                 Levels > Image->Levels - Base || !Layers ||
                 First >= Image->Layers || Layers > Image->Layers - First)
@@ -1572,6 +1651,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdClearAttachments(
                 Item->X = Target.Level;
                 Item->Layout = Target.Original ?
                     VK_IMAGE_LAYOUT_UNDEFINED : Ref.layout;
+                Item->StencilLayout = State.Pass->StencilLayouts[
+                    Yukari::ColorSlots];
                 Item->Aspects = Clear.aspectMask;
                 Item->Clear = Clear.clearValue;
                 Item->Area = Rect.rect;
@@ -2561,7 +2642,10 @@ namespace
                 Region.bufferImageHeight : Size.height);
             uint64_t Slice = Pitch * Rows;
             uint32_t Planes = Image->Volume ? Size.depth : Layers.layerCount;
-            if (!Image->Texture || Pitch > UINT32_MAX || Rows < H ||
+            auto Usage = Read ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT :
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (!(Image->UsageFor(Layers.aspectMask) & Usage) ||
+                !Image->Texture || Pitch > UINT32_MAX || Rows < H ||
                 Pitch < uint64_t(W) * Unit ||
                 (Stencil && !Image->Stencil()) ||
                 !::InBounds(*Image, Layers, Offset, Size) ||
@@ -2685,9 +2769,12 @@ static void CopyImages(
         {
             Invalid |= From.layerCount != To.layerCount;
         }
+        auto Read = Source->UsageFor(From.aspectMask);
+        auto Write = Target->UsageFor(To.aspectMask);
         if (Invalid || !Source->Texture || !Target->Texture ||
-            (Source->Linear && (!Source->Memory ||
-                !(Source->Usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) ||
+            !(Read & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+            !(Write & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            (Source->Linear && !Source->Memory) ||
             (Source->Volume && Source == Target) ||
             (Target->Linear && !Target->Memory) || !Compatible ||
             !::InBounds(*Source, From, Region.srcOffset, SourceExtent) ||
@@ -2787,7 +2874,11 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBlitImage(
         auto const& From = Region.srcSubresource;
         auto const& To = Region.dstSubresource;
         auto End = Region.dstOffsets;
-        if (!::BlitBounds(*Source, From, Region.srcOffsets) ||
+        auto Read = Source->UsageFor(From.aspectMask);
+        auto Write = Target->UsageFor(To.aspectMask);
+        if (!(Read & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+            !(Write & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            !::BlitBounds(*Source, From, Region.srcOffsets) ||
             !::BlitBounds(*Target, To, End) ||
             From.aspectMask != To.aspectMask ||
             From.layerCount != To.layerCount ||
@@ -2930,6 +3021,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
                 Item->Image = Image->Layer(Base);
                 Item->X = First + N;
                 Item->Y = Layers;
+                Item->Aspects = Range.aspectMask;
                 Item->Old = Barrier.oldLayout;
                 Item->Layout = Barrier.newLayout;
             }
@@ -2939,8 +3031,12 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
         {
             for (uint32_t N = 0; N < Count; ++N)
             {
-                commandBuffer->Transition(Image->Layer(Base + Layer),
-                    Barrier.oldLayout, Barrier.newLayout, First + N);
+                commandBuffer->Transition(
+                    Image->Layer(Base + Layer),
+                    Barrier.oldLayout,
+                    Barrier.newLayout,
+                    First + N,
+                    Range.aspectMask);
             }
         }
     }
@@ -3169,8 +3265,11 @@ static VkResult ClearInherited(RecordedCommand const& Item,
             continue;
         }
         auto& Target = Call->Frame->At(Ref.attachment, Item.Y + I);
-        if (!Target.Original && Target.Image->Layouts[Target.Level] !=
-            Ref.layout)
+        if (!Target.Original && !Target.Image->Matches(
+            Target.Level,
+            Ref.layout,
+            Item.Aspects,
+            Call->Phase.StencilLayouts[Item.X]))
         {
             return VK_ERROR_DEVICE_LOST;
         }
@@ -3491,7 +3590,8 @@ struct Yukari::QueueWork
                 case CommandType::Clear:
                 {
                     if (Item->Layout != VK_IMAGE_LAYOUT_UNDEFINED &&
-                        Item->Layout != Item->Image->Layouts[Item->X])
+                        !Item->Image->Matches(Item->X, Item->Layout,
+                            Item->Aspects, Item->StencilLayout))
                     {
                         Result = VK_ERROR_DEVICE_LOST;
                         break;
@@ -3523,8 +3623,9 @@ struct Yukari::QueueWork
                     auto Blit = reinterpret_cast<Yukari::Blit const*>(Item + 1);
                     auto From = Blit->Region.srcSubresource.mipLevel;
                     auto To = Blit->Region.dstSubresource.mipLevel;
-                    Result = Blit->Source->Layouts[From] == Item->Old &&
-                        Blit->Target->Layouts[To] == Item->Layout ?
+                    auto Aspects = Blit->Region.srcSubresource.aspectMask;
+                    Result = Blit->Source->Matches(From, Item->Old, Aspects) &&
+                        Blit->Target->Matches(To, Item->Layout, Aspects) ?
                         Yukari::BlitImage(*Blit) : VK_ERROR_DEVICE_LOST;
                     if (Result == VK_SUCCESS)
                     {
@@ -3547,9 +3648,13 @@ struct Yukari::QueueWork
                     auto Level = Copy->Region.srcSubresource.mipLevel;
                     auto Destination = Copy->Region.dstSubresource.mipLevel;
                     if ((Item->Old != VK_IMAGE_LAYOUT_UNDEFINED &&
-                        Copy->Source->Layouts[Level] != Item->Old) ||
+                        !Copy->Source->Matches(Level, Item->Old,
+                            Copy->Region.srcSubresource.aspectMask,
+                            Item->OldStencil)) ||
                         (Item->Layout != VK_IMAGE_LAYOUT_UNDEFINED &&
-                            Copy->Target->Layouts[Destination] != Item->Layout))
+                            !Copy->Target->Matches(Destination, Item->Layout,
+                                Copy->Region.dstSubresource.aspectMask,
+                                Item->StencilLayout)))
                     {
                         Result = VK_ERROR_DEVICE_LOST;
                         break;
@@ -3568,7 +3673,8 @@ struct Yukari::QueueWork
                             Level, Destination, Region.extent.width,
                             Region.extent.height);
                     }
-                    if (Result == VK_SUCCESS && Copy->Source->Depth())
+                    if (Result == VK_SUCCESS && Copy->Source->Depth() &&
+                        Item->Type == CommandType::TextureCopy)
                     {
                         Yukari::Trace("Depth copy format=%u srcMip=%u "
                             "dstMip=%u", Copy->Source->Format, Level,
@@ -3581,14 +3687,16 @@ struct Yukari::QueueWork
                 {
                     auto Copy = reinterpret_cast<Yukari::ImageCopy const*>(
                         Item + 1);
-                    Result = Copy->Image->Layouts[Copy->Level] == Item->Layout ?
+                    auto Aspect = Copy->Stencil ? VK_IMAGE_ASPECT_STENCIL_BIT :
+                        Copy->Image->Depth() ? VK_IMAGE_ASPECT_DEPTH_BIT :
+                        VK_IMAGE_ASPECT_COLOR_BIT;
+                    Result = Copy->Image->Matches(
+                        Copy->Level,
+                        Item->Layout,
+                        Aspect) ?
                         Yukari::CopyImage(*Copy) : VK_ERROR_DEVICE_LOST;
                     if (Result == VK_SUCCESS && Copy->Read)
                     {
-                        VkImageAspectFlags Aspect = Copy->Stencil ?
-                            VK_IMAGE_ASPECT_STENCIL_BIT : Copy->Image->Depth() ?
-                            VK_IMAGE_ASPECT_DEPTH_BIT :
-                            VK_IMAGE_ASPECT_COLOR_BIT;
                         Trace(
                             "Image to buffer format=%u aspect=%u mip=%u "
                             "size=%ux%u pitch=%u",
@@ -3627,16 +3735,35 @@ struct Yukari::QueueWork
                             break;
                         }
                         if (Item->Old != VK_IMAGE_LAYOUT_UNDEFINED &&
-                            Item->Image->Layouts[Item->X] != Item->Old)
+                            !Item->Image->Matches(Item->X, Item->Old,
+                                Item->Aspects))
                         {
-                            Trace("Layout mismatch mip=%u expected=%u "
-                                "current=%u new=%u format=%u", Item->X,
-                                Item->Old, Item->Image->Layouts[Item->X],
-                                Item->Layout, Item->Image->Format);
+                            auto Image = Item->Image;
+                            auto Current =
+                                Item->Aspects == VK_IMAGE_ASPECT_STENCIL_BIT ?
+                                Image->StencilLayouts : Image->Layouts;
+                            Trace(
+                                "Layout mismatch mip=%u expected=%u "
+                                "current=%u new=%u format=%u aspect=%u",
+                                Item->X,
+                                Item->Old,
+                                Current[Item->X],
+                                Item->Layout,
+                                Image->Format,
+                                Item->Aspects);
                             Result = VK_ERROR_DEVICE_LOST;
                             break;
                         }
-                        Item->Image->Layouts[Item->X] = Item->Layout;
+                        Item->Image->SetLayout(
+                            Item->X,
+                            Item->Layout,
+                            Item->Aspects);
+                        if (Item->Image->Stencil())
+                        {
+                            Trace("Depth stencil layout aspect=%u mip=%u "
+                                "old=%u new=%u", Item->Aspects, Item->X,
+                                Item->Old, Item->Layout);
+                        }
                     }
                     else if (Item->Type == CommandType::WaitEvent)
                     {

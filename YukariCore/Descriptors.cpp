@@ -892,7 +892,7 @@ static bool ValidSample(
         auto Layer = View.Source()->Layer(K);
         for (uint32_t I = 0; I < View.Count; ++I)
         {
-            if (Layer->Layouts[View.Base + I] != Layout)
+            if (!Layer->Matches(View.Base + I, Layout, View.Aspects))
             {
                 return false;
             }
@@ -1568,8 +1568,6 @@ VkResult Yukari::BindResources(
             View->Base != Target.Level ||
             (!Image->Depth() && View->Image->Format != Target.Image->Format) ||
             !(View->Usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) ||
-            Ref.layout != Info.imageLayout ||
-            Image->Layouts[Target.Level] != Ref.layout ||
             (Image->Volume && View->FirstLayer + State.ViewIndex !=
                 Target.Slice))
         {
@@ -1582,7 +1580,13 @@ VkResult Yukari::BindResources(
             VK_IMAGE_ASPECT_COLOR_BIT :
             View->Image->Format == VK_FORMAT_R32_UINT ?
             VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
-        if (Aspects && !(Aspects & Aspect))
+        bool Stencil = Aspect == VK_IMAGE_ASPECT_STENCIL_BIT;
+        auto Layout = Stencil ? State.Pass->StencilLayouts[
+            State.Pass->FirstInput + Source.Image] : Ref.layout;
+        if ((Aspects && !(Aspects & Aspect)) ||
+            VkImage_T::AspectLayout(Info.imageLayout, Stencil) !=
+                VkImage_T::AspectLayout(Layout, Stencil) ||
+            !Image->Matches(Target.Level, Layout, Aspect))
         {
             return VK_ERROR_DEVICE_LOST;
         }

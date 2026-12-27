@@ -10,6 +10,7 @@
 
 #include "YukariCore.h"
 #include <bit>
+#include <bitset>
 
 namespace Yukari
 {
@@ -205,6 +206,41 @@ namespace Yukari
         return TexelBytes(Format);
     }
 
+    // The native format table is a subset of the core format range.
+    // Preserve both the set and the declared count for imageless binding.
+    struct ViewFormats
+    {
+        uint32_t Count = 0;
+        std::bitset<VK_FORMAT_EAC_R11G11_SNORM_BLOCK + 1> Allowed;
+
+        bool Set(
+            uint32_t FormatCount,
+            VkFormat const* Formats);
+
+        bool Contains(VkFormat Format) const
+        {
+            auto Index = static_cast<uint32_t>(Format);
+            return Index < this->Allowed.size() && this->Allowed[Index];
+        }
+    };
+
+    struct ImageOptions
+    {
+        ViewFormats Formats;
+        VkImageUsageFlags DepthUsage = 0;
+        VkImageUsageFlags StencilUsage = 0;
+
+        VkResult Query(
+            VkPhysicalDevice Device,
+            VkFormat Format,
+            VkImageType Type,
+            VkImageTiling Tiling,
+            VkImageUsageFlags Usage,
+            VkImageCreateFlags Flags,
+            void const* Chain,
+            VkImageFormatProperties& Properties);
+    };
+
     VkImageUsageFlags FormatUsage(
         VkPhysicalDevice PhysicalDevice,
         VkFormat Format,
@@ -243,7 +279,85 @@ struct VkImage_T
     uint32_t Slices = 1;
     uint32_t Levels = 1;
     uint32_t Layers = 1;
+    Yukari::ImageOptions Options;
     VkImageLayout Layouts[13] = {};
+    VkImageLayout StencilLayouts[13] = {};
+
+    VkImageUsageFlags UsageFor(VkImageAspectFlags Aspects) const
+    {
+        if (!this->Stencil())
+        {
+            return this->Usage;
+        }
+        if (Aspects == VK_IMAGE_ASPECT_STENCIL_BIT)
+        {
+            return this->Options.StencilUsage;
+        }
+        return Aspects & VK_IMAGE_ASPECT_STENCIL_BIT ?
+            this->Options.DepthUsage & this->Options.StencilUsage :
+            this->Options.DepthUsage;
+    }
+
+    // Combined and per-aspect layout names can describe the same state.
+    static VkImageLayout AspectLayout(
+        VkImageLayout Layout,
+        bool StencilPlane)
+    {
+        switch (Layout)
+        {
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+            return StencilPlane ? VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL :
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
+            return StencilPlane ? VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL :
+                VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+        case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:
+            return StencilPlane ? VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL :
+                VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+        case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
+            return StencilPlane ? VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL :
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        default:
+            return Layout;
+        }
+    }
+
+    bool Matches(
+        uint32_t Level,
+        VkImageLayout Layout,
+        VkImageAspectFlags Aspects,
+        VkImageLayout StencilLayout = VK_IMAGE_LAYOUT_UNDEFINED) const
+    {
+        if (Aspects != VK_IMAGE_ASPECT_STENCIL_BIT &&
+            AspectLayout(this->Layouts[Level], false) !=
+                AspectLayout(Layout, false))
+        {
+            return false;
+        }
+        if (StencilLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        {
+            StencilLayout = Layout;
+        }
+        return !(Aspects & VK_IMAGE_ASPECT_STENCIL_BIT) ||
+            (this->Stencil() &&
+                AspectLayout(this->StencilLayouts[Level], true) ==
+                    AspectLayout(StencilLayout, true));
+    }
+
+    void SetLayout(
+        uint32_t Level,
+        VkImageLayout Layout,
+        VkImageAspectFlags Aspects)
+    {
+        if (Aspects != VK_IMAGE_ASPECT_STENCIL_BIT)
+        {
+            this->Layouts[Level] = Layout;
+        }
+        if (Aspects & VK_IMAGE_ASPECT_STENCIL_BIT)
+        {
+            this->StencilLayouts[Level] = Layout;
+        }
+    }
 
     // Alias handles own the backing together. All operations, including
     // barriers and typed views, use the same layer objects and mip layouts.
@@ -351,6 +465,7 @@ struct VkImageView_T
     VkImage_T* Image = nullptr;
     VkImage_T* Original = nullptr;
     VkImageUsageFlags Usage = 0;
+    VkImageAspectFlags Aspects = 0;
     bool RawStencil = false;
     bool SamplePlanes = false;
     uint32_t Channels = 0;
@@ -414,8 +529,13 @@ struct VkRenderPass_T
         VkAttachmentReference Inputs[Yukari::InputAttachments] = {};
         VkImageAspectFlags InputAspects[Yukari::InputAttachments] = {};
         static constexpr uint32_t FirstResolve = Yukari::ColorSlots + 1;
-        static constexpr uint32_t FirstInput = FirstResolve +
+        static constexpr uint32_t DepthResolve = FirstResolve +
             Yukari::ColorSlots;
+        static constexpr uint32_t FirstInput = DepthResolve + 1;
+        static constexpr uint32_t Slots = FirstInput + Yukari::InputAttachments;
+        VkAttachmentReference ResolveDepth = { VK_ATTACHMENT_UNUSED };
+        VkImageAspectFlags ResolveAspects = 0;
+        VkImageLayout StencilLayouts[Slots] = {};
         uint32_t ViewMask = 0;
         uint32_t ColorCount = 1;
         uint32_t InputCount = 0;
@@ -438,6 +558,10 @@ struct VkRenderPass_T
             {
                 return this->Inputs[N - FirstInput];
             }
+            if (N == DepthResolve)
+            {
+                return this->ResolveDepth;
+            }
             if (N >= FirstResolve)
             {
                 return this->Resolves[N - FirstResolve];
@@ -456,9 +580,8 @@ struct VkRenderPass_T
     // Additional planes track the lifetimes of individual multiview slices.
     struct Access
     {
-        static constexpr uint32_t Slots = Phase::FirstInput +
-            Yukari::InputAttachments;
-        VkImageLayout Previous[Slots] = {};
+        VkImageLayout Previous[Phase::Slots] = {};
+        VkImageLayout PreviousStencil[Phase::Slots] = {};
         uint32_t First = 0;
         uint32_t Last = 0;
     };
@@ -477,7 +600,12 @@ struct VkRenderPass_T
     static constexpr uint32_t MaxAttachments = 2 * MaxPhases;
     uint32_t Count = 0;
     uint32_t PhaseCount = 0;
-    VkAttachmentDescription* Attachments = nullptr;
+    struct Description : VkAttachmentDescription
+    {
+        VkImageLayout StencilInitial;
+        VkImageLayout StencilFinal;
+    };
+    Description* Attachments = nullptr;
     Phase* Phases = nullptr;
     Access* Uses = nullptr;
     uint32_t ViewMask = 0;
@@ -497,6 +625,26 @@ struct VkFramebuffer_T
         VkResult Select(VkImage_T* Source, uint32_t Mip,
             uint32_t Plane = UINT32_MAX);
     };
+
+    struct Requirement
+    {
+        Yukari::ViewFormats Formats;
+        VkImageCreateFlags Flags = 0;
+        VkImageUsageFlags Usage = 0;
+        VkExtent2D Size = {};
+        uint32_t Layers = 0;
+    };
+
+    // An imageless framebuffer owns requirements, not native targets.
+    // Every recorded render pass owns its own immutable target selection.
+    Requirement* Requirements = nullptr;
+    VkFramebuffer_T* Next = nullptr;
+
+    VkResult Bind(
+        VkRenderPass Pass,
+        void const* Chain,
+        VkAllocationCallbacks const* Allocator,
+        VkFramebuffer_T*& Bound) const;
 
     VkDevice Device = nullptr;
     VkExtent2D Size = {};

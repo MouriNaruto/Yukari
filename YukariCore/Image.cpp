@@ -225,6 +225,16 @@ namespace
             " int2 q = int2(origin.xy + (p.xy - origin.zw) * scale.xy);"
             " uint bit = uint(scale.w);"
             " if (bit && (tex.Load(int3(q,0)).y & bit) == 0u) discard; }";
+        constexpr char ResolveDepth[] =
+            "Texture2DMS<float,4> tex : register(t0);"
+            "float main(float4 p : SV_Position) : SV_Depth {"
+            " return tex.Load(int2(p.xy), 0); }";
+        constexpr char ResolveStencil[] =
+            "Texture2DMS<uint,4> tex : register(t0);"
+            "cbuffer Map : register(b13) { float4 origin; float4 scale; };"
+            "void main(float4 p : SV_Position) {"
+            " uint bit = uint(scale.w);"
+            " if (bit && (tex.Load(int2(p.xy), 0) & bit) == 0u) discard; }";
         constexpr char Extract[] =
             "Texture2D<uint2> tex : register(t0);"
             "uint main(float4 p : SV_Position) : SV_Target {"
@@ -270,8 +280,10 @@ namespace
         bool Clone = !Aspect && Multisample && Blit &&
             (Target.Samples == VK_SAMPLE_COUNT_4_BIT || Blit->ExtractSample);
         bool Planes = Blit && Target.Stencil() && Source.Stencil();
-        bool Write = Blit && Target.Stencil() && (!Source.Depth() ||
-            (Planes && Aspects == VK_IMAGE_ASPECT_STENCIL_BIT));
+        bool ResolvePlane = Blit && Multisample && Target.Depth();
+        bool Write = Blit && Target.Stencil() &&
+            ((!Source.Depth() && !ResolvePlane) ||
+                Aspects == VK_IMAGE_ASPECT_STENCIL_BIT);
         bool Words = Blit && Blit->Words;
         auto Layout = Yukari::Packed16(Words && Integer ? Source.Format :
             Target.Format);
@@ -289,6 +301,7 @@ namespace
             Clear ? Device->TransferClear[Target.Depth() ? 3 : Kind] :
             ReadDepth ? Device->DepthSamples :
             ReadStencil ? Device->StencilRead[Multisample] :
+            ResolvePlane ? Device->DepthStencilResolve[Write] :
             Planes ? Device->DepthStencilBlit[Write] :
             Write ? Device->StencilWrite :
             Clone ? Device->TransferSamples[Kind] :
@@ -325,6 +338,10 @@ namespace
             else if (ReadStencil)
             {
                 Pixel = Multisample ? ExtractSamples : Extract;
+            }
+            else if (ResolvePlane)
+            {
+                Pixel = Write ? ResolveStencil : ResolveDepth;
             }
             else if (Planes)
             {
@@ -813,6 +830,59 @@ VkResult Yukari::ResolveImage(TextureCopy const& Copy)
         }
         Trace("Sample copy count=4 format=%u", Copy.Source->Format);
         return Complete(Copy.Source->Device->Native);
+    }
+    if (Copy.Source->Depth())
+    {
+        // An SM4 multisampled DSV need not have an SRV. Project each
+        // requested plane through the hardware tests, then read sample
+        // zero only. The scissor and write masks preserve all other data.
+        auto Aspects = Region.srcSubresource.aspectMask;
+        for (auto Aspect : { VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_IMAGE_ASPECT_STENCIL_BIT })
+        {
+            if (!(Aspects & Aspect))
+            {
+                continue;
+            }
+            bool Stencil = Aspect == VK_IMAGE_ASPECT_STENCIL_BIT;
+            VkImage_T Samples;
+            Samples.Device = Copy.Source->Device;
+            Samples.Size = Copy.Source->Size;
+            Samples.Format = Stencil ? VK_FORMAT_R32_UINT :
+                VK_FORMAT_R32_SFLOAT;
+            Samples.Samples = Copy.Source->Samples;
+            Samples.Usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+            auto Status = CreateTexture(Samples);
+            if (Status == VK_SUCCESS)
+            {
+                Status = CopyView(*Copy.Source, Samples, 0);
+            }
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+            Operation.Source = &Samples;
+            if (Stencil)
+            {
+                Operation.Region.srcSubresource.aspectMask = Aspect;
+                Status = BlitImage(Operation);
+            }
+            else
+            {
+                Status = ::DrawTexture(Samples, *Copy.Target, &Operation);
+                if (Status == VK_SUCCESS)
+                {
+                    Status = Complete(Samples.Device->Native);
+                }
+            }
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+            Trace("Depth stencil sample=0 aspect=%u size=%ux%u",
+                Aspect, Region.extent.width, Region.extent.height);
+        }
+        return VK_SUCCESS;
     }
     auto Result = BlitImage(Operation);
     if (Result == VK_SUCCESS)
@@ -1342,14 +1412,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
 {
     *pImage = VK_NULL_HANDLE;
     VkImageFormatProperties Caps = {};
-    VkResult Result = ::vkGetPhysicalDeviceImageFormatProperties(
+    Yukari::ImageOptions Options;
+    VkResult Result = Options.Query(
         device->PhysicalDevice,
         pCreateInfo->format,
         pCreateInfo->imageType,
         pCreateInfo->tiling,
         pCreateInfo->usage,
         pCreateInfo->flags,
-        &Caps);
+        pCreateInfo->pNext,
+        Caps);
     if (Result != VK_SUCCESS || !pCreateInfo->extent.width ||
         !pCreateInfo->extent.height || !pCreateInfo->extent.depth ||
         pCreateInfo->extent.depth > Caps.maxExtent.depth ||
@@ -1387,7 +1459,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
     Image->Device = device;
     Image->Format = pCreateInfo->format;
     Image->Size = { pCreateInfo->extent.width, pCreateInfo->extent.height };
-    Image->Usage = pCreateInfo->usage;
+    // Native bind flags must cover both planes. Vulkan operations and
+    // views use the selected aspect's permissions, not this union.
+    Image->Options = Options;
+    Image->Usage = pCreateInfo->usage | Options.StencilUsage;
     Image->Flags = pCreateInfo->flags;
     Image->Initial = pCreateInfo->initialLayout;
     Image->Samples = pCreateInfo->samples;
@@ -1405,6 +1480,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
     for (uint32_t Level = 0; Level < Image->Levels; ++Level)
     {
         Image->Layouts[Level] = pCreateInfo->initialLayout;
+        Image->StencilLayouts[Level] = pCreateInfo->initialLayout;
     }
     for (uint32_t N = 1; N < Layers; ++N)
     {
@@ -1650,6 +1726,10 @@ static bool SameImageBinding(
 {
     return Bound.Offset == Offset && Bound.Flags == Image.Flags &&
         Bound.Format == Image.Format && Bound.Usage == Image.Usage &&
+        Bound.Options.DepthUsage == Image.Options.DepthUsage &&
+        Bound.Options.StencilUsage == Image.Options.StencilUsage &&
+        Bound.Options.Formats.Count == Image.Options.Formats.Count &&
+        Bound.Options.Formats.Allowed == Image.Options.Formats.Allowed &&
         Bound.Linear == Image.Linear && Bound.Initial == Image.Initial &&
         Bound.SingleRow == Image.SingleRow && Bound.Volume == Image.Volume &&
         Bound.Size.width == Image.Size.width &&
@@ -1937,7 +2017,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         Image->Volume ? VK_IMAGE_VIEW_TYPE_3D : Image->SingleRow ?
         VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
     auto Format = pCreateInfo->format;
-    auto Usage = Image->Usage;
+    auto const& Formats = Image->Options.Formats;
+    if (Formats.Count && !Formats.Contains(Format))
+    {
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    auto Inherited = Image->UsageFor(Range.aspectMask);
+    auto Usage = Inherited;
     auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
     for (; Next; Next = Next->pNext)
     {
@@ -1945,7 +2031,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         {
             Usage = reinterpret_cast<VkImageViewUsageCreateInfo const*>(
                 Next)->usage;
-            if (!Usage || (Usage & ~Image->Usage))
+            if (!Usage || (Usage & ~Inherited))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
@@ -2000,15 +2086,17 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
             Range.levelCount, Range.layerCount);
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    static_assert(alignof(VkImageView_T) >= alignof(VkImage_T));
     auto Extra = Alias || Aspect ? Layers * sizeof(VkImage_T) : 0;
-    auto View = Yukari::Allocate<VkImageView_T>(pAllocator,
-        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Extra);
+    auto View = Yukari::Allocate<VkImageView_T, VkImage_T>(
+        pAllocator,
+        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT,
+        Extra);
     if (!View)
     {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     View->Channels = Packed;
+    View->Aspects = Range.aspectMask;
     View->Usage = Usage;
     View->Image = Sliced ? Image : Image->Layer(Range.baseArrayLayer);
     View->FirstLayer = Range.baseArrayLayer;
@@ -2020,7 +2108,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
     if (Alias || Aspect)
     {
         View->Original = View->Image;
-        View->Image = ::new (View + 1) VkImage_T[Layers];
+        auto Storage = Yukari::GetTail<VkImage_T>(View);
+        View->Image = ::new (Storage) VkImage_T[Layers];
         VkResult Status = VK_SUCCESS;
         for (uint32_t I = 0; I < Layers; ++I)
         {

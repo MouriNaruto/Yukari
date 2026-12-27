@@ -103,6 +103,18 @@ namespace
     }
 
     template<typename T>
+    void SetResolve(T& Limits)
+    {
+        Limits.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        Limits.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        Limits.independentResolveNone = VK_TRUE;
+        Yukari::Trace("Depth stencil resolve depth=%u stencil=%u none=%u",
+            Limits.supportedDepthResolveModes,
+            Limits.supportedStencilResolveModes,
+            Limits.independentResolveNone);
+    }
+
+    template<typename T>
     void SetTimeline(T& Limits)
     {
         Limits.maxTimelineSemaphoreValueDifference = UINT64_MAX;
@@ -141,6 +153,7 @@ namespace
             auto& Info = ::ClearProperties<Properties>(Next);
             ::SetDriver(Info);
             ::SetFloatControls(Info);
+            ::SetResolve(Info);
             ::SetTimeline(Info);
             Info.framebufferIntegerColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
             break;
@@ -158,8 +171,8 @@ namespace
                 Next);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES:
-            ::ClearProperties<VkPhysicalDeviceDepthStencilResolveProperties>(
-                Next);
+            ::SetResolve(::ClearProperties<
+                VkPhysicalDeviceDepthStencilResolveProperties>(Next));
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES:
             ::ClearProperties<VkPhysicalDeviceSamplerFilterMinmaxProperties>(
@@ -216,7 +229,11 @@ static void QueryFeatures(
     VkPhysicalDeviceVulkan12Features Core12 = {};
     Core12.samplerMirrorClampToEdge = VK_TRUE;
     Core12.drawIndirectCount = VK_TRUE;
+    Core12.imagelessFramebuffer = VK_TRUE;
+    Core12.uniformBufferStandardLayout = VK_TRUE;
     Core12.shaderSubgroupExtendedTypes = VK_TRUE;
+    Core12.separateDepthStencilLayouts = VK_TRUE;
+    Core12.subgroupBroadcastDynamicId = VK_TRUE;
     Core12.hostQueryReset = VK_TRUE;
     Core12.timelineSemaphore = VK_TRUE;
     auto Next = static_cast<VkBaseOutStructure*>(pFeatures->pNext);
@@ -235,11 +252,21 @@ static void QueryFeatures(
             Core11.sType = Next->sType;
             Core11.pNext = Next->pNext;
             *reinterpret_cast<VkPhysicalDeviceVulkan11Features*>(Next) = Core11;
+            Yukari::Trace("Vulkan 1.1 features multiview=%u", Core11.multiview);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
             Core12.sType = Next->sType;
             Core12.pNext = Next->pNext;
             *reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(Next) = Core12;
+            Yukari::Trace("Vulkan 1.2 features imageless=%u uniform=%u "
+                "subgroup=%u layouts=%u reset=%u timeline=%u broadcast=%u",
+                Core12.imagelessFramebuffer,
+                Core12.uniformBufferStandardLayout,
+                Core12.shaderSubgroupExtendedTypes,
+                Core12.separateDepthStencilLayouts,
+                Core12.hostQueryReset,
+                Core12.timelineSemaphore,
+                Core12.subgroupBroadcastDynamicId);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES:
             ::ClearProperties<VkPhysicalDeviceTimelineSemaphoreFeatures>(Next)
@@ -266,12 +293,17 @@ static void QueryFeatures(
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES:
             ::ClearProperties<VkPhysicalDeviceImagelessFramebufferFeatures>(
-                Next);
+                Next).imagelessFramebuffer = Core12.imagelessFramebuffer;
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES:
-            ::ClearProperties<
-                VkPhysicalDeviceUniformBufferStandardLayoutFeatures>(Next);
+        {
+            using Features =
+                VkPhysicalDeviceUniformBufferStandardLayoutFeatures;
+            auto& Info = ::ClearProperties<Features>(Next);
+            Info.uniformBufferStandardLayout =
+                Core12.uniformBufferStandardLayout;
             break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES:
         {
             using Features =
@@ -282,9 +314,14 @@ static void QueryFeatures(
             break;
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES:
-            ::ClearProperties<
-                VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures>(Next);
+        {
+            using Features =
+                VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures;
+            auto& Info = ::ClearProperties<Features>(Next);
+            Info.separateDepthStencilLayouts =
+                Core12.separateDepthStencilLayouts;
             break;
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES:
             ::ClearProperties<VkPhysicalDeviceBufferDeviceAddressFeatures>(
                 Next);
@@ -399,6 +436,102 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties2KHR(
         &pFormatProperties->formatProperties);
 }
 
+bool Yukari::ViewFormats::Set(
+    uint32_t FormatCount,
+    VkFormat const* Formats)
+{
+    this->Count = FormatCount;
+    for (uint32_t I = 0; I < FormatCount; ++I)
+    {
+        auto Index = static_cast<uint32_t>(Formats[I]);
+        if (!Index || Index >= this->Allowed.size())
+        {
+            return false;
+        }
+        this->Allowed[Index] = true;
+    }
+    return true;
+}
+
+VkResult Yukari::ImageOptions::Query(
+    VkPhysicalDevice Device,
+    VkFormat Format,
+    VkImageType Type,
+    VkImageTiling Tiling,
+    VkImageUsageFlags Usage,
+    VkImageCreateFlags Flags,
+    void const* Chain,
+    VkImageFormatProperties& Properties)
+{
+    Properties = {};
+    this->DepthUsage = Usage;
+    this->StencilUsage = Usage;
+    auto Next = static_cast<VkBaseInStructure const*>(Chain);
+    for (; Next; Next = Next->pNext)
+    {
+        if (Next->sType == VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO &&
+            Format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+        {
+            using Info = VkImageStencilUsageCreateInfo;
+            auto Stencil = reinterpret_cast<Info const*>(Next)->stencilUsage;
+            constexpr auto Shared = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            if (!Stencil || ((Stencil ^ Usage) & Shared))
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+            this->StencilUsage = Stencil;
+        }
+        if (Next->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO)
+        {
+            auto List = reinterpret_cast<VkImageFormatListCreateInfo const*>(
+                Next);
+            if (!(Flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
+                List->viewFormatCount > 1)
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+            auto Count = List->viewFormatCount;
+            if (!this->Formats.Set(Count, List->pViewFormats))
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+            auto Supported = FormatUsage(Device, Format, Tiling);
+            auto Bytes = ColorBytes(Format);
+            for (uint32_t I = 0; I < Count; ++I)
+            {
+                auto View = List->pViewFormats[I];
+                if (View == Format)
+                {
+                    continue;
+                }
+                bool Compatible = Etc(Format) ?
+                    Etc(View) && EtcKind(View) / 2 == EtcKind(Format) / 2 :
+                    Bytes && Bytes == ColorBytes(View);
+                if (!Compatible)
+                {
+                    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+                }
+                Supported |= FormatUsage(Device, View, Tiling);
+            }
+            auto Requested = Usage & ~VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+            if (Count && (Flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT) &&
+                (Requested & ~Supported))
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+        }
+    }
+    return ::vkGetPhysicalDeviceImageFormatProperties(
+        Device,
+        Format,
+        Type,
+        Tiling,
+        Usage | this->StencilUsage,
+        Flags,
+        &Properties);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2KHR(
     VkPhysicalDevice physicalDevice,
     VkPhysicalDeviceImageFormatInfo2 const* pImageFormatInfo,
@@ -425,14 +558,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2KHR(
     }
     else
     {
-        Result = ::vkGetPhysicalDeviceImageFormatProperties(
+        Yukari::ImageOptions Options;
+        Result = Options.Query(
             physicalDevice,
             Info.format,
             Info.type,
             Info.tiling,
             Info.usage,
             Info.flags,
-            &Properties);
+            Info.pNext,
+            Properties);
     }
     if (Handle || Yukari::TraceImageUsage(Info.type, Info.usage, Info.flags) ||
         (Info.format >= VK_FORMAT_G8B8G8R8_422_UNORM &&

@@ -16,6 +16,8 @@ namespace Yukari
     inline bool Collective(uint32_t Op)
     {
         return Op == spv::OpGroupNonUniformElect ||
+            Op == spv::OpGroupNonUniformBroadcast ||
+            Op == spv::OpGroupNonUniformQuadBroadcast ||
             Op == spv::OpGroupNonUniformBallot ||
             Op == spv::OpGroupNonUniformBallotBitExtract ||
             (Op >= spv::OpGroupNonUniformIAdd &&
@@ -243,7 +245,9 @@ namespace Yukari
             bool Float = T.basetype == Type::Float;
             bool Signed = T.basetype == Type::Int;
             bool Boolean = T.basetype == Type::Boolean;
-            auto Mode = Elect || Ballot ? 0u : C[3];
+            bool Quad = OpCode == OpGroupNonUniformQuadBroadcast;
+            bool Broadcast = Quad || OpCode == OpGroupNonUniformBroadcast;
+            auto Mode = Elect || Ballot || Broadcast ? 0u : C[3];
             if ((!Boolean && (T.width != 32 || (!Float && !Signed &&
                 T.basetype != Type::UInt))) || T.columns != 1 ||
                 !T.array.empty() || Mode > GroupOperationExclusiveScan)
@@ -257,7 +261,7 @@ namespace Yukari
                 Kind += std::to_string(T.vecsize);
             }
             auto Key = "YukariWave" + std::to_string(C[1]);
-            auto Slot = Key + "[Vertex >> 5u]";
+            auto Slot = Key + (Quad ? "[Vertex >> 2u]" : "[Vertex >> 5u]");
             std::string Seed = "0";
             std::string Sign;
             bool Minimum = false;
@@ -283,6 +287,8 @@ namespace Yukari
             case OpGroupNonUniformLogicalXor: Sign = "!="; break;
             case OpGroupNonUniformBitwiseOr: Sign = "|"; break;
             case OpGroupNonUniformBitwiseXor: Sign = "^"; break;
+            case OpGroupNonUniformBroadcast:
+            case OpGroupNonUniformQuadBroadcast:
             case OpGroupNonUniformElect: break;
             case OpGroupNonUniformBallot: Sign = "|"; break;
             default: throw std::runtime_error("Unknown collective");
@@ -297,12 +303,13 @@ namespace Yukari
                 Seed = Float ? "asfloat(0xff800000u)" :
                     Signed ? "asint(0x80000000u)" : "0u";
             }
-            auto Dim = "[" + std::to_string(this->Waves) + "]";
+            auto Slots = Quad ? this->Waves * 8 : this->Waves;
+            auto Dim = "[" + std::to_string(Slots) + "]";
             auto Marker = Key + "Barrier();";
             if (this->Program.Parallel)
             {
                 if (Mode != GroupOperationReduce || T.vecsize != 1 ||
-                    Boolean || Ballot || Elect)
+                    Boolean || Ballot || Elect || Broadcast)
                 {
                     throw std::runtime_error("Unsupported parallel reduction");
                 }
@@ -334,6 +341,18 @@ namespace Yukari
             this->Program.Sites[Marker] = {
                 Kind + " " + Key + Dim + " = (" + Kind + Dim + ")0;\n",
                 Slot + " = (" + Kind + ")" + Seed + ";\n" };
+            if (Broadcast)
+            {
+                // The SPIR-V 1.5 index is uniform within the group, not
+                // necessarily a literal. Only its source lane publishes.
+                auto Lane = Quad ? "(Vertex & 3u)" : "(Vertex & 31u)";
+                this->statement(Slot, " = ", Lane, " == uint(",
+                    this->to_expression(C[4]), ") ? ",
+                    this->to_expression(C[3]), " : ", Slot, ";");
+                this->statement(Marker);
+                this->emit_op(C[0], C[1], Slot, false);
+                return;
+            }
             if (Elect || Mode == GroupOperationExclusiveScan)
             {
                 this->emit_op(C[0], C[1], Elect ? "!" + Slot : Slot, false);

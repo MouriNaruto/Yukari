@@ -39,6 +39,48 @@
                    Kind="Device" />
   </ItemGroup>
 
+  <!-- Core promotions must also work without enabling their KHR names. -->
+  <ItemGroup>
+    <_CtsGroup Include="api.info" List="api" Requires="Core12" Count="9"
+               Pattern="vulkan1p2\.(feature_bits_influence|features|properties|
+                        (feature|property)_extensions_consistency)|
+                        vulkan1p2_limits_validation\.general|
+                        get_physical_device_properties2\.features\.
+                        (imageless_framebuffer|uniform_buffer_standard_layout|
+                        separate_depth_stencil_layouts)_features" />
+    <!-- With the promoted structures in the feature chain these two
+         factories perform the individual negative device creations. -->
+    <_CtsGroup Include="api.device_init.create_device_unsupported_features"
+               List="api" Requires="Core12" Count="2"
+               Pattern="vulkan1[12]_features" />
+    <_CtsGroup Include="spirv_assembly.instruction" List="spirv-assembly"
+               Requires="Core12" Count="6"
+               Pattern="compute\.spirv_version\.1_[45]_compute|
+                        graphics\.spirv_version\.1_[45]_(vertex|fragment)" />
+    <!-- Only the matching graphics blocks. The compute factory requires
+         a separate queue family without graphics support. -->
+    <_CtsGroup Include="ubo" List="ubo" Requires="Core12" Count="1912"
+               Pattern=".+\.std430[._].+" Replace="std430" With="std140" />
+    <_CtsGroup Include="api.copy_and_blit.core" List="api" Requires="Core12"
+               Pattern="(blit_image|image_to_image)\.all_formats\.
+                        depth_stencil\.2d(_to_2d)?\.(d32_sfloat_s8_uint)_\3
+                        _separate_layouts\.\w+" Count="8"
+               Replace="_separate_layouts." With="." />
+    <_CtsGroup Include="api.image_clearing.core" List="api" Count="80"
+               Requires="Core12,SampledDepthStencil"
+               Pattern="(clear_depth_stencil_image\.2d|
+                        (partial_)?clear_depth_stencil_attachment)\.
+                        \w+\.d32_sfloat_s8_uint_separate_layouts_
+                        (depth|stencil)(_\d+x\d+)?" />
+    <_CtsGroup Include="imageless_framebuffer.none" List="imageless-framebuffer"
+               Requires="Core12" Count="3"
+               Pattern="color|different_attachments|multisubpass" />
+    <_CtsGroup Include="renderpasses.renderpass2.depth_stencil_resolve.misc"
+               List="renderpasses" Requires="Core12" Count="2"
+               Pattern="properties|
+                        resolve_stencil_aspect_that_is_not_present" />
+  </ItemGroup>
+
   <!-- Vulkan 1.1 promotions do not require enumerating the old extension
        names. Test zero feature structures as well as refused enables. -->
   <ItemGroup>
@@ -121,7 +163,7 @@
     <_CtsGroup Include="api" List="api" Requires="Core11"
                Pattern="(copy_and_blit|image_clearing)\.
                         dedicated_allocation\..+"
-               Replace=".dedicated_allocation." With=".core." Count="9429" />
+               Replace=".dedicated_allocation." With=".core." Count="9517" />
     <_CtsGroup Include="memory.mapping.dedicated_alloc" List="memory"
                Requires="Core11,LinearCopies" Pattern="(buffer|image)\.(.+)"
                Like="memory.mapping.suballocation.$2" Count="1422" />

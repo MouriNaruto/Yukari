@@ -35,6 +35,9 @@ namespace Yukari.Tests
         private string Leaf => Name.Substring(Name.LastIndexOf('.') + 1);
         private const string End = @"\r?$";
         private const string Next = @"\r?\n";
+        private const string Core12Features =
+            @"Vulkan 1\.2 features imageless=1 uniform=1 subgroup=1 " +
+            "layouts=1 reset=1 timeline=1 broadcast=1";
 
         internal Evidence(RunVulkanCts Test, string Name, string Trace)
         {
@@ -249,7 +252,7 @@ namespace Yukari.Tests
             Check(ModulesExpected.SetEquals(Modules("instance")) &&
                 ModulesExpected.SetEquals(Modules("device")),
                     "Wrong Vulkan modules.");
-            int Instances = Count(@"vkCreateInstance api=1\.1 ");
+            int Instances = Count(@"vkCreateInstance api=1\.2 ");
             int Devices = Count("vkCreateDevice queues=");
             int Native = Instances + Devices;
             var Selection = Test.Backend == "warp" ? "warp" :
@@ -274,9 +277,10 @@ namespace Yukari.Tests
                 $"expected={Entry}/{Level}.");
             Check(Regex.Match(Text, "vkCreateInstance: applicationName: " +
                 "\"deqp\".*apiVersion: ([0-9.]+)").Groups[1].Value == "1.4.0" &&
-                Line(@"vkGetPhysicalDeviceProperties2 core api=1\.1\.0") &&
-                Line("vkGetPhysicalDeviceFeatures2 core"),
-                "Missing original CTS request or Vulkan 1.1 core queries.");
+                Line(@"vkGetPhysicalDeviceProperties2 core api=1\.2\.0") &&
+                Line("vkGetPhysicalDeviceFeatures2 core") &&
+                Line(Core12Features),
+                "Missing original CTS request or Vulkan 1.2 core queries.");
             CheckAdapter(Qpa, Native);
             CheckProfile(Native);
             var Compilers = Modules("compiler");
@@ -308,6 +312,7 @@ namespace Yukari.Tests
             CheckDevice(Qpa);
             CheckProperties();
             CheckCore11();
+            CheckCore12();
             CheckTransfers();
             CheckGraphics();
             CheckWork();

@@ -269,7 +269,8 @@ namespace Yukari.Tests
                 @"pProperties->apiVersion\s*=\s*Yukari::ApiVersion;");
             var Api = Declaration(Header, @"\bApiVersion\s*=\s*" +
                 @"VK_API_VERSION_1_(\d+)\s*;");
-            bool Vulkan11 = int.Parse(Api.Groups[1].Value) >= 1;
+            int Minor = int.Parse(Api.Groups[1].Value);
+            bool Vulkan11 = Minor >= 1;
             Capabilities.Add("Spirv13", Vulkan11 ? All : 0);
             int Promoted = Vulkan11 &&
                 Extensions.ContainsKey("VK_KHR_device_group_creation") ?
@@ -292,6 +293,31 @@ namespace Yukari.Tests
                 @"YukariPromoted\(vkGetPhysicalDeviceImageFormatProperties2\)");
             Capabilities.Add("Core11", Vulkan11 ? All : 0);
             var Properties = Read(Directory, "Properties2.cpp");
+            // Core availability is independent of the extension strings
+            // removed by the CTS when creating a Vulkan 1.2 device.
+            Check(Minor >= 2, "Missing Vulkan 1.2 core coverage.");
+            foreach (var Feature in new[] { "samplerMirrorClampToEdge",
+                "drawIndirectCount", "imagelessFramebuffer",
+                "uniformBufferStandardLayout", "shaderSubgroupExtendedTypes",
+                "separateDepthStencilLayouts", "hostQueryReset",
+                "timelineSemaphore", "subgroupBroadcastDynamicId" })
+            {
+                Declaration(Properties, @"Core12\." + Feature +
+                    @"\s*=\s*VK_TRUE;");
+            }
+            foreach (var Command in new[] { "CreateRenderPass2",
+                "CmdBeginRenderPass2", "CmdNextSubpass2", "CmdEndRenderPass2",
+                "CmdDrawIndirectCount", "CmdDrawIndexedIndirectCount",
+                "GetSemaphoreCounterValue", "WaitSemaphores", "SignalSemaphore",
+                "GetBufferDeviceAddress", "GetBufferOpaqueCaptureAddress",
+                "GetDeviceMemoryOpaqueCaptureAddress" })
+            {
+                Declaration(Dispatch, @"Yukari(Promoted|Entry)\(vk" + Command +
+                    @"\)");
+            }
+            Declaration(Dispatch,
+                "\"vkResetQueryPool\"[^}]*::vkResetQueryPoolEXT");
+            Capabilities.Add("Core12", All);
             Declaration(Properties, @"Group\.supportedStages\s*=\s*" +
                 @"VK_SHADER_STAGE_COMPUTE_BIT;");
             Declaration(Properties, @"Group\.subgroupSize\s*=\s*" +

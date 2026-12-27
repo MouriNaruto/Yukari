@@ -72,7 +72,8 @@ namespace Yukari.Tests
                 "texture" or "ycbcr" => Category.Sampling,
                 "clipping" or "draw" or "dynamic_state" or "multiview" or
                     "fragment_operations" or "query_pool" or "rasterization"
-                    or "renderpasses" => Category.Rendering,
+                    or "renderpasses" or "imageless_framebuffer" =>
+                    Category.Rendering,
                 "pipeline" when Parts[2] == "monolithic" => Parts[3] switch
                 {
                     "vertex_input" or "interface_matching" => Category.Shaders,

@@ -11,10 +11,12 @@ namespace Yukari.Tests
     {
         private void CheckFeatureChain()
         {
-            bool Query = Starts("api.info.get_physical_device_properties2." +
-                "features.");
-            if (!Query && !Starts("api.device_init." +
-                "create_device_unsupported_features."))
+            if (Starts("api.device_init.create_device_unsupported_features."))
+            {
+                CheckFeatureRejections();
+                return;
+            }
+            if (!Starts("api.info.get_physical_device_properties2.features."))
             {
                 return;
             }
@@ -39,20 +41,12 @@ namespace Yukari.Tests
             {
                 return;
             }
-            if (Query)
-            {
-                // The factory also returns Pass when it skips both queries.
-                Check(Node["Result"].InnerText == "Querying succeeded" &&
-                    Count("Single feature query type=" + Type + End) == 2 &&
-                    Fields.All(Field => Regex.IsMatch(Node.InnerText,
-                        @"(?m)^[ \t]*" + Field + " = 0" + End)),
-                    "Missing promoted feature values or repeated query.");
-            }
-            else
-            {
-                Check(Count("Unsupported feature structure " + Type + End) ==
-                    Fields.Length, "Missing individual feature rejections.");
-            }
+            // The factory also returns Pass when it skips both queries.
+            Check(Node["Result"].InnerText == "Querying succeeded" &&
+                Count("Single feature query type=" + Type + End) == 2 &&
+                Fields.All(Field => Regex.IsMatch(Node.InnerText,
+                    @"(?m)^[ \t]*" + Field + " = 0" + End)),
+                "Missing promoted feature values or repeated query.");
         }
 
         private void CheckCore11()

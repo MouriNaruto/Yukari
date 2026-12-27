@@ -33,17 +33,95 @@ static void TrackUses(VkRenderPass_T& Pass, uint32_t Plane)
             if (auto Prior = Last[I])
             {
                 Use.Previous[K] = Prior->Ref(Slot[I]).layout;
+                Use.PreviousStencil[K] = Prior->StencilLayouts[Slot[I]];
                 Pass.Use(Prior->Index, Plane).Last &= ~(1u << Slot[I]);
             }
             else
             {
                 Use.Previous[K] = Pass.Attachments[I].initialLayout;
+                Use.PreviousStencil[K] = Pass.Attachments[I].StencilInitial;
                 Use.First |= 1u << K;
             }
             Last[I] = &Part;
             Slot[I] = K;
         }
     }
+}
+
+template<typename T>
+static T const* FindInfo(
+    void const* Chain,
+    VkStructureType Type)
+{
+    auto Next = static_cast<VkBaseInStructure const*>(Chain);
+    for (; Next; Next = Next->pNext)
+    {
+        if (Next->sType == Type)
+        {
+            return reinterpret_cast<T const*>(Next);
+        }
+    }
+    return nullptr;
+}
+
+static VkImageLayout StencilLayout(VkAttachmentReference2 const& Ref)
+{
+    auto Layout = ::FindInfo<VkAttachmentReferenceStencilLayout>(
+        Ref.pNext,
+        VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT);
+    return Layout ? Layout->stencilLayout : Ref.layout;
+}
+
+static bool SetDepthResolve(
+    VkRenderPass_T const& Pass,
+    VkRenderPass_T::Phase& Part,
+    VkSubpassDescription2 const& Step)
+{
+    auto Info = ::FindInfo<VkSubpassDescriptionDepthStencilResolve>(
+        Step.pNext,
+        VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
+    auto Ref = Info ? Info->pDepthStencilResolveAttachment : nullptr;
+    if (!Ref || Ref->attachment == VK_ATTACHMENT_UNUSED)
+    {
+        return true;
+    }
+    if (Part.Depth.attachment >= Pass.Count || Ref->attachment >= Pass.Count)
+    {
+        return false;
+    }
+    auto const& From = Pass.Attachments[Part.Depth.attachment];
+    auto const& To = Pass.Attachments[Ref->attachment];
+    if (From.samples != VK_SAMPLE_COUNT_4_BIT ||
+        To.samples != VK_SAMPLE_COUNT_1_BIT ||
+        (From.format != To.format &&
+            !(From.format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+                To.format == VK_FORMAT_D32_SFLOAT)))
+    {
+        return false;
+    }
+    if (Info->depthResolveMode)
+    {
+        if (Info->depthResolveMode != VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)
+        {
+            return false;
+        }
+        Part.ResolveAspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+    }
+    if (To.format == VK_FORMAT_D32_SFLOAT_S8_UINT && Info->stencilResolveMode)
+    {
+        if (Info->stencilResolveMode != VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)
+        {
+            return false;
+        }
+        Part.ResolveAspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+    Part.ResolveDepth.attachment = Ref->attachment;
+    Part.ResolveDepth.layout = Ref->layout;
+    Part.StencilLayouts[Part.DepthResolve] = ::StencilLayout(*Ref);
+    // A mode for an absent aspect has no effect, but the attachment
+    // still participates in layout transitions and load/store operations.
+    return Info->depthResolveMode != VK_RESOLVE_MODE_NONE ||
+        Info->stencilResolveMode != VK_RESOLVE_MODE_NONE;
 }
 
 template<typename Info>
@@ -157,13 +235,14 @@ static VkResult CreatePass(
     }
     using Phase = VkRenderPass_T::Phase;
     using Access = VkRenderPass_T::Access;
-    static_assert(alignof(Phase) == alignof(VkAttachmentDescription));
+    using Description = VkRenderPass_T::Description;
+    static_assert(alignof(Phase) == alignof(Description));
     static_assert(alignof(Phase) == alignof(Access));
     uint32_t Planes = 1 + std::bit_width(Views);
     auto Pass = Yukari::Allocate<VkRenderPass_T>(pAllocator,
         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Steps * sizeof(Phase) +
             Steps * Planes * sizeof(Access) +
-            Count * sizeof(VkAttachmentDescription));
+            Count * sizeof(Description));
     if (!Pass)
     {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -174,7 +253,7 @@ static VkResult CreatePass(
     Pass->Phases = ::new (Pass + 1) Phase[Steps];
     Pass->Uses = ::new (Pass->Phases + Steps) Access[Steps * Planes];
     Pass->Attachments = ::new (Pass->Uses + Steps * Planes)
-        VkAttachmentDescription[Count];
+        Description[Count];
     for (uint32_t N = 0; N < Count; ++N)
     {
         auto const& From = pCreateInfo->pAttachments[N];
@@ -188,6 +267,24 @@ static VkResult CreatePass(
         To.stencilStoreOp = From.stencilStoreOp;
         To.initialLayout = From.initialLayout;
         To.finalLayout = From.finalLayout;
+        To.StencilInitial = From.initialLayout;
+        To.StencilFinal = From.finalLayout;
+        if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo2>)
+        {
+            auto Layout = ::FindInfo<VkAttachmentDescriptionStencilLayout>(
+                From.pNext,
+                VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT);
+            if (Layout)
+            {
+                if (!device->SeparateDepthStencilLayouts)
+                {
+                    Yukari::Free(Pass, pAllocator);
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                To.StencilInitial = Layout->stencilInitialLayout;
+                To.StencilFinal = Layout->stencilFinalLayout;
+            }
+        }
     }
     auto Reference = [](auto const& Ref) -> VkAttachmentReference
     {
@@ -215,15 +312,33 @@ static VkResult CreatePass(
         }
         if (Step.pDepthStencilAttachment)
         {
-            Part.Depth = Reference(*Step.pDepthStencilAttachment);
+            auto const& Ref = *Step.pDepthStencilAttachment;
+            Part.Depth = Reference(Ref);
+            auto& Layout = Part.StencilLayouts[Yukari::ColorSlots];
+            Layout = Ref.layout;
+            if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo2>)
+            {
+                Layout = ::StencilLayout(Ref);
+            }
+        }
+        if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo2>)
+        {
+            if (!::SetDepthResolve(*Pass, Part, Step))
+            {
+                Yukari::Free(Pass, pAllocator);
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
         }
         Part.InputCount = Step.inputAttachmentCount;
         for (uint32_t K = 0; K < Part.InputCount; ++K)
         {
             auto const& Input = Step.pInputAttachments[K];
             Part.Inputs[K] = Reference(Input);
+            auto& Layout = Part.StencilLayouts[Part.FirstInput + K];
+            Layout = Input.layout;
             if constexpr (std::is_same_v<Info, VkRenderPassCreateInfo2>)
             {
+                Layout = ::StencilLayout(Input);
                 Part.InputAspects[K] = Input.aspectMask;
             }
         }
@@ -235,9 +350,18 @@ static VkResult CreatePass(
             {
                 continue;
             }
-            if (I >= Count || (K < Part.FirstInput &&
-                (K == Yukari::ColorSlots) !=
-                    Yukari::IsDepthFormat(Pass->Attachments[I].format)))
+            if (I >= Count)
+            {
+                Yukari::Free(Pass, pAllocator);
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            bool Depth = K == Yukari::ColorSlots || K == Part.DepthResolve;
+            auto Format = Pass->Attachments[I].format;
+            bool Stencil = Format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+            if ((K < Part.FirstInput &&
+                Depth != Yukari::IsDepthFormat(Format)) ||
+                (Stencil && !device->SeparateDepthStencilLayouts &&
+                    Part.StencilLayouts[K] != Ref.layout))
             {
                 Yukari::Free(Pass, pAllocator);
                 return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -250,7 +374,9 @@ static VkResult CreatePass(
             if (Before < K)
             {
                 if (K < Part.FirstInput ||
-                    Part.Ref(Before).layout != Ref.layout)
+                    Part.Ref(Before).layout != Ref.layout ||
+                    (Stencil && Part.StencilLayouts[Before] !=
+                        Part.StencilLayouts[K]))
                 {
                     Yukari::Free(Pass, pAllocator);
                     return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -355,7 +481,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
     *pFramebuffer = VK_NULL_HANDLE;
     auto Pass = Yukari::FromHandle<VkRenderPass_T>(pCreateInfo->renderPass);
     auto Layers = pCreateInfo->layers;
-    if (pCreateInfo->flags || !Layers || Layers > Yukari::MaxLayers ||
+    bool Imageless = pCreateInfo->flags == VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
+    if ((pCreateInfo->flags && (!Imageless || !device->ImagelessFramebuffer)) ||
+        !Layers || Layers > Yukari::MaxLayers ||
         !pCreateInfo->width || !pCreateInfo->height ||
         pCreateInfo->attachmentCount != Pass->Count ||
         pCreateInfo->width > Yukari::MaxExtent ||
@@ -371,6 +499,19 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
         }
         Layers = std::bit_width(Pass->ViewMask);
     }
+    VkFramebufferAttachmentImageInfo const* Images = nullptr;
+    if (Imageless && Pass->Count)
+    {
+        auto Info = ::FindInfo<VkFramebufferAttachmentsCreateInfo>(
+            pCreateInfo->pNext,
+            VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO);
+        if (!Info || Info->attachmentImageInfoCount != Pass->Count ||
+            !Info->pAttachmentImageInfos)
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        Images = Info->pAttachmentImageInfos;
+    }
     // A view may restrict the image's usage. A feedback attachment needs
     // both roles even when its second reference shares a layout transition.
     for (uint32_t N = 0; N < Pass->PhaseCount; ++N)
@@ -383,42 +524,78 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
             {
                 continue;
             }
-            auto View = Yukari::FromHandle<VkImageView_T>(
-                pCreateInfo->pAttachments[Index]);
+            auto Available = Images ? Images[Index].usage :
+                Yukari::FromHandle<VkImageView_T>(
+                    pCreateInfo->pAttachments[Index])->Usage;
             auto Usage = K >= Phase.FirstInput ?
                 VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT :
-                K == Yukari::ColorSlots ?
+                K == Yukari::ColorSlots || K == Phase.DepthResolve ?
                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT :
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            if (!(View->Usage & Usage))
+            if (!(Available & Usage))
             {
                 return VK_ERROR_FEATURE_NOT_PRESENT;
             }
         }
     }
     using Target = VkFramebuffer_T::Attachment;
-    static_assert(alignof(VkFramebuffer_T) >= alignof(Target));
+    using Requirement = VkFramebuffer_T::Requirement;
     auto Slots = Pass->Count * Layers;
-    auto Frame = Yukari::Allocate<VkFramebuffer_T>(pAllocator,
-        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, Slots * sizeof(Target));
+    auto Frame = Images ? Yukari::Allocate<VkFramebuffer_T, Requirement>(
+        pAllocator,
+        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT,
+        Pass->Count * sizeof(Requirement)) :
+        Yukari::Allocate<VkFramebuffer_T, Target>(
+            pAllocator,
+            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT,
+            Slots * sizeof(Target));
     if (!Frame)
     {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     Frame->Device = device;
     Frame->Size = { pCreateInfo->width, pCreateInfo->height };
-    Frame->Targets = ::new (Frame + 1) Target[Slots];
     Frame->Count = Pass->Count;
     Frame->Layers = Layers;
     Frame->ViewMask = Pass->ViewMask;
+    if (Images)
+    {
+        auto Storage = Yukari::GetTail<Requirement>(Frame);
+        Frame->Requirements = ::new (Storage) Requirement[Pass->Count];
+    }
+    else
+    {
+        auto Storage = Yukari::GetTail<Target>(Frame);
+        Frame->Targets = ::new (Storage) Target[Slots];
+    }
     for (uint32_t Index = 0; Index < Pass->Count; ++Index)
     {
+        auto Required = Pass->ViewMask ?
+            uint32_t(std::bit_width(Pass->AttachmentViews[Index])) : Layers;
+        if (Images)
+        {
+            auto const& Image = Images[Index];
+            auto& Item = Frame->Requirements[Index];
+            Item.Flags = Image.flags;
+            Item.Usage = Image.usage;
+            Item.Layers = Image.layerCount;
+            Item.Size.width = Image.width;
+            Item.Size.height = Image.height;
+            if (!Item.Formats.Set(Image.viewFormatCount, Image.pViewFormats) ||
+                !Item.Formats.Contains(Pass->Attachments[Index].format) ||
+                Item.Size.width < Frame->Size.width ||
+                Item.Size.height < Frame->Size.height ||
+                Item.Layers < Required)
+            {
+                Yukari::Free(Frame, pAllocator);
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            continue;
+        }
         auto View = Yukari::FromHandle<VkImageView_T>(
             pCreateInfo->pAttachments[Index]);
         auto Image = View->Source()->Depth() ? View->Source() : View->Image;
         auto Size = Image->Extent(View->Base);
-        auto Required = Pass->ViewMask ?
-            uint32_t(std::bit_width(Pass->AttachmentViews[Index])) : Layers;
         if (!Image->Target || Image->Device != device || View->Count != 1 ||
             Image->Format != Pass->Attachments[Index].format ||
             Image->Samples != Pass->Attachments[Index].samples ||
@@ -458,6 +635,62 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
     }
     *pFramebuffer = Yukari::ToHandle<VkFramebuffer>(Frame);
     return VK_SUCCESS;
+}
+
+VkResult VkFramebuffer_T::Bind(
+    VkRenderPass Pass,
+    void const* Chain,
+    VkAllocationCallbacks const* Allocator,
+    VkFramebuffer_T*& Bound) const
+{
+    auto Begin = ::FindInfo<VkRenderPassAttachmentBeginInfo>(
+        Chain,
+        VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO);
+    if (!Begin || Begin->attachmentCount != this->Count || !Begin->pAttachments)
+    {
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    for (uint32_t I = 0; I < this->Count; ++I)
+    {
+        auto const& Item = this->Requirements[I];
+        auto View = Yukari::FromHandle<VkImageView_T>(Begin->pAttachments[I]);
+        if (!View || View->Layers != Item.Layers || View->Usage != Item.Usage)
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        auto Image = View->Source();
+        auto Extent = Image->Extent(View->Base);
+        auto const& Formats = Image->Options.Formats;
+        if (Extent.width != Item.Size.width ||
+            Extent.height != Item.Size.height ||
+            Image->Flags != Item.Flags ||
+            (Formats.Count && (Formats.Count != Item.Formats.Count ||
+                Formats.Allowed != Item.Formats.Allowed)))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+    }
+    VkFramebufferCreateInfo Info = {};
+    Info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    Info.renderPass = Pass;
+    Info.attachmentCount = this->Count;
+    Info.pAttachments = Begin->pAttachments;
+    Info.width = this->Size.width;
+    Info.height = this->Size.height;
+    Info.layers = this->ViewMask ? 1u : this->Layers;
+    VkFramebuffer Handle = VK_NULL_HANDLE;
+    auto Result = ::vkCreateFramebuffer(
+        this->Device,
+        &Info,
+        Allocator,
+        &Handle);
+    if (Result == VK_SUCCESS)
+    {
+        Bound = Yukari::FromHandle<VkFramebuffer_T>(Handle);
+        Yukari::Trace("Imageless bind attachments=%u layers=%u",
+            this->Count, this->Layers);
+    }
+    return Result;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkDestroyFramebuffer(

@@ -110,9 +110,6 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
             ::RequestsIndexing(Info) ||
             Info.samplerFilterMinmax ||
             Info.scalarBlockLayout ||
-            Info.imagelessFramebuffer ||
-            Info.uniformBufferStandardLayout ||
-            Info.separateDepthStencilLayouts ||
             Info.bufferDeviceAddress ||
             Info.bufferDeviceAddressCaptureReplay ||
             Info.bufferDeviceAddressMultiDevice ||
@@ -120,8 +117,7 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
             Info.vulkanMemoryModelDeviceScope ||
             Info.vulkanMemoryModelAvailabilityVisibilityChains ||
             Info.shaderOutputViewportIndex ||
-            Info.shaderOutputLayer ||
-            Info.subgroupBroadcastDynamicId;
+            Info.shaderOutputLayer;
     }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES:
     {
@@ -152,24 +148,6 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
     {
         using Features = VkPhysicalDeviceScalarBlockLayoutFeatures;
         return reinterpret_cast<Features const*>(Next)->scalarBlockLayout != 0;
-    }
-    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES:
-    {
-        using Features = VkPhysicalDeviceImagelessFramebufferFeatures;
-        auto Info = reinterpret_cast<Features const*>(Next);
-        return Info->imagelessFramebuffer != 0;
-    }
-    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES:
-    {
-        using Features = VkPhysicalDeviceUniformBufferStandardLayoutFeatures;
-        auto Info = reinterpret_cast<Features const*>(Next);
-        return Info->uniformBufferStandardLayout != 0;
-    }
-    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES:
-    {
-        using Features = VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures;
-        auto Info = reinterpret_cast<Features const*>(Next);
-        return Info->separateDepthStencilLayouts != 0;
     }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES:
     {
@@ -224,6 +202,48 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
     }
 }
 
+// A promoted feature structure can carry several requests, including
+// dependencies. Record the actual fields in declaration order, not just
+// the first unsupported one. Do not count the structure's tail padding.
+static void TraceUnsupportedFeatures(VkBaseInStructure const* Next)
+{
+    bool Core11 = Next->sType ==
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    if (!Core11 && Next->sType !=
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+    {
+        Yukari::Trace("Unsupported feature structure %u", Next->sType);
+        return;
+    }
+    using Features11 = VkPhysicalDeviceVulkan11Features;
+    using Features12 = VkPhysicalDeviceVulkan12Features;
+    constexpr uint32_t Fields11 = 12;
+    constexpr uint32_t Fields12 = 47;
+    constexpr auto First = offsetof(Features11, storageBuffer16BitAccess);
+    static_assert(First == offsetof(Features12, samplerMirrorClampToEdge));
+    static_assert(offsetof(Features11, shaderDrawParameters) ==
+        First + (Fields11 - 1) * sizeof(VkBool32));
+    static_assert(offsetof(Features12, subgroupBroadcastDynamicId) ==
+        First + (Fields12 - 1) * sizeof(VkBool32));
+    static_assert(Fields11 <= 64 && Fields12 <= 64);
+    auto Data = reinterpret_cast<uint8_t const*>(Next) + First;
+    uint64_t Mask = 0;
+    auto Count = Core11 ? Fields11 : Fields12;
+    for (uint32_t I = 0; I < Count; ++I)
+    {
+        VkBool32 Enabled;
+        ::memcpy(&Enabled, Data + I * sizeof(Enabled), sizeof(Enabled));
+        if (Enabled)
+        {
+            Mask |= uint64_t(1) << I;
+        }
+    }
+    Yukari::Trace(
+        "Unsupported feature structure %u mask=0x%llX",
+        Next->sType,
+        Mask);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     VkPhysicalDevice physicalDevice,
     VkDeviceCreateInfo const* pCreateInfo,
@@ -234,6 +254,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     bool Swapchain = false;
     bool Multiview = false;
     bool RenderPass2 = false;
+    bool Imageless = false;
+    bool SeparateLayouts = false;
     bool DrawCountExtension = false;
     bool TimelineExtension = false;
     bool TimelineSemaphore = false;
@@ -305,6 +327,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    constexpr auto LayoutFeatures =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES;
     constexpr auto SubgroupFeatures =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
     bool DrawIndirectCount = DrawCountExtension;
@@ -314,7 +338,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     {
         if (::UnsupportedFeatures(Next))
         {
-            Yukari::Trace("Unsupported feature structure %u", Next->sType);
+            ::TraceUnsupportedFeatures(Next);
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
         if (Next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
@@ -346,9 +370,25 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
             }
             MirrorClamp = Clamp;
             DrawIndirectCount = Count;
+            Imageless = Info->imagelessFramebuffer != VK_FALSE;
+            SeparateLayouts = Info->separateDepthStencilLayouts != VK_FALSE;
             HostQueryReset = Info->hostQueryReset != VK_FALSE;
             TimelineSemaphore = Info->timelineSemaphore != VK_FALSE;
             SubgroupTypes = Info->shaderSubgroupExtendedTypes != VK_FALSE;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES)
+        {
+            using Features = VkPhysicalDeviceImagelessFramebufferFeatures;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            Imageless = Info->imagelessFramebuffer != VK_FALSE;
+        }
+        else if (Next->sType == LayoutFeatures)
+        {
+            using Features =
+                VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            SeparateLayouts = Info->separateDepthStencilLayouts != VK_FALSE;
         }
         else if (Next->sType == SubgroupFeatures)
         {
@@ -456,6 +496,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     Device->MirrorClamp = MirrorClamp;
     Device->Multiview = Multiview;
     Device->RenderPass2 = RenderPass2;
+    Device->ImagelessFramebuffer = Imageless;
+    Device->SeparateDepthStencilLayouts = SeparateLayouts;
     Device->DrawCountExtension = DrawCountExtension;
     Device->DrawIndirectCount = DrawIndirectCount;
     Device->TimelineExtension = TimelineExtension;

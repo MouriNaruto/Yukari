@@ -37,6 +37,7 @@ namespace
 
     Entry const g_GlobalCommands[] =
     {
+        YukariEntry(vkGetInstanceProcAddr),
         YukariEntry(vkCreateInstance),
         YukariEntry(vkEnumerateInstanceExtensionProperties),
         YukariEntry(vkEnumerateInstanceLayerProperties),

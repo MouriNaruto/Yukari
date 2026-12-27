@@ -95,7 +95,7 @@ namespace Yukari.Tests
             var Json = File.ReadAllText(Manifest).Trim();
             Files.Check(Files.Hash(Manifest) == Files.Hash(Original) &&
                 Json.Contains("\"library_path\":\".\\\\" + Driver + ".dll\"") &&
-                Json.Contains("\"api_version\":\"1.1.0\""),
+                Json.Contains("\"api_version\":\"1.2.0\""),
                 "Unexpected or outdated ICD manifest: " + Manifest);
             var Info = FileVersionInfo.GetVersionInfo(Library);
             Version = (Info.FileMajorPart << 22) | (Info.FileMinorPart << 12) |

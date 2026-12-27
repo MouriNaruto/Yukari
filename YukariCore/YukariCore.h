@@ -31,7 +31,7 @@ namespace Yukari
 {
     using Microsoft::WRL::ComPtr;
 
-    constexpr uint32_t ApiVersion = VK_API_VERSION_1_1;
+    constexpr uint32_t ApiVersion = VK_API_VERSION_1_2;
     // Unregistered "YKRI". Replace with the Khronos ID for all backends.
     constexpr VkDriverId DriverId = static_cast<VkDriverId>(0x594b5249);
 
@@ -461,12 +461,15 @@ struct VkDevice_T
     Yukari::ComPtr<ID3DBlob> DepthSamples;
     Yukari::ComPtr<ID3DBlob> StencilWrite;
     Yukari::ComPtr<ID3DBlob> DepthStencilBlit[2];
+    Yukari::ComPtr<ID3DBlob> DepthStencilResolve[2];
     Yukari::ComPtr<ID3DBlob> IndexVertex;
     Yukari::ComPtr<ID3DBlob> ListVertex[3][2];
     bool Swapchain = false;
     bool MirrorClamp = false;
     bool Multiview = false;
     bool RenderPass2 = false;
+    bool ImagelessFramebuffer = false;
+    bool SeparateDepthStencilLayouts = false;
     bool DrawCountExtension = false;
     bool DrawIndirectCount = false;
     bool HostResetExtension = false;
