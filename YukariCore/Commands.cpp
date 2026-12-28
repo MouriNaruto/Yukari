@@ -3096,15 +3096,6 @@ static VkResult RunDispatch(
     Yukari::ComputeBindings& Bindings)
 {
     auto FirstOutput = Bindings.Output;
-    std::unique_ptr<uint8_t[]> Journal;
-    if (Bindings.CheckJournal)
-    {
-        Journal.reset(new (std::nothrow) uint8_t[FirstOutput.Bytes + 4]);
-        if (!Journal)
-        {
-            return VK_ERROR_OUT_OF_HOST_MEMORY;
-        }
-    }
     auto View = [&](uint32_t Pass)
     {
         return Pass ? Bindings.Additional[Pass - 1] : FirstOutput;
@@ -3197,12 +3188,13 @@ static VkResult RunDispatch(
             {
                 Yukari::Trace("Storage discard pass=%u writable=0", Pass);
             }
-            if (Journal)
+            if (Bindings.CheckJournal)
             {
-                ::memcpy(Journal.get(), Output.Data, Output.Bytes);
-                ::memset(Journal.get() + Output.Bytes, 0, 4);
-                Output.Data = Journal.get();
-                Output.Bytes += 4;
+                // The private overflow word follows the writable range,
+                // which is empty for a discard target.
+                auto Offset = Bindings.Info.Writable * sizeof(uint32_t);
+                ::memset(Output.Data + Offset, 0, sizeof(uint32_t));
+                Output.Bytes += sizeof(uint32_t);
             }
             Output.Bytes += FlagBytes;
             auto Result = Yukari::Dispatch(Native, Pipeline, Bindings, X, Y, Z);
@@ -3216,17 +3208,16 @@ static VkResult RunDispatch(
             {
                 return VK_NOT_READY;
             }
-            if (Journal)
+            if (Bindings.CheckJournal)
             {
-                Output = FirstOutput;
+                auto Offset = Bindings.Info.Writable * sizeof(uint32_t);
                 uint32_t Overflow;
-                ::memcpy(&Overflow, Journal.get() + Output.Bytes, 4);
+                ::memcpy(&Overflow, Output.Data + Offset, sizeof(Overflow));
                 if (Overflow)
                 {
                     Yukari::Trace("Storage journal capacity exceeded");
                     return VK_ERROR_DEVICE_LOST;
                 }
-                ::memcpy(Output.Data, Journal.get(), Output.Bytes);
             }
         }
         for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)

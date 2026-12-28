@@ -748,9 +748,10 @@ namespace Yukari::GroupPhases
             auto Repeats = Loop ? Trips : 1u;
             if (!Repeats || Repeats > Limit / Threads)
             {
-                // A single output may touch only a few words in a large
-                // view. Detect exhaustion on the GPU before publishing it.
-                Pipeline.SparseJournal = !Multiple && !Pipeline.CheckpointWords;
+                // Each pass reconstructs the same tagged word set. Check
+                // all passes for overflow before publishing any of them.
+                Pipeline.SparseJournal = !Pipeline.CheckpointWords &&
+                    (!Multiple || !Pipeline.WordImages);
                 if (Pipeline.WordImages && !Pipeline.SparseJournal)
                 {
                     return false;

@@ -1439,10 +1439,10 @@ VkResult Yukari::GetComputeBindings(
             std::swap(Span, Bindings.Additional[Pass - 1]);
         }
     }
-    // A buffer that fits in the journal cannot exhaust its word keys.
-    // Keep the original readback size unless a runtime check is needed.
-    Bindings.CheckJournal = Pipeline.SparseJournal &&
-        (Pipeline.WordImages || Span.Bytes > Pipeline.JournalBytes);
+    // Count the union of feedback ranges, not the largest individual
+    // view. A small union cannot exhaust the journal's word keys.
+    uint32_t Deferred = 0;
+    Bindings.CheckJournal = Pipeline.SparseJournal && Pipeline.WordImages;
     if (Pipeline.MaskedStores || Pipeline.Ordered || Pipeline.WordImages)
     {
         for (uint32_t N = 0; N < Bindings.Passes; ++N)
@@ -1474,13 +1474,20 @@ VkResult Yukari::GetComputeBindings(
                 }
                 if (Same && Pipeline.JournalBytes && !Bindings.CheckJournal)
                 {
-                    if (View.Bytes > Pipeline.JournalBytes - Journal)
+                    if (View.Bytes <= Pipeline.JournalBytes - Journal)
+                    {
+                        Journal += View.Bytes;
+                    }
+                    else if (Pipeline.SparseJournal)
+                    {
+                        Bindings.CheckJournal = true;
+                    }
+                    else
                     {
                         Trace("Storage journal span rejected bytes=%u",
                             View.Bytes);
                         return VK_ERROR_DEVICE_LOST;
                     }
-                    Journal += View.Bytes;
                 }
                 if (!Same)
                 {
@@ -1511,35 +1518,46 @@ VkResult Yukari::GetComputeBindings(
                 // other output has consumed the same input snapshot.
                 // Paired execution reserves a larger snapshot with conflict
                 // flags for every pass after the grid has been validated.
-                if (!Pipeline.Paired &&
-                    N + 1 < Bindings.Passes &&
-                    !Bindings.Snapshot[N])
+                if (!Pipeline.Paired && N + 1 < Bindings.Passes)
                 {
-                    Bindings.Snapshot[N].reset(
-                        new (std::nothrow) uint8_t[View.Bytes]);
-                    if (!Bindings.Snapshot[N])
-                    {
-                        return VK_ERROR_OUT_OF_HOST_MEMORY;
-                    }
+                    Deferred |= 1u << N;
                 }
             }
         }
     }
-    if (Bindings.CheckJournal)
+    for (uint32_t N = 0; N < Bindings.Passes; ++N)
     {
-        if (Bindings.Passes != 1 ||
-            (Pipeline.WordImages && !Pipeline.Output.Image) ||
-            Pipeline.Lanes != 1 ||
-            Span.Bytes > MaxStorageBytes - 8)
+        auto const& View = N ? Bindings.Additional[N - 1] : Span;
+        auto Bytes = View.Bytes;
+        if (Bindings.CheckJournal)
         {
-            return VK_ERROR_DEVICE_LOST;
+            // Reserve one overflow word and leave room for continuation.
+            if (Pipeline.Paired ||
+                Pipeline.ProducerMask ||
+                Pipeline.Lanes != 1 ||
+                (Pipeline.WordImages && !Pipeline.Output.Image) ||
+                Bytes % sizeof(uint32_t) ||
+                Bytes > MaxStorageBytes - 2 * sizeof(uint32_t))
+            {
+                return VK_ERROR_DEVICE_LOST;
+            }
+            Trace("Compute %s journal bytes=%u slots=%u",
+                Pipeline.Output.Image ? "image" : "buffer",
+                Bytes,
+                Pipeline.JournalBytes / 4);
+            Bytes += sizeof(uint32_t);
         }
-        Trace("Compute %s journal bytes=%u slots=%u",
-            Pipeline.Output.Image ? "image" : "buffer",
-            Span.Bytes,
-            Pipeline.JournalBytes / 4);
+        else if (!(Deferred & (1u << N)))
+        {
+            continue;
+        }
+        Bindings.Snapshot[N].reset(new (std::nothrow) uint8_t[Bytes]);
+        if (!Bindings.Snapshot[N])
+        {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
     }
-    else if (Pipeline.JournalBytes)
+    if (Pipeline.JournalBytes && !Bindings.CheckJournal)
     {
         Trace("Compute journal bytes=%u limit=%u", Journal,
             Pipeline.JournalBytes);
