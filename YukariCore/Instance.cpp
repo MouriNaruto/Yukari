@@ -128,6 +128,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
         Yukari::Free(Instance, pAllocator);
         return Result;
     }
+    auto Application = pCreateInfo->pApplicationInfo;
+    if (Application && Application->apiVersion)
+    {
+        Instance->PhysicalDevice.RequestedApi = Application->apiVersion;
+    }
     Yukari::TraceModules("instance");
     Yukari::TraceIdentity(
         "vkCreateInstance api=1.%u properties2=%u deviceGroups=%u "

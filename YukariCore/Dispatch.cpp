@@ -160,7 +160,7 @@ namespace
     };
 
     // The loader uses the same slot for its trampoline and public GDPA.
-    // Only opt in for clients which call an unenabled fill-mode command.
+    // No implicit guard on devices created within the requested API.
     // This does not advertise extended dynamic state 3 or fillModeNonSolid.
     Entry const g_GuardedCommands[] =
     {

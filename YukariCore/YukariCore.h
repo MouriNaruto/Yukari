@@ -223,6 +223,7 @@ namespace Yukari
         D3D_FEATURE_LEVEL Level = D3D_FEATURE_LEVEL_10_0;
         bool DisableDirectCompute = false;
         bool GuardPolygonMode = false;
+        bool AutomaticPolygonGuard = true;
 
         uint32_t ShaderModel() const
         {
@@ -386,6 +387,7 @@ struct VkPhysicalDevice_T
 {
     VK_LOADER_DATA Dispatch = {};
     Yukari::DeviceOptions Options;
+    uint32_t RequestedApi = VK_API_VERSION_1_0;
     Yukari::ComPtr<IDXGIAdapter> Adapter;
     DXGI_ADAPTER_DESC Description = {};
     VkDeviceSize HeapBytes = Yukari::MaxResourceBytes;

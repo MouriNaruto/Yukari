@@ -58,6 +58,7 @@ namespace
         }
         Options.DisableDirectCompute = Disable[0] == L'1';
         Options.GuardPolygonMode = Guard[0] == L'1';
+        Options.AutomaticPolygonGuard = !Guard[0];
         if (!::wcscmp(Level, L"10_1"))
         {
             Options.Level = D3D_FEATURE_LEVEL_10_1;

@@ -332,6 +332,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     constexpr auto SubgroupFeatures =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
     bool DrawIndirectCount = DrawCountExtension;
+    bool AggregateFeatures = false;
     VkPhysicalDeviceFeatures const* Requested = pCreateInfo->pEnabledFeatures;
     for (auto Next = static_cast<VkBaseInStructure const*>(pCreateInfo->pNext);
         Next; Next = Next->pNext)
@@ -349,12 +350,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         else if (Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES)
         {
+            AggregateFeatures = true;
             using Features = VkPhysicalDeviceVulkan11Features;
             Multiview = reinterpret_cast<Features const*>(Next)->multiview != 0;
         }
         else if (Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
         {
+            AggregateFeatures = true;
             using Features = VkPhysicalDeviceVulkan12Features;
             auto Info = reinterpret_cast<Features const*>(Next);
             bool Clamp = Info->samplerMirrorClampToEdge != VK_FALSE;
@@ -514,6 +517,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     {
         Yukari::Free(Device, pAllocator);
         return Result != VK_SUCCESS ? Result : VK_ERROR_INITIALIZATION_FAILED;
+    }
+    // Both aggregate feature structures first appeared in 1.2. Clients
+    // using them beyond their declared API may also call the loader's
+    // fill trampoline without enabling the extension. Limit the guard to
+    // that invalid device request, not other devices on the same instance.
+    auto& Options = Device->Native.Options;
+    if (Options.AutomaticPolygonGuard && AggregateFeatures &&
+        physicalDevice->RequestedApi < VK_API_VERSION_1_2)
+    {
+        Options.GuardPolygonMode = true;
+        Yukari::Trace("Out-of-version feature chain api=%u fill guard=1",
+            physicalDevice->RequestedApi);
     }
     Result = Yukari::CreateBuffer(
         Device->Native,
