@@ -36,7 +36,7 @@ namespace Yukari.Tests
             "B61B4FB68D2EE1644347F529B4F16DE96ED35E36D51B0EAD769A4E498798178A";
 
         private const string Minimum12Hash =
-            "939807AC68D3B054000AD7DDD71B17E69D69FFFE0D2C4F8CE18EF9AE0C65E7C7";
+            "9BAAB0C1468C050303706B3215C6DC0096E4721F2721399EC3183BBDE363BBF1";
 
         private static string Digest(IEnumerable<string> Values)
         {
@@ -170,7 +170,7 @@ namespace Yukari.Tests
             var Minimum = Cases.Concat(Required.Select(Item => Item.Key))
                 .ToArray();
             var MinimumHash = Digest(Minimum);
-            Files.Check(Minimum.Length == 137761 &&
+            Files.Check(Minimum.Length == 137767 &&
                 MinimumHash == Minimum12Hash,
                 "Review Vulkan 1.2 floor membership or order: " + MinimumHash);
             Log.LogMessage(MessageImportance.High,

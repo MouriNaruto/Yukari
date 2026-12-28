@@ -251,6 +251,10 @@
                List="spirv-assembly" Requires="Core11,StorageBuffers" Count="7"
                Pattern="opatomic_storage_buffer\.
                         (iadd|isub|iinc|idec|load|store|compex)" />
+    <!-- The workgroup initializers additionally require variable pointers. -->
+    <_CtsGroup Include="spirv_assembly.instruction.compute.variable_init"
+               List="spirv-assembly" Requires="Core11,StorageBuffers" Count="5"
+               Pattern="private\.(float|vec4|matrix|floatarray|struct)" />
   </ItemGroup>
 
   <!-- vktApiFeatureInfo: the image format factories use custom instance
@@ -406,6 +410,10 @@
                Pattern="wait\.((all|one|poll)_signal_from_(device|host)|
                         host_wait_before_signal)|device_host\.misc\.
                         (initial_value|max_difference_value)" Count="9" />
+    <_CtsGroup Include="synchronization.timeline_semaphore.misc"
+               List="synchronization" Count="1"
+               Requires="VK_KHR_timeline_semaphore,StorageBuffers"
+               Pattern="ignore_timeline_semaphore_info" />
     <_CtsGroup Include="api" List="api" Requires="VK_EXT_host_query_reset"
                RegressionOnly="true" Count="2"
                Pattern="(info\.get_physical_device_properties2\.features|

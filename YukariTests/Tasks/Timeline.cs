@@ -18,6 +18,30 @@ namespace Yukari.Tests
             string Expected = "Pass";
             switch (Leaf)
             {
+                case "ignore_timeline_semaphore_info":
+                    // The two one-element value arrays do not describe any
+                    // timeline operations. Both sets of 64 handles are binary.
+                    CheckCompute = true;
+                    CheckBatches();
+                    SingleGrid(1, 1, 1, 4, DirectVertex: true);
+                    var Binary = Enumerable.Repeat("Binary typed", 128).Concat(
+                        new[]
+                        {
+                            "Binary wait=0 signal=64",
+                            "Compute inputs=0 push=1 aliases=0 " +
+                                "lanes=1 scatter=0",
+                            "Compute output set=0 binding=0 bytes=4",
+                            Work + Single,
+                            Submit + 1,
+                            "Binary wait=64 signal=64",
+                            "Binary wait=64 signal=0"
+                        });
+                    Check(Result == "Pass" && (!Points || PixelShaders > 0) &&
+                        Sequence("Timeline (?!difference=)|Binary |" +
+                            "Compute inputs=|Compute output |" + Work + "|" +
+                            Submit, Binary),
+                        "Missing binary semaphore handoff or push result.");
+                    return;
                 case "chain":
                     Expected = "Basic semaphore chain test passed";
                     // Each wait uses the preceding zero-based loop index.

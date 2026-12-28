@@ -380,6 +380,27 @@ namespace Yukari.Tests
 
         private void CheckTranslation()
         {
+            if (Starts("spirv_assembly.instruction.compute." +
+                "variable_init.private."))
+            {
+                // Each invocation copies one initialized object. All five
+                // layouts fill the same 128 FP32 words without any inputs.
+                int Words = Leaf switch
+                {
+                    "float" => 1,
+                    "vec4" => 4,
+                    "matrix" or "floatarray" => 8,
+                    "struct" => 16,
+                    _ => throw new InvalidOperationException(
+                        "Unknown private initializer.")
+                };
+                string Result = Node["Result"].InnerText;
+                Check(Result == "Output match with expected" &&
+                    !Has("Storage input binding=") &&
+                    Line("Compute output set=0 binding=0 bytes=512"),
+                    "Missing private initialization output or comparison.");
+                SingleGrid(128 / Words, 1, 128, 512, DirectVertex: Words == 1);
+            }
             string Plan = Name.Contains(".pointer_parameter.param_to_") ?
                 "calls expanded=2 aliased=1" :
                 Name.Contains(".empty_struct.copying.") ?
