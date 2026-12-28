@@ -35,6 +35,7 @@ namespace Yukari::GroupPhases
         std::string Base;
         std::string Array;
         std::string Slot;
+        bool m_IsStructure = false;
         size_t Width = 0;
         size_t Values = 0;
         size_t Scratch = 0;
@@ -107,7 +108,11 @@ namespace Yukari::GroupPhases
     public:
         std::string Name;
 
-        bool Parse(std::string const& Code, size_t At, size_t End)
+        bool Parse(
+            std::string const& Code,
+            size_t At,
+            size_t End,
+            std::string const* Declarations = nullptr)
         {
             this->Qualifier = Code.compare(At, 8, "precise ") ? "" :
                 "precise ";
@@ -125,8 +130,14 @@ namespace Yukari::GroupPhases
                 this->Width = this->Base.back() - '0';
                 this->Base.pop_back();
             }
-            if (this->Base != "uint" && this->Base != "int" &&
-                this->Base != "float" && this->Base != "bool")
+            this->m_IsStructure = this->Base != "uint" &&
+                this->Base != "int" &&
+                this->Base != "float" &&
+                this->Base != "bool";
+            if (this->m_IsStructure && (!Declarations ||
+                !Identifier(this->Type) ||
+                Declarations->find("struct " + this->Type + "\n{\n") ==
+                    std::string::npos))
             {
                 return false;
             }
@@ -162,9 +173,12 @@ namespace Yukari::GroupPhases
             auto Dims = Persistent && Threads != "1" ? "[" + Threads + "]" :
                 "";
             this->Scratch += !Persistent;
-            if (Dims.empty() || !this->Array.empty())
+            if (Dims.empty() || this->m_IsStructure || !this->Array.empty())
             {
-                if (Dims.empty() || !Cache || !this->CacheArray(Locals, Dims))
+                if (Dims.empty() ||
+                    this->m_IsStructure ||
+                    !Cache ||
+                    !this->CacheArray(Locals, Dims))
                 {
                     Locals += Prefix + this->Name + Dims + this->Array +
                         " = (" + this->Type + Dims + this->Array + ")0;\n";
@@ -177,7 +191,7 @@ namespace Yukari::GroupPhases
                 this->Slot = this->Reserve(Locals, Dims, this->Width, Cache);
                 ++this->Values;
             }
-            if (this->Array.empty())
+            if (this->Array.empty() && !this->m_IsStructure)
             {
                 Code.erase(At, Prefix.size());
             }

@@ -748,16 +748,12 @@ namespace Yukari::GroupPhases
             auto Repeats = Loop ? Trips : 1u;
             if (!Repeats || Repeats > Limit / Threads)
             {
-                if (Pipeline.WordImages)
+                // A single output may touch only a few words in a large
+                // view. Detect exhaustion on the GPU before publishing it.
+                Pipeline.SparseJournal = !Multiple && !Pipeline.CheckpointWords;
+                if (Pipeline.WordImages && !Pipeline.SparseJournal)
                 {
-                    // A large image can have a small, data-dependent set
-                    // of touched words. Check every publication on the GPU
-                    // and publish no image on overflow.
-                    if (Multiple || Pipeline.CheckpointWords)
-                    {
-                        return false;
-                    }
-                    Pipeline.SparseJournal = true;
+                    return false;
                 }
                 // There is at most one live key per read/write word. Each
                 // masked pass rebuilds the entire journal, including stores
@@ -1228,11 +1224,23 @@ void YukariPublish(uint Key, uint Bits)
         {
             Parts.clear();
             Entry += Locals;
-            if (!Resumable().Lower(Body, Pipeline, Threads, Order.Barriers,
-                Entry, std::move(Banks), Waves, !Order.Workgroup &&
-                !Order.Barriers && !Order.BufferFence && !Order.Storage &&
-                !Order.Images && !Pipeline.OrderedBatch && !Producer,
-                Storage))
+            if (!Resumable().Lower(
+                Body,
+                Pipeline,
+                Threads,
+                Order.Barriers,
+                Entry,
+                std::move(Banks),
+                Waves,
+                !Order.Workgroup &&
+                    !Order.Barriers &&
+                    !Order.BufferFence &&
+                    !Order.Storage &&
+                    !Order.Images &&
+                    !Pipeline.OrderedBatch &&
+                    !Producer,
+                Storage,
+                Head))
             {
                 return false;
             }

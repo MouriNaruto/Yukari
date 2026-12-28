@@ -455,10 +455,17 @@ namespace Yukari::GroupPhases
             return false;
         }
 
-        bool Private(std::string& Locals, std::string& Scratch,
-            std::string& Flush, std::string const& Threads,
-            VkPipeline_T& Pipeline)
+        bool Private(
+            std::string& Locals,
+            std::string& Scratch,
+            std::string& Flush,
+            std::string const& Threads,
+            VkPipeline_T& Pipeline,
+            std::string const& Head)
         {
+            // Checkpoints encode scalar rows only. The serial scheduler
+            // can keep a complete structure in a typed bank per lane.
+            auto Declarations = Pipeline.CheckpointWords ? nullptr : &Head;
             LaneState State;
             std::vector<bool> Uses(this->Steps.size());
             for (auto& Current : this->Steps)
@@ -467,7 +474,7 @@ namespace Yukari::GroupPhases
                 for (size_t At = 0; At < Code.size();)
                 {
                     auto End = Code.find('\n', At);
-                    if (!State.Parse(Code, At, End))
+                    if (!State.Parse(Code, At, End, Declarations))
                     {
                         At = End + 1;
                         continue;
@@ -639,11 +646,17 @@ bool YukariInvalid = false;
         }
 
     public:
-        bool Lower(std::string const& Body, VkPipeline_T& Pipeline,
-            std::string Threads, uint32_t Expected, std::string& Entry,
+        bool Lower(
+            std::string const& Body,
+            VkPipeline_T& Pipeline,
+            std::string Threads,
+            uint32_t Expected,
+            std::string& Entry,
             std::unordered_set<std::string> Arrays,
-            SubgroupProgram const* Program, bool Isolated,
-            PhaseStorage const& Storage)
+            SubgroupProgram const* Program,
+            bool Isolated,
+            PhaseStorage const& Storage,
+            std::string const& Head)
         {
             this->Waves = Program;
             // Without workgroup objects, barriers or storage dependencies,
@@ -698,7 +711,7 @@ bool YukariInvalid = false;
             if (!this->Block(this->NewStep(), 0, 0, 0) ||
                 this->Position != this->Lines.size() ||
                 this->Barriers != Expected ||
-                !this->Private(Rows, Scratch, Flush, Threads, Pipeline))
+                !this->Private(Rows, Scratch, Flush, Threads, Pipeline, Head))
             {
                 return false;
             }

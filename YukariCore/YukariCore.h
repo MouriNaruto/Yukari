@@ -182,6 +182,7 @@ namespace Yukari
         uint32_t Partial[2 * StorageSlots] = {};
         uint32_t Masks[StorageSlots] = {};
         uint32_t Passes = 1;
+        bool CheckJournal = false;
         uint8_t const* Push = nullptr;
         std::unique_ptr<uint8_t[]> Snapshot[StorageSlots];
     };

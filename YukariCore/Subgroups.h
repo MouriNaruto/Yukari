@@ -17,6 +17,7 @@ namespace Yukari
     {
         return Op == spv::OpGroupNonUniformElect ||
             Op == spv::OpGroupNonUniformBroadcast ||
+            Op == spv::OpGroupNonUniformBroadcastFirst ||
             Op == spv::OpGroupNonUniformQuadBroadcast ||
             Op == spv::OpGroupNonUniformBallot ||
             Op == spv::OpGroupNonUniformBallotBitExtract ||
@@ -227,8 +228,10 @@ namespace Yukari
             auto OpCode = static_cast<Op>(I.op);
             bool Elect = OpCode == OpGroupNonUniformElect;
             bool Ballot = OpCode == OpGroupNonUniformBallot;
+            bool First = OpCode == OpGroupNonUniformBroadcastFirst;
+            auto Length = Elect ? 3u : (Ballot || First) ? 4u : 5u;
             if (!this->Program.Ordered || !Collective(OpCode) ||
-                I.length != (Elect ? 3u : Ballot ? 4u : 5u) ||
+                I.length != Length ||
                 this->evaluate_constant_u32(C[2]) != ScopeSubgroup)
             {
                 throw std::runtime_error("Unsupported subgroup operation");
@@ -246,7 +249,8 @@ namespace Yukari
             bool Signed = T.basetype == Type::Int;
             bool Boolean = T.basetype == Type::Boolean;
             bool Quad = OpCode == OpGroupNonUniformQuadBroadcast;
-            bool Broadcast = Quad || OpCode == OpGroupNonUniformBroadcast;
+            bool Broadcast = First || Quad ||
+                OpCode == OpGroupNonUniformBroadcast;
             auto Mode = Elect || Ballot || Broadcast ? 0u : C[3];
             if ((!Boolean && (T.width != 32 || (!Float && !Signed &&
                 T.basetype != Type::UInt))) || T.columns != 1 ||
@@ -288,6 +292,7 @@ namespace Yukari
             case OpGroupNonUniformBitwiseOr: Sign = "|"; break;
             case OpGroupNonUniformBitwiseXor: Sign = "^"; break;
             case OpGroupNonUniformBroadcast:
+            case OpGroupNonUniformBroadcastFirst:
             case OpGroupNonUniformQuadBroadcast:
             case OpGroupNonUniformElect: break;
             case OpGroupNonUniformBallot: Sign = "|"; break;
@@ -343,12 +348,43 @@ namespace Yukari
                 Slot + " = (" + Kind + ")" + Seed + ";\n" };
             if (Broadcast)
             {
-                // The SPIR-V 1.5 index is uniform within the group, not
-                // necessarily a literal. Only its source lane publishes.
-                auto Lane = Quad ? "(Vertex & 3u)" : "(Vertex & 31u)";
-                this->statement(Slot, " = ", Lane, " == uint(",
-                    this->to_expression(C[4]), ") ? ",
-                    this->to_expression(C[3]), " : ", Slot, ";");
+                if (First)
+                {
+                    // A sweep visits active lanes in increasing index order.
+                    // Lane zero need not participate in this dynamic instance.
+                    auto Seen = Key + "Seen";
+                    auto& Site = this->Program.Sites.at(Marker);
+                    Site.Declaration += "bool " + Seen + Dim + " = (bool" +
+                        Dim + ")0;\n";
+                    Seen += "[Vertex >> 5u]";
+                    Site.Reset += Seen + " = false;\n";
+                    this->statement(
+                        Slot,
+                        " = ",
+                        Seen,
+                        " ? ",
+                        Slot,
+                        " : ",
+                        this->to_expression(C[3]),
+                        ";");
+                    this->statement(Seen, " = true;");
+                }
+                else
+                {
+                    // A uniform SPIR-V 1.5 index need not be a literal.
+                    auto Lane = Quad ? "(Vertex & 3u)" : "(Vertex & 31u)";
+                    this->statement(
+                        Slot,
+                        " = ",
+                        Lane,
+                        " == uint(",
+                        this->to_expression(C[4]),
+                        ") ? ",
+                        this->to_expression(C[3]),
+                        " : ",
+                        Slot,
+                        ";");
+                }
                 this->statement(Marker);
                 this->emit_op(C[0], C[1], Slot, false);
                 return;

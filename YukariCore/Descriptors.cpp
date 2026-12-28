@@ -358,13 +358,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateDescriptorSets(
         bool Full = Pool->Count >= Pool->Capacity;
         auto Source = Yukari::FromHandle<VkDescriptorSetLayout_T>(
             pAllocateInfo->pSetLayouts[Index]);
-        auto Set = Full ? nullptr : ::AllocateSet(Pool, *Source);
+        auto Set = Full || !Source ? nullptr : ::AllocateSet(Pool, *Source);
         if (!Set)
         {
             ::vkFreeDescriptorSets(device, Handle, Index, pDescriptorSets);
             for (uint32_t N = 0; N < Count; ++N)
             {
                 pDescriptorSets[N] = VK_NULL_HANDLE;
+            }
+            if (!Source)
+            {
+                Yukari::Trace("Missing descriptor layout at set %u", Index);
+                return VK_ERROR_INITIALIZATION_FAILED;
             }
             if (Full)
             {
@@ -688,9 +693,16 @@ static VkResult GetStorageSpan(
     }
     VkDeviceSize Bytes = Info.range == VK_WHOLE_SIZE ?
         Buffer->Size - Info.offset : Info.range;
-    if (!Buffer->Contains(Info.offset + Dynamic, Bytes) ||
-        Bytes > Yukari::MaxStorageBytes)
+    if (!Buffer->Contains(Info.offset + Dynamic, Bytes))
     {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    if (Bytes > Yukari::MaxStorageBytes)
+    {
+        Yukari::Trace("Storage range=%llu exceeds limit=%u write=%u",
+            Bytes,
+            Yukari::MaxStorageBytes,
+            Write ? 1u : 0u);
         return VK_ERROR_DEVICE_LOST;
     }
     auto Begin = Buffer->Offset + static_cast<uint32_t>(Info.offset) + Dynamic;
@@ -1427,6 +1439,10 @@ VkResult Yukari::GetComputeBindings(
             std::swap(Span, Bindings.Additional[Pass - 1]);
         }
     }
+    // A buffer that fits in the journal cannot exhaust its word keys.
+    // Keep the original readback size unless a runtime check is needed.
+    Bindings.CheckJournal = Pipeline.SparseJournal &&
+        (Pipeline.WordImages || Span.Bytes > Pipeline.JournalBytes);
     if (Pipeline.MaskedStores || Pipeline.Ordered || Pipeline.WordImages)
     {
         for (uint32_t N = 0; N < Bindings.Passes; ++N)
@@ -1456,7 +1472,7 @@ VkResult Yukari::GetComputeBindings(
                         break;
                     }
                 }
-                if (Same && Pipeline.JournalBytes && !Pipeline.SparseJournal)
+                if (Same && Pipeline.JournalBytes && !Bindings.CheckJournal)
                 {
                     if (View.Bytes > Pipeline.JournalBytes - Journal)
                     {
@@ -1509,14 +1525,18 @@ VkResult Yukari::GetComputeBindings(
             }
         }
     }
-    if (Pipeline.SparseJournal)
+    if (Bindings.CheckJournal)
     {
-        if (Bindings.Passes != 1 || !Pipeline.Output.Image ||
-            Pipeline.Lanes != 1 || Span.Bytes > MaxStorageBytes - 8)
+        if (Bindings.Passes != 1 ||
+            (Pipeline.WordImages && !Pipeline.Output.Image) ||
+            Pipeline.Lanes != 1 ||
+            Span.Bytes > MaxStorageBytes - 8)
         {
             return VK_ERROR_DEVICE_LOST;
         }
-        Trace("Compute image journal bytes=%u slots=%u", Span.Bytes,
+        Trace("Compute %s journal bytes=%u slots=%u",
+            Pipeline.Output.Image ? "image" : "buffer",
+            Span.Bytes,
             Pipeline.JournalBytes / 4);
     }
     else if (Pipeline.JournalBytes)

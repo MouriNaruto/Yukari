@@ -3097,7 +3097,7 @@ static VkResult RunDispatch(
 {
     auto FirstOutput = Bindings.Output;
     std::unique_ptr<uint8_t[]> Journal;
-    if (Pipeline.SparseJournal)
+    if (Bindings.CheckJournal)
     {
         Journal.reset(new (std::nothrow) uint8_t[FirstOutput.Bytes + 4]);
         if (!Journal)
@@ -3223,7 +3223,7 @@ static VkResult RunDispatch(
                 ::memcpy(&Overflow, Journal.get() + Output.Bytes, 4);
                 if (Overflow)
                 {
-                    Yukari::Trace("Image journal capacity exceeded");
+                    Yukari::Trace("Storage journal capacity exceeded");
                     return VK_ERROR_DEVICE_LOST;
                 }
                 ::memcpy(Output.Data, Journal.get(), Output.Bytes);

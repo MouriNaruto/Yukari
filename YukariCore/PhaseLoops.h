@@ -38,6 +38,24 @@ namespace Yukari::GroupPhases
                 std::string::npos);
         }
 
+        bool UniformDivisor(std::string const& Expression) const
+        {
+            if (this->Uniform(Expression))
+            {
+                return true;
+            }
+            // LowerArithmetic guards unsigned division and remainder. Keep
+            // the guard and require the same uniform operand on both sides.
+            auto End = Expression.find(' ');
+            if (End == std::string::npos || End <= 2)
+            {
+                return false;
+            }
+            auto Name = Expression.substr(2, End - 2);
+            return this->Uniform(Name) &&
+                Expression == "((" + Name + " == 0u) ? 1u : " + Name + ")";
+        }
+
         bool PrivateArray(std::string& Code, std::string const& Type)
         {
             auto Prefix = "\n    " + Type + " ";
@@ -235,7 +253,7 @@ namespace Yukari::GroupPhases
                     return false;
                 }
                 Value += Lane.size() + 3;
-                if (!this->Uniform(Code.substr(Value, End - Value)))
+                if (!this->UniformDivisor(Code.substr(Value, End - Value)))
                 {
                     return false;
                 }
