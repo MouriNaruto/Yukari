@@ -38,6 +38,17 @@ VkResult Yukari::CreateBuffer(
     Description.Usage = Staging ? D3D10_USAGE_STAGING : D3D10_USAGE_DEFAULT;
     Description.CPUAccessFlags = Staging ? D3D10_CPU_ACCESS_READ : 0;
     ComPtr<ID3D10Buffer> Object;
+    if (!Staging && Bytes >= ResidentInputBytes)
+    {
+        auto Readable = Description;
+        Readable.BindFlags |= D3D10_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(Device->CreateBuffer(&Readable, nullptr, &Object)))
+        {
+            Buffer.Resource = Object;
+            Buffer.Readable = true;
+            return VK_SUCCESS;
+        }
+    }
     HRESULT Result = Device->CreateBuffer(
         &Description,
         nullptr,
@@ -49,6 +60,7 @@ VkResult Yukari::CreateBuffer(
             VK_ERROR_DEVICE_LOST;
     }
     Buffer.Resource = Object;
+    Buffer.Readable = false;
     return VK_SUCCESS;
 }
 

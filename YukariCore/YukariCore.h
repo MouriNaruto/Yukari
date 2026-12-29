@@ -203,9 +203,24 @@ namespace Yukari
     // D3D10 and whole logical XY planes on D3D11.
     constexpr uint32_t BatchInvocations = 1u << 20;
 
+    constexpr uint32_t ResidentInputBytes = 64u * 1024;
+
     struct NativeBuffer
     {
         ComPtr<IUnknown> Resource;
+        bool Readable = false;
+    };
+
+    // One view per allocation, shared by all buffer aliases. Only the
+    // submission owner may replace the view or reset its write watch.
+    struct ResidentInput
+    {
+        ComPtr<IUnknown> View;
+        uint32_t Offset = 0;
+        uint32_t Bytes = 0;
+        DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
+        uint64_t Uploaded = 0;
+        uint64_t Reused = 0;
     };
 
     struct SampleSupport
@@ -497,6 +512,8 @@ struct VkDeviceMemory_T
     VkBuffer DedicatedBuffer = VK_NULL_HANDLE;
     VkImage DedicatedImage = VK_NULL_HANDLE;
     Yukari::NativeBuffer Parts[Yukari::BufferParts];
+    Yukari::ResidentInput Input;
+    bool WriteWatch = false;
     uint8_t* Host = nullptr;
     uint32_t Size = 0;
     uint32_t Reserved = 0;

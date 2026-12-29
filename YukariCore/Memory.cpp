@@ -54,6 +54,15 @@ namespace
 
 VkDeviceMemory_T::~VkDeviceMemory_T()
 {
+    if (this->Input.Uploaded || this->Input.Reused)
+    {
+        Yukari::Trace(
+            "Resident input visible=%u uploaded=%llu reused=%llu",
+            this->HostVisible ? 1u : 0u,
+            this->Input.Uploaded,
+            this->Input.Reused);
+    }
+    this->Input.View.Reset();
     if (this->Host)
     {
         if (!::VirtualFree(this->Host, 0, MEM_RELEASE))
@@ -197,8 +206,23 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
     // Charge address space at reservation granularity. Commit only the
     // requested pages and keep the native buffer and bindings tightly sized.
     Memory->Reserved = Reserved;
-    Memory->Host = static_cast<uint8_t*>(::VirtualAlloc(
-        nullptr, Reserved, MEM_RESERVE, PAGE_READWRITE));
+    if (Memory->HostVisible && Size >= Yukari::ResidentInputBytes)
+    {
+        Memory->Host = static_cast<uint8_t*>(::VirtualAlloc(
+            nullptr,
+            Reserved,
+            MEM_RESERVE | MEM_WRITE_WATCH,
+            PAGE_READWRITE));
+        Memory->WriteWatch = Memory->Host != nullptr;
+    }
+    if (!Memory->Host)
+    {
+        Memory->Host = static_cast<uint8_t*>(::VirtualAlloc(
+            nullptr,
+            Reserved,
+            MEM_RESERVE,
+            PAGE_READWRITE));
+    }
     // A lazily allocated type can back only transient attachments. Keep
     // the reservation and budget charge, but defer commitment until bind.
     // No buffer can use this allocation, so it needs no native buffers.

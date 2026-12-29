@@ -98,13 +98,14 @@ namespace
         ComPtr<ID3D11Buffer> Staging;
         ComPtr<ID3D11ShaderResourceView> Read;
 
-        HRESULT Sample(_In_ ID3D11Device* Device, _In_ UINT Bytes,
-            _In_ bool Half = false)
+        HRESULT Sample(
+            _In_ ID3D11Device* Device,
+            _In_ UINT Bytes)
         {
             D3D11_SHADER_RESOURCE_VIEW_DESC Info = {};
-            Info.Format = Half ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
+            Info.Format = DXGI_FORMAT_R32_UINT;
             Info.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-            Info.Buffer.NumElements = Bytes / (Half ? 2 : 4);
+            Info.Buffer.NumElements = Bytes / 4;
             return Device->CreateShaderResourceView(this->Resource.Get(),
                 &Info, &this->Read);
         }
@@ -436,20 +437,18 @@ VkResult Yukari::Dispatch(
         Output.Data = Padded.get();
         Output.Bytes += 2;
     }
-    Storage Inputs[StorageSlots];
+    ComPtr<ID3D11ShaderResourceView> Inputs[StorageSlots];
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
-        D3D11_BUFFER_DESC Buffer = {};
-        Buffer.ByteWidth = Bindings.Inputs[N].Bytes;
-        Buffer.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        Buffer.Usage = D3D11_USAGE_IMMUTABLE;
-        D3D11_SUBRESOURCE_DATA Data = {};
-        Data.pSysMem = Bindings.Inputs[N].Data;
-        if (FAILED(Device->CreateBuffer(&Buffer, &Data, &Inputs[N].Resource)) ||
-            FAILED(Inputs[N].Sample(Device.Get(), Buffer.ByteWidth,
-                Pipeline.Inputs[N].Half)))
+        auto Status = CreateComputeInput<PointApi>(
+            Device.Get(),
+            Context,
+            Bindings.Inputs[N],
+            Pipeline.Inputs[N].Half,
+            Inputs[N]);
+        if (Status != VK_SUCCESS)
         {
-            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            return Status;
         }
     }
     GridConstants Parameters = {};
@@ -513,7 +512,7 @@ VkResult Yukari::Dispatch(
     }
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
-        Context->CSSetShaderResources(N, 1, Inputs[N].Read.GetAddressOf());
+        Context->CSSetShaderResources(N, 1, Inputs[N].GetAddressOf());
     }
     for (UINT N = 0; N < Pipeline.SampleCount; ++N)
     {

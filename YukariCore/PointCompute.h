@@ -10,6 +10,7 @@
 
 #include "Scatter.h"
 #include "Checkpoints.h"
+#include "ComputeInputs.h"
 #include <cstring>
 #include <string>
 
@@ -368,23 +369,15 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
     ComPtr<ViewType> Inputs[StorageSlots];
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
-        typename Api::BufferDesc Info = {};
-        Info.ByteWidth = Bindings.Inputs[N].Bytes;
-        Info.BindFlags = Api::Resource;
-        Info.Usage = Api::Immutable;
-        typename Api::InitialData Data = {};
-        Data.pSysMem = Bindings.Inputs[N].Data;
-        ComPtr<BufferType> Buffer;
-        typename Api::ViewDesc View = {};
-        bool Half = Pipeline.Inputs[N].Half;
-        View.Format = Half ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-        View.ViewDimension = Api::BufferView;
-        View.Buffer.NumElements = Info.ByteWidth / (Half ? 2 : 4);
-        if (FAILED(Device->CreateBuffer(&Info, &Data, &Buffer)) ||
-            FAILED(Device->CreateShaderResourceView(Buffer.Get(), &View,
-                &Inputs[N])))
+        auto Status = CreateComputeInput<Api>(
+            Device.Get(),
+            Context,
+            Bindings.Inputs[N],
+            Pipeline.Inputs[N].Half,
+            Inputs[N]);
+        if (Status != VK_SUCCESS)
         {
-            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            return Status;
         }
     }
     ComPtr<BufferType> Push;
