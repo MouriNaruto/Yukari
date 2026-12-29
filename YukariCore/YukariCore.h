@@ -759,6 +759,7 @@ struct VkPipeline_T : Yukari::StageMap
     bool ComputePush = false;
     bool GroupCount = false;
     bool GroupPhases = false;
+    bool IndependentTile = false;
     // SM5 can update several independent views in one physical dispatch.
     // Aliased descriptors are not known until submission.
     bool NativeGroups = false;

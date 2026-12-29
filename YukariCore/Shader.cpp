@@ -14,6 +14,7 @@
 #include "IntegerDivision.h"
 #include "Integer16.h"
 #include "TileExchange.h"
+#include "TileRows.h"
 #include "PhaseLoops.h"
 #include "PairedLanes.h"
 #include "WorkgroupMemory.h"
@@ -1652,7 +1653,10 @@ namespace
             bool Packed = false;
             bool Fenced = Order.BufferFence && Order.Barriers &&
                 !Order.Shared && !Order.Storage && !Order.Images && !Subgroups;
-            if (Order.Workgroup && !Pipeline.Paired && (!Native || Fenced))
+            if (Order.Workgroup &&
+                !Pipeline.Paired &&
+                !Pipeline.IndependentTile &&
+                (!Native || Fenced))
             {
                 spirv_cross::CompilerHLSL Original(Words);
                 Original.set_entry_point(Stage.pName,
@@ -1661,6 +1665,28 @@ namespace
                     Stage.pSpecializationInfo, Pipeline, false))
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                if (!Native &&
+                    !TryPhases &&
+                    !Subgroups &&
+                    Yukari::GroupPhases::TileRows::Candidate(
+                        Original,
+                        Words,
+                        Order))
+                {
+                    VkPipeline_T Trial;
+                    Trial.IndependentTile = true;
+                    auto Status = ::CompilePipeline(Device, Cache, Info, Trial);
+                    if (Status == VK_SUCCESS)
+                    {
+                        Pipeline = std::move(Trial);
+                        return Status;
+                    }
+                    if (Status != VK_ERROR_FEATURE_NOT_PRESENT &&
+                        Status != VK_PIPELINE_COMPILE_REQUIRED)
+                    {
+                        return Status;
+                    }
                 }
                 bool Single = Pipeline.LocalSizeX == 1 &&
                     Pipeline.LocalSizeY == 1 && Pipeline.LocalSizeZ == 1;
@@ -2110,6 +2136,23 @@ namespace
             if (LocalCalls)
             {
                 Yukari::GroupPhases::CloseReturns(Source);
+            }
+            if (Pipeline.IndependentTile)
+            {
+                if (!Phases ||
+                    !Count ||
+                    Count != Buffers ||
+                    Pipeline.SampleCount ||
+                    Pipeline.UniformCount ||
+                    !Yukari::GroupPhases::TileRows().Lower(
+                        Source,
+                        Pipeline,
+                        Count))
+                {
+                    return VK_ERROR_FEATURE_NOT_PRESENT;
+                }
+                Phases = false;
+                Independent = true;
             }
             // Barrier-free invocations still observe their own stores on
             // back edges. Replaying an independent snapshot for each target

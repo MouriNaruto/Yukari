@@ -1476,6 +1476,7 @@ VkResult Yukari::GetComputeBindings(
     uint32_t Deferred = 0;
     Bindings.CheckJournal = Pipeline.SparseJournal && Pipeline.WordImages;
     if (WideInput ||
+        Pipeline.IndependentTile ||
         Pipeline.MaskedStores ||
         Pipeline.Ordered ||
         Pipeline.WordImages)
