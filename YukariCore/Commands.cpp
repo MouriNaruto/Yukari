@@ -3105,8 +3105,9 @@ static VkResult RunDispatch(
     uint32_t Y = Groups[1];
     uint32_t Z = Groups[2];
     uint64_t Remaining = static_cast<uint64_t>(X) * Y * Z;
-    uint32_t FlagBytes = 0;
-    if (Pipeline.Paired)
+    // Defer every output, including the last. A conflict on any pass
+    // must leave all original input words available for ordered replay.
+    auto PrepareFlags = [&]() -> uint32_t
     {
         if (Z != 1 ||
             Bindings.Base.X ||
@@ -3114,42 +3115,71 @@ static VkResult RunDispatch(
             Bindings.Base.Z ||
             Bindings.Passes != Pipeline.AliasCount + 1)
         {
-            return VK_NOT_READY;
+            return 0;
         }
-        auto Words = Remaining * Pipeline.LocalSizeX * Pipeline.LocalSizeY;
+        uint64_t Words = Remaining;
+        if (Pipeline.Paired)
+        {
+            Words *= Pipeline.LocalSizeX * Pipeline.LocalSizeY;
+        }
         if (Words > Yukari::MaxStorageBytes / sizeof(uint32_t))
         {
-            return VK_NOT_READY;
+            return 0;
         }
-        // Defer every output, including the last. A conflict on any pass
-        // must leave all original input words available for ordered replay.
-        FlagBytes = static_cast<uint32_t>(Words * sizeof(uint32_t));
+        auto Bytes = static_cast<uint32_t>(Words * sizeof(uint32_t));
         for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
         {
             auto Span = View(Pass);
             // A scatter target needs one more element for continuation.
             if (Span.Discard ||
-                Span.Bytes < FlagBytes ||
+                Span.Bytes < Bytes ||
                 Span.Bytes % sizeof(uint32_t) ||
-                Span.Bytes >= Yukari::MaxStorageBytes - FlagBytes)
+                Span.Bytes >= Yukari::MaxStorageBytes - Bytes)
             {
-                return VK_NOT_READY;
+                return 0;
             }
-            auto& Data = Bindings.Snapshot[Pass];
-            Data.reset(new (std::nothrow) uint8_t[Span.Bytes + FlagBytes]);
+            // Preserve the ordered snapshot if the larger allocation fails.
+            auto Data = new (std::nothrow) uint8_t[Span.Bytes + Bytes];
             if (!Data)
             {
-                return VK_NOT_READY;
+                return 0;
             }
-            ::memset(Data.get() + Span.Bytes, 0, FlagBytes);
+            Bindings.Snapshot[Pass].reset(Data);
+            ::memset(Data + Span.Bytes, 0, Bytes);
+        }
+        return Bytes;
+    };
+    uint32_t FlagBytes = 0;
+    bool Partition = false;
+    if (Pipeline.Paired)
+    {
+        FlagBytes = PrepareFlags();
+        if (!FlagBytes)
+        {
+            return VK_NOT_READY;
         }
     }
+    else if (Pipeline.PartitionJournal &&
+        Bindings.CheckJournal &&
+        X > 1 &&
+        Y == 1)
+    {
+        FlagBytes = PrepareFlags();
+        Partition = FlagBytes != 0;
+    }
     Yukari::Trace("Compute work groups=%u,%u,%u passes=%u batch=%u",
-        X, Y, Z, Bindings.Passes, Pipeline.OrderedBatch);
+        X, Y, Z, Bindings.Passes, Partition ? 0u : Pipeline.OrderedBatch);
+    std::unique_ptr<uint8_t[]> Progress[Yukari::StorageSlots];
     for (uint64_t First = 0; Remaining;)
     {
         uint64_t Count = Remaining;
-        if (Pipeline.OrderedBatch)
+        if (Partition)
+        {
+            // One complete journal per physical group, zero cursor.
+            Bindings.Info.Scalars.Words[3] = 1;
+            Bindings.Info.Scalars.Words[4] = 1;
+        }
+        else if (Pipeline.OrderedBatch)
         {
             if (Count > Pipeline.OrderedBatch)
             {
@@ -3165,12 +3195,17 @@ static VkResult RunDispatch(
             Yukari::Trace("Ordered batch origin=%u,%u,%u groups=%u",
                 Cursor[0], Cursor[1], Cursor[2], Cursor[3]);
         }
+        bool Conflict = false;
         for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
         {
             Bindings.Output = View(Pass);
             if (auto Data = Bindings.Snapshot[Pass].get())
             {
-                ::memcpy(Data, Bindings.Output.Data, Bindings.Output.Bytes);
+                auto Prior = Progress[Pass].get();
+                ::memcpy(
+                    Data,
+                    Prior ? Prior : Bindings.Output.Data,
+                    Bindings.Output.Bytes);
                 Bindings.Output.Data = Data;
             }
             Bindings.Info.OutputMask = Bindings.Masks[Pass];
@@ -3188,7 +3223,7 @@ static VkResult RunDispatch(
             {
                 Yukari::Trace("Storage discard pass=%u writable=0", Pass);
             }
-            if (Bindings.CheckJournal)
+            if (Bindings.CheckJournal && !Partition)
             {
                 // The private overflow word follows the writable range,
                 // which is empty for a discard target.
@@ -3206,9 +3241,14 @@ static VkResult RunDispatch(
             if (FlagBytes &&
                 ::memchr(Output.Data + Output.Bytes, 1, FlagBytes))
             {
-                return VK_NOT_READY;
+                if (Pipeline.Paired)
+                {
+                    return VK_NOT_READY;
+                }
+                Conflict = true;
+                break;
             }
-            if (Bindings.CheckJournal)
+            if (Bindings.CheckJournal && !Partition)
             {
                 auto Offset = Bindings.Info.Writable * sizeof(uint32_t);
                 uint32_t Overflow;
@@ -3220,11 +3260,50 @@ static VkResult RunDispatch(
                 }
             }
         }
+        if (Conflict)
+        {
+            Yukari::Trace("Journal partition rejected: ordered GPU replay");
+            Bindings.Info.Scalars.Words[4] = 0;
+            Partition = false;
+            FlagBytes = 0;
+            continue;
+        }
+        if (Partition)
+        {
+            Yukari::Trace("Journal partition verified groups=%u", X);
+        }
         for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
         {
             if (auto Data = Bindings.Snapshot[Pass].get())
             {
                 auto Output = View(Pass);
+                if (Pipeline.PartitionJournal &&
+                    Bindings.CheckJournal &&
+                    Count < Remaining)
+                {
+                    // A later group may still overflow during ordered replay.
+                    // Forward completed batches through private views until
+                    // every group has succeeded on every output.
+                    auto& Prior = Progress[Pass];
+                    if (!Prior)
+                    {
+                        Prior.reset(new (std::nothrow) uint8_t[Output.Bytes]);
+                        if (!Prior)
+                        {
+                            return VK_ERROR_OUT_OF_HOST_MEMORY;
+                        }
+                        for (uint32_t I = 0; I < Pipeline.InputCount; ++I)
+                        {
+                            auto& Input = Bindings.Inputs[I];
+                            if (Input.Data == Output.Data &&
+                                Input.Bytes == Output.Bytes)
+                            {
+                                Input.Data = Prior.get();
+                            }
+                        }
+                    }
+                    Output.Data = Prior.get();
+                }
                 ::memcpy(Output.Data, Data, Output.Bytes);
             }
         }

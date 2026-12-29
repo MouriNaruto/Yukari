@@ -778,6 +778,7 @@ struct VkPipeline_T : Yukari::StageMap
     uint32_t OrderedBatch = 0;
     uint32_t JournalBytes = 0;
     bool SparseJournal = false;
+    bool PartitionJournal = false;
     bool CanStripe = false;
     uint32_t Workers = 0;
     bool BufferInfo = false;

@@ -221,10 +221,18 @@ void YukariCheckpoint(uint Index, uint Bits)
             {
                 return false;
             }
-            // CS4 cannot atomically set a shared rejection flag. Each
-            // pair has a distinct first word, even across workgroups.
-            std::string Flag = Pipeline.Paired ?
-                "(YukariWritable + YukariLinear.x)" : "YukariWritable";
+            // CS4 cannot atomically set a shared rejection flag. Assign
+            // one word per parallel worker, including the last group.
+            std::string Flag = "YukariWritable";
+            if (Pipeline.Paired)
+            {
+                Flag = "(YukariWritable + YukariLinear.x)";
+            }
+            else if (Pipeline.PartitionJournal)
+            {
+                Flag = "(YukariWritable + "
+                    "YukariSpecBits[1].x * YukariPhysicalGroup.x)";
+            }
             Source.replace(At, Call.size(), Scatter ?
                 "YukariEmit(Stream, " + Flag + ", 1u);" :
                 "YukariOutput.Store(" + Flag + " * 4u, 1u);");

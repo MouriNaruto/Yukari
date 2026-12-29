@@ -734,6 +734,31 @@ namespace Yukari::GroupPhases
         // counts actual uint2 slots in the generated SM4 temporary array.
         uint32_t Limit = Multiple || Pipeline.WordImages ? 2048u : 1024u;
         static_assert(MaxStorageBytes <= (1u << 28));
+        if (Pipeline.PartitionJournal)
+        {
+            // Estimate a contiguous slice in whole rows of lanes. The
+            // estimate grants no access: check every mutable load and
+            // store, including the last component of each vector.
+            Helpers += "static const uint YukariRowWords = " +
+                std::to_string(Threads) + R"(u;
+void YukariCheckSlice(
+    uint Address,
+    uint Bytes,
+    uint Width)
+{
+    if (YukariSpecBits[1].x != 0u)
+    {
+        uint Rows = (Bytes >> 2) / YukariCounts.x / YukariRowWords;
+        uint Span = max(Rows, 1u) * YukariRowWords;
+        uint Relative = (Address >> 2) - YukariPhysicalGroup.x * Span;
+        if (Relative >= Span || Width > Span - Relative)
+        {
+            YukariOverflow = true;
+        }
+    }
+}
+)";
+        }
         uint32_t Stores = 0;
         for (uint32_t I = 0; I < Count; ++I)
         {
@@ -767,6 +792,12 @@ namespace Yukari::GroupPhases
             for (uint32_t K = 1; K <= 4; ++K)
             {
                 std::string Width = K == 1 ? "" : std::to_string(K);
+                std::string Check;
+                if (Pipeline.PartitionJournal)
+                {
+                    Check = "YukariCheckSlice(A, Bytes, " +
+                        std::to_string(K) + "u);\n";
+                }
                 auto Uses = ReplaceAccess(Body, Name + ".Store" + Width + "(",
                     Write + Width + "(");
                 if (Uses)
@@ -784,7 +815,8 @@ namespace Yukari::GroupPhases
                     // or become visible to a later volatile load.
                     Helpers += "void " + Write + Width + "(uint A, uint" +
                         Width + " V)\n{\nuint Bytes; " + Name +
-                        ".GetDimensions(Bytes);\nif (A >= Bytes) return;\n";
+                        ".GetDimensions(Bytes);\nif (A >= Bytes) return;\n" +
+                        Check;
                     for (uint32_t J = 0; J < K; ++J)
                     {
                         auto Index = std::to_string(J);
@@ -804,8 +836,8 @@ namespace Yukari::GroupPhases
                 {
                     Helpers += "uint" + Width + " " + Read + Width +
                         "(uint A)\n{\nuint Bytes; " + Name +
-                        ".GetDimensions(Bytes);\nif (A >= Bytes) return 0u;\n"
-                        "return uint" + Width + "(";
+                        ".GetDimensions(Bytes);\nif (A >= Bytes) return 0u;\n" +
+                        Check + "return uint" + Width + "(";
                     for (uint32_t J = 0; J < K; ++J)
                     {
                         if (J)
@@ -890,7 +922,9 @@ void YukariPublish(uint Key, uint Bits)
             if (Pipeline.SparseJournal)
             {
                 Helpers.insert(0, "#define YUKARI_SPARSE\n");
-                Flush += "if (YukariOverflow) YukariRejectJournal();\n";
+                // A rejected group must not race the owner of any word.
+                Flush = "if (YukariOverflow)\n{\nYukariRejectJournal();\n"
+                    "return;\n}\n" + Flush;
             }
         }
         return true;
@@ -1117,6 +1151,29 @@ void YukariPublish(uint Key, uint Bits)
                     {
                         Trips = StoreTrips(Body, Head, Name + ".Store",
                             *Compiler);
+                    }
+                }
+            }
+            // Only journaled writes can be withheld until the group has
+            // proved ownership. Exclude storage synchronization, aliases
+            // through other resource types and untracked write-only slots.
+            if (Feedback &&
+                !Forward &&
+                !Order.Shared &&
+                !Order.Private &&
+                !Pipeline.SampleCount &&
+                !Pipeline.UniformCount &&
+                MultipleWriters(Body, Count))
+            {
+                Pipeline.PartitionJournal = true;
+                for (uint32_t I = 0; I < Count; ++I)
+                {
+                    auto Name = "YukariBinding" + std::to_string(I);
+                    if (Body.find(Name + ".Store") != std::string::npos &&
+                        Body.find(Name + ".Load") == std::string::npos)
+                    {
+                        Pipeline.PartitionJournal = false;
+                        break;
                     }
                 }
             }
