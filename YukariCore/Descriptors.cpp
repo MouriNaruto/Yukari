@@ -673,7 +673,8 @@ static VkResult GetStorageSpan(
     Yukari::StorageSpan& Span,
     uint32_t const* Offsets,
     bool Write = false,
-    bool Half = false)
+    bool Half = false,
+    uint32_t Limit = Yukari::MaxStorageBytes)
 {
     if (!Set || Element >= Set->Layout.Bindings[Binding].descriptorCount ||
         Yukari::BufferType(Set->Layout.Bindings[Binding].descriptorType) !=
@@ -697,11 +698,17 @@ static VkResult GetStorageSpan(
     {
         return VK_ERROR_DEVICE_LOST;
     }
-    if (Bytes > Yukari::MaxStorageBytes)
+    if (Bytes > Yukari::MaxStorageBytes &&
+        (Write || Half || Bytes % sizeof(uint32_t)))
     {
-        Yukari::Trace("Storage range=%llu exceeds limit=%u write=%u",
+        Limit = Yukari::MaxStorageBytes;
+    }
+    if (Bytes > Limit)
+    {
+        Yukari::Trace(
+            "Storage range=%llu exceeds limit=%u write=%u",
             Bytes,
-            Yukari::MaxStorageBytes,
+            Limit,
             Write ? 1u : 0u);
         return VK_ERROR_DEVICE_LOST;
     }
@@ -1215,7 +1222,11 @@ VkResult Yukari::GetComputeBindings(
             Type, Format, Size[0], Size[1], Size[2]);
     }
     uint32_t Partial = 0;
-    auto Resolve = [&](ResourceSlot const& Slot, StorageSpan& Data, bool Write)
+    auto Resolve = [&](
+        ResourceSlot const& Slot,
+        StorageSpan& Data,
+        bool Write,
+        uint32_t Limit = MaxStorageBytes)
     {
         if (Slot.Image)
         {
@@ -1258,8 +1269,15 @@ VkResult Yukari::GetComputeBindings(
             Data = Image;
             return VK_SUCCESS;
         }
-        auto Result = ::GetStorageSpan(State.Sets[Slot.Set], Slot.Binding,
-            Slot.Element, Data, State.Dynamic[Slot.Set], Write, Slot.Half);
+        auto Result = ::GetStorageSpan(
+            State.Sets[Slot.Set],
+            Slot.Binding,
+            Slot.Element,
+            Data,
+            State.Dynamic[Slot.Set],
+            Write,
+            Slot.Half,
+            Limit);
         if (Result == VK_SUCCESS && !Data.Bytes)
         {
             // A native buffer cannot have zero length. A private zero
@@ -1278,10 +1296,16 @@ VkResult Yukari::GetComputeBindings(
         }
         return Result;
     };
+    // Both backends snapshot compute inputs as immutable typed buffers.
+    // Tolerate oversized reads up to the D3D10/11 limit of 2^27 elements.
+    // Writable views and their journal keys still need the advertised cap.
+    constexpr uint32_t InputElements = 1u << 27;
+    constexpr uint32_t InputBytes = InputElements * sizeof(uint32_t);
+    bool WideInput = false;
     for (uint32_t N = 0; N < Pipeline.InputCount; ++N)
     {
         auto const& Source = Pipeline.Inputs[N];
-        auto Result = Resolve(Source, Bindings.Inputs[N], false);
+        auto Result = Resolve(Source, Bindings.Inputs[N], false, InputBytes);
         if (Result != VK_SUCCESS)
         {
             Trace("Invalid storage input set=%u binding=%u", Source.Set,
@@ -1289,6 +1313,14 @@ VkResult Yukari::GetComputeBindings(
             return Result;
         }
         Bindings.Info.Bytes[N] = Bindings.Inputs[N].Bytes;
+        if (!Source.Image && Bindings.Info.Bytes[N] > MaxStorageBytes)
+        {
+            WideInput = true;
+            Trace(
+                "Wide storage input slot=%u bytes=%u",
+                N,
+                Bindings.Info.Bytes[N]);
+        }
         if (!Bindings.Inputs[N].Bytes)
         {
             Bindings.Inputs[N].Bytes = 4;
@@ -1443,7 +1475,10 @@ VkResult Yukari::GetComputeBindings(
     // view. A small union cannot exhaust the journal's word keys.
     uint32_t Deferred = 0;
     Bindings.CheckJournal = Pipeline.SparseJournal && Pipeline.WordImages;
-    if (Pipeline.MaskedStores || Pipeline.Ordered || Pipeline.WordImages)
+    if (WideInput ||
+        Pipeline.MaskedStores ||
+        Pipeline.Ordered ||
+        Pipeline.WordImages)
     {
         for (uint32_t N = 0; N < Bindings.Passes; ++N)
         {
@@ -1453,6 +1488,12 @@ VkResult Yukari::GetComputeBindings(
                 if (!Overlap(View, Bindings.Inputs[I]))
                 {
                     continue;
+                }
+                if (!Pipeline.Inputs[I].Image &&
+                    Bindings.Inputs[I].Bytes > MaxStorageBytes)
+                {
+                    Trace("Overlapping wide storage input rejected");
+                    return VK_ERROR_DEVICE_LOST;
                 }
                 // Both 16- and 32-bit views use the original byte range.
                 // Coalescing identical output views can shift subsequent
