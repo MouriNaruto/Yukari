@@ -76,7 +76,8 @@ namespace Yukari
     constexpr uint32_t AllocationLimit = 4096;
     constexpr uint32_t ReservationUnit = 64u * 1024;
     constexpr uint32_t PartBytes = 128u * 1024 * 1024;
-    constexpr uint32_t MaxStorageBytes = 256u * 1024 * 1024;
+    constexpr uint32_t StoragePages = 4;
+    constexpr uint32_t MaxStorageBytes = StoragePages * PartBytes;
     constexpr uint32_t MaxResourceBytes = 1u << 31;
     constexpr uint32_t BufferParts = MaxResourceBytes / PartBytes;
     static_assert(MaxResourceBytes % PartBytes == 0);
@@ -102,8 +103,19 @@ namespace Yukari
     constexpr uint32_t CoverageSlot = FirstAttachment + InputAttachments;
     constexpr uint32_t StorageSlots = BindingCount + StorageImages;
     constexpr uint32_t FirstTexture = StorageSlots;
+    constexpr uint32_t PointExtent = 8192;
     constexpr uint32_t PointSlot = 60;
     constexpr uint32_t CheckpointSlot = 61;
+    constexpr uint32_t FirstStoragePage = CoverageSlot + 1;
+    constexpr uint32_t ExtraPages = StoragePages - 1;
+    static_assert(FirstStoragePage + ExtraPages * BindingCount <= 128);
+
+    constexpr uint32_t PageSlot(
+        uint32_t Slot,
+        uint32_t Page)
+    {
+        return FirstStoragePage + Slot * ExtraPages + Page - 1;
+    }
     constexpr uint32_t SetCount = 4;
     constexpr uint32_t PushBytes = 128;
     constexpr uint32_t PushSlot = 13;
@@ -191,10 +203,8 @@ namespace Yukari
     constexpr uint32_t VertexSlots = 32;
     constexpr uint32_t SubgroupWidth = 32;
     constexpr uint32_t SharedBytes = 32 * 1024;
-    // A single subgroup per workgroup can cover a full storage buffer
-    // of 32-bit elements in X. Native draws and dispatches remain tiled.
-    constexpr uint32_t MaxGroupCountX =
-        MaxStorageBytes / sizeof(uint32_t) / SubgroupWidth;
+    // Dispatch limits are independent of the number of storage pages.
+    constexpr uint32_t MaxGroupCountX = 1u << 21;
     constexpr uint32_t MaxGroupCountY = 65535;
     constexpr uint32_t MaxGroupCountZ = 65535;
     static_assert(MaxGroupCountX <= UINT32_MAX / MaxInvocations);
@@ -211,7 +221,7 @@ namespace Yukari
         bool Readable = false;
     };
 
-    // One view per allocation, shared by all buffer aliases. Only the
+    // One view per native part, shared by all buffer aliases. Only the
     // submission owner may replace the view or reset its write watch.
     struct ResidentInput
     {
@@ -512,7 +522,7 @@ struct VkDeviceMemory_T
     VkBuffer DedicatedBuffer = VK_NULL_HANDLE;
     VkImage DedicatedImage = VK_NULL_HANDLE;
     Yukari::NativeBuffer Parts[Yukari::BufferParts];
-    Yukari::ResidentInput Input;
+    Yukari::ResidentInput Inputs[Yukari::BufferParts];
     bool WriteWatch = false;
     uint8_t* Host = nullptr;
     uint32_t Size = 0;
@@ -875,6 +885,21 @@ namespace Yukari
         NativeDevice const& Native,
         VkPipeline_T const& Pipeline,
         ComputeBindings const& Bindings,
+        _In_ uint32_t X,
+        _In_ uint32_t Y,
+        _In_ uint32_t Z);
+
+    struct OutputWindow
+    {
+        StorageSpan Payload;
+        uint32_t FirstElement = 0;
+    };
+
+    VkResult DispatchWindow(
+        NativeDevice const& Native,
+        VkPipeline_T const& Pipeline,
+        ComputeBindings const& Bindings,
+        OutputWindow const& Window,
         _In_ uint32_t X,
         _In_ uint32_t Y,
         _In_ uint32_t Z);

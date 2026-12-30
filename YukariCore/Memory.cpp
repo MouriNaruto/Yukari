@@ -54,15 +54,18 @@ namespace
 
 VkDeviceMemory_T::~VkDeviceMemory_T()
 {
-    if (this->Input.Uploaded || this->Input.Reused)
+    for (auto& Input : this->Inputs)
     {
-        Yukari::Trace(
-            "Resident input visible=%u uploaded=%llu reused=%llu",
-            this->HostVisible ? 1u : 0u,
-            this->Input.Uploaded,
-            this->Input.Reused);
+        if (Input.Uploaded || Input.Reused)
+        {
+            Yukari::Trace(
+                "Resident input visible=%u uploaded=%llu reused=%llu",
+                this->HostVisible ? 1u : 0u,
+                Input.Uploaded,
+                Input.Reused);
+        }
+        Input.View.Reset();
     }
-    this->Input.View.Reset();
     if (this->Host)
     {
         if (!::VirtualFree(this->Host, 0, MEM_RELEASE))

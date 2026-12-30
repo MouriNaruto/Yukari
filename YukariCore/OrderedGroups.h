@@ -733,7 +733,8 @@ namespace Yukari::GroupPhases
         // Reserve space for the union of the feedback outputs. The size
         // counts actual uint2 slots in the generated SM4 temporary array.
         uint32_t Limit = Multiple || Pipeline.WordImages ? 2048u : 1024u;
-        static_assert(MaxStorageBytes <= (1u << 28));
+        static_assert(MaxStorageBytes <= (1u << 29));
+        static_assert(StorageSlots < 32);
         if (Pipeline.PartitionJournal)
         {
             // Estimate a contiguous slice in whole rows of lanes. The
@@ -793,7 +794,7 @@ void YukariCheckSlice(
             }
             auto Read = "YukariFetch" + Id;
             auto Write = "YukariSave" + Id;
-            auto Tag = std::to_string(I << 26) + "u";
+            auto Tag = std::to_string(I << 27) + "u";
             for (uint32_t K = 1; K <= 4; ++K)
             {
                 std::string Width = K == 1 ? "" : std::to_string(K);
@@ -862,8 +863,8 @@ void YukariCheckSlice(
             {
                 return false;
             }
-            Flush += "if ((Item.x >> 26) == " + Id + "u)\n{\n" + Name +
-                ".Store((Item.x & 0x03ffffffu) * 4u, Item.y);\n}\n";
+            Flush += "if ((Item.x >> 27) == " + Id + "u)\n{\n" + Name +
+                ".Store((Item.x & 0x07ffffffu) * 4u, Item.y);\n}\n";
         }
         if (Stores > Limit / Threads)
         {
@@ -885,7 +886,6 @@ void YukariCheckSlice(
         {
             // Linear probing with no deletion. Zero is empty, so encode
             // (descriptor, word) + 1. Unused slots decode outside all tags.
-            static_assert(StorageSlots < 64);
             Helpers.insert(0, "#define YUKARI_WORDS " +
                 std::to_string(Capacity) + R"(
 static uint2 YukariWords[YUKARI_WORDS] = (uint2[YUKARI_WORDS])0;

@@ -22,7 +22,7 @@ namespace Yukari::Points
         UINT GroupWidth;
         UINT FirstX;
         UINT FirstY;
-        UINT LocalWidth;
+        UINT LocalWidthOrStreams;
         UINT LocalHeight;
         UINT Width;
         UINT Height;
@@ -32,7 +32,7 @@ namespace Yukari::Points
         UINT Skip;
         UINT Instances;
         Yukari::DispatchOrigin Base;
-        UINT Padding;
+        UINT FirstElement;
     };
 
     static_assert(offsetof(GridConstants, Base) ==
@@ -66,6 +66,7 @@ namespace Yukari::Points
     uint YukariSkip;
     uint YukariInstances;
     uint3 YukariOrigin;
+    uint YukariFirstElement;
 )");
         if (Pipeline.Storage)
         {
@@ -131,11 +132,14 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
             // SV_InstanceID or the driver can reuse a cached vertex.
             Source += R"(
     YukariPoint Result;
-    uint word = YukariByte >> 2;
-    float2 center = float2(word % Width, word / Width) + 0.5f;
-    float2 xy = center * float2(2.0f / Width, -2.0f / Height) + float2(-1, 1);
-    bool valid = Instance < YukariInstances && word < YukariWritable;
-    Result.Position = float4(valid ? xy : float2(2, 2), 0.5f, 1.0f);
+    uint Absolute = YukariByte >> 2;
+    uint Word = Absolute - YukariFirstElement;
+    float2 Center = float2(Word % Width, Word / Width) + 0.5f;
+    float2 XY = Center * float2(2.0f / Width, -2.0f / Height) + float2(-1, 1);
+    bool Valid = Instance < YukariInstances &&
+        Absolute < YukariWritable &&
+        Word < Words;
+    Result.Position = float4(Valid ? XY : float2(2, 2), 0.5f, 1.0f);
     Result.Value = YukariWord;
     return Result;
 }
@@ -170,9 +174,9 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
             UINT ElementBytes = 4 / Pipeline.Lanes;
             Grid.Words = Output.Bytes / ElementBytes;
             UINT Elements = Grid.Words + (Pipeline.ScatterLimit ? 1 : 0);
-            Grid.Width = Elements < 8192 ? Elements : 8192;
+            Grid.Width = std::min(Elements, PointExtent);
             Grid.Height = (Elements + Grid.Width - 1) / Grid.Width;
-            if (Grid.Height > 8192)
+            if (Grid.Height > PointExtent)
             {
                 return VK_ERROR_OUT_OF_DEVICE_MEMORY;
             }
@@ -242,8 +246,14 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
         size_t Length, VkPipeline_T& Pipeline);
 
     template<class Api>
-    VkResult Dispatch(NativeDevice const& Native, VkPipeline_T const& Pipeline,
-        ComputeBindings const& Bindings, uint32_t X, uint32_t Y, uint32_t Z);
+    VkResult Dispatch(
+        NativeDevice const& Native,
+        VkPipeline_T const& Pipeline,
+        ComputeBindings const& Bindings,
+        OutputWindow const& Window,
+        uint32_t X,
+        uint32_t Y,
+        uint32_t Z);
 }
 
 template<class Api>
@@ -335,9 +345,14 @@ VkResult Yukari::Points::Create(ComputeCompiler const& Compiler,
 }
 
 template<class Api>
-VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
-    VkPipeline_T const& Pipeline, ComputeBindings const& Bindings,
-    uint32_t X, uint32_t Y, uint32_t Z)
+VkResult Yukari::Points::Dispatch(
+    NativeDevice const& Native,
+    VkPipeline_T const& Pipeline,
+    ComputeBindings const& Bindings,
+    OutputWindow const& Window,
+    uint32_t X,
+    uint32_t Y,
+    uint32_t Z)
 {
     using BufferType = typename Api::Buffer;
     using ViewType = typename Api::View;
@@ -354,27 +369,34 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
     Grid.GroupWidth = X;
     Grid.GroupHeight = Y;
     Grid.Base = Bindings.Base;
-    Grid.LocalWidth = Pipeline.LocalSizeX;
+    Grid.LocalWidthOrStreams = Pipeline.LocalSizeX;
     Grid.LocalHeight = Pipeline.LocalSizeY;
-    auto Output = Bindings.Output;
+    Grid.FirstElement = Window.FirstElement;
+    auto Output = Window.Payload;
+    if (Pipeline.CheckpointWords)
+    {
+        Grid.Info.Writable = std::min(
+            Grid.Info.Writable,
+            Window.FirstElement + Output.Bytes / 4);
+    }
     Checkpoints Saves;
     auto Prepare = Saves.Prepare(Pipeline, Bindings, Output, Grid.Info);
     if (Prepare != VK_SUCCESS)
     {
         return Prepare;
     }
-    UINT Invocations = Grid.LocalWidth * Grid.LocalHeight * Pipeline.LocalSizeZ;
+    UINT Invocations = Pipeline.LocalSizeX * Grid.LocalHeight *
+        Pipeline.LocalSizeZ;
     UINT Threads = Pipeline.GroupPhases && !Pipeline.CheckpointWords ?
         Pipeline.SubgroupWorkers : Invocations * Pipeline.StreamParts;
-    ComPtr<ViewType> Inputs[StorageSlots];
+    ComputeInput<Api> Inputs[StorageSlots];
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
-        auto Status = CreateComputeInput<Api>(
+        auto Status = Inputs[N].Create(
             Device.Get(),
             Context,
             Bindings.Inputs[N],
-            Pipeline.Inputs[N].Half,
-            Inputs[N]);
+            Pipeline.Inputs[N]);
         if (Status != VK_SUCCESS)
         {
             return Status;
@@ -406,6 +428,27 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
         }
     }
     UINT ElementBytes = 4 / Pipeline.Lanes;
+    // Rasterize consecutive slices in primitive order. The estimate only
+    // selects the first draw width. The last slice still emits a sentinel
+    // if more draws are necessary, even with repeated stores to one word.
+    UINT Streams = 1;
+    if (Pipeline.ScatterLimit && GroupStreams(Pipeline))
+    {
+        auto Words = static_cast<UINT>((Grid.Words - 1) / Groups) + 1;
+        auto Limit = Pipeline.ScatterLimit;
+        // Do not speculate on a large, sparsely written view or on a
+        // serial batch. For short streams retain the ordinary continuation.
+        if ((Pipeline.PartitionJournal && Grid.Info.Scalars.Words[4]) ||
+            (!Pipeline.OrderedBatch &&
+                Words > 2 * Limit &&
+                Words <= 4 * Invocations))
+        {
+            constexpr UINT MaxStreams = 16;
+            Streams = std::min(MaxStreams, 1 + (Words - 1) / Limit);
+        }
+        Grid.LocalWidthOrStreams = Streams;
+        BatchSize = std::max(1u, BatchSize / Streams);
+    }
     UINT Pass = 0;
     for (;;)
     {
@@ -462,7 +505,11 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
         };
         for (UINT N = 0; N < Pipeline.InputCount; ++N)
         {
-            BindView(N, Inputs[N].Get());
+            BindView(N, Inputs[N].Views[0].Get());
+            for (UINT Page = 1; Page < Inputs[N].Count; ++Page)
+            {
+                BindView(PageSlot(N, Page), Inputs[N].Views[Page].Get());
+            }
         }
         for (UINT N = 0; N < Pipeline.SampleCount; ++N)
         {
@@ -500,7 +547,7 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
             Grid.FirstZ = static_cast<UINT>(First / X / Y);
             Grid.Instances = Count;
             Context->UpdateSubresource(Constants, 0, nullptr, &Grid, 0, 0);
-            Context->DrawInstanced(Threads, Count, 0, 0);
+            Context->DrawInstanced(Threads * Streams, Count, 0, 0);
             ++Draws;
             First += Count;
             if (First == Groups && Pipeline.CheckpointWords &&
@@ -521,7 +568,7 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
         typename Api::Statistics Actual = {};
         auto Status = Api::Finish(Native, Query, Actual);
         Context->ClearState();
-        UINT64 Expected = Groups * Threads * Steps;
+        UINT64 Expected = Groups * Threads * Streams * Steps;
         Trace("DrawInstanced groups=%u,%u,%u expected=%llu VSInvocations=%llu "
             "PSInvocations=%llu draws=%llu", X, Y, Z, Expected,
             Actual.VSInvocations, Actual.PSInvocations, Draws);
@@ -559,7 +606,12 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
                 {
                     return VK_ERROR_DEVICE_LOST;
                 }
-                Grid.Skip += Pipeline.ScatterLimit;
+                Grid.Skip += Streams * Pipeline.ScatterLimit;
+                if (Streams > 1)
+                {
+                    Streams = 1;
+                    Grid.LocalWidthOrStreams = Streams;
+                }
                 continue;
             }
         }
@@ -576,7 +628,7 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
                 return Result;
             }
         }
-        auto const& Payload = Bindings.Output;
+        auto const& Payload = Window.Payload;
         UINT Pitch = Grid.Width * ElementBytes;
         for (UINT Offset = 0; Offset < Payload.Bytes; Offset += Pitch)
         {

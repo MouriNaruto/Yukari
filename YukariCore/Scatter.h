@@ -13,6 +13,23 @@
 
 namespace Yukari
 {
+    // One geometry invocation owns the entire group. Its private state
+    // can be reconstructed from the same immutable inputs for each slice.
+    // A journal batch must prove group ownership before publication.
+    inline bool GroupStreams(VkPipeline_T const& Pipeline)
+    {
+        return Pipeline.Ordered &&
+            (!Pipeline.OrderedBatch || Pipeline.PartitionJournal) &&
+            Pipeline.InputCount &&
+            !Pipeline.SampleCount &&
+            !Pipeline.WordImages &&
+            Pipeline.GroupPhases &&
+            !Pipeline.CheckpointWords &&
+            !Pipeline.Paired &&
+            Pipeline.SubgroupWorkers == 1 &&
+            Pipeline.StreamParts == 1;
+    }
+
     // A geometry invocation can emit at most 1024 scalar components.
     // Reserve one point outside the payload as a continuation flag. If a
     // loop emits more, replay the next window from the same input snapshot.
@@ -48,13 +65,19 @@ struct YukariPoint
     nointerpolation uint Value : TEXCOORD0;
 };
 static uint YukariOrdinal = 0u;
+static bool YukariLastStream = true;
 void YukariEmit(inout PointStream<YukariPoint> Stream, uint Index, uint Bits)
 {
+    Index -= YukariFirstElement;
     if (Index >= YukariElements) return;
     uint Slot = YukariOrdinal++ - YukariSkip;
     if (Slot > YUKARI_LIMIT) return;
     if (Slot == YUKARI_LIMIT)
     {
+        if (!YukariLastStream)
+        {
+            return;
+        }
         Index = YukariElements;
         Bits = 1u;
     }
@@ -74,7 +97,7 @@ void YukariLane(inout PointStream<YukariPoint> Stream, uint Index, uint Bits)
     uint YukariGroupsX;
     uint YukariFirstX;
     uint YukariFirstY;
-    uint YukariSizeX;
+    uint YukariStreams;
     uint YukariSizeY;
     uint YukariWidth;
     uint YukariHeight;
@@ -84,6 +107,7 @@ void YukariLane(inout PointStream<YukariPoint> Stream, uint Index, uint Bits)
     uint YukariSkip;
     uint YukariInstances;
     uint3 YukariOrigin;
+    uint YukariFirstElement;
 )");
         Source += R"(
 [maxvertexcount(YUKARI_LIMIT + 1)]
@@ -99,7 +123,15 @@ void main(point uint2 Location[1] : TEXCOORD0,
     uint3 Group = uint3(Index % YukariGroupsX, Row % YukariGroupsY,
         YukariFirstZ + Row / YukariGroupsY) + YukariOrigin;
 )";
-        if (Pipeline.StreamParts > 1)
+        if (GroupStreams(Pipeline))
+        {
+            Source += R"(
+    YukariOrdinal = 0u - Vertex * YUKARI_LIMIT;
+    YukariLastStream = Vertex + 1u == YukariStreams;
+    Vertex = 0u;
+)";
+        }
+        else if (Pipeline.StreamParts > 1)
         {
             Source += "    YukariIteration = Vertex;\n    Vertex = 0u;\n";
         }

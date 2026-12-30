@@ -185,6 +185,88 @@ void VkDeviceMemory_T::AccessNative(
     this->Latest = Owner::Current;
 }
 
+// Keep all reads on the original snapshot. Only the destination window
+// changes between passes. Native UAV programs update the complete resource
+// in place and must never replay a subset of their atomic operations.
+VkResult Yukari::Dispatch(
+    NativeDevice const& Native,
+    VkPipeline_T const& Pipeline,
+    ComputeBindings const& Bindings,
+    _In_ uint32_t X,
+    _In_ uint32_t Y,
+    _In_ uint32_t Z)
+{
+    OutputWindow Window;
+    Window.Payload = Bindings.Output;
+    auto Step = PartBytes / Pipeline.Lanes;
+    if (Pipeline.CheckpointWords)
+    {
+        // Reserve the continuation texel and a complete checkpoint for
+        // every group. The checkpoint follows the current window, not the
+        // entire Vulkan descriptor, and starts empty on each replay.
+        constexpr uint32_t Capacity = PointExtent * PointExtent - 1;
+        uint64_t Groups = static_cast<uint64_t>(X) * Y * Z;
+        uint64_t Threads = Pipeline.LocalSizeX * Pipeline.LocalSizeY *
+            Pipeline.LocalSizeZ;
+        auto Words = Pipeline.CheckpointWords + Pipeline.PrivateWords * Threads;
+        if (Groups > (Capacity - 1) / Words)
+        {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        auto Available = Capacity - static_cast<uint32_t>(Groups * Words);
+        Step = std::min(Step, Available * 4);
+    }
+    auto const& Output = Bindings.Output;
+    if (Pipeline.NativeGroups || Pipeline.ImageOutput || Output.Bytes <= Step)
+    {
+        return DispatchWindow(Native, Pipeline, Bindings, Window, X, Y, Z);
+    }
+    // Already deferred outputs are private until the last pass succeeds.
+    // Only a direct destination needs another copy for window rollback.
+    auto Destination = Output.Data;
+    std::unique_ptr<uint8_t[]> Data;
+    bool Deferred = false;
+    for (uint32_t I = 0; I < Bindings.Passes; ++I)
+    {
+        Deferred |= Bindings.Snapshot[I].get() == Destination;
+    }
+    if (!Deferred)
+    {
+        Data.reset(new (std::nothrow) uint8_t[Output.Bytes]);
+        if (!Data)
+        {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        Destination = Data.get();
+        ::memcpy(Destination, Output.Data, Output.Bytes);
+    }
+    for (uint32_t At = 0; At < Output.Bytes;)
+    {
+        Window.FirstElement = At / (4 / Pipeline.Lanes);
+        Window.Payload.Data = Destination + At;
+        Window.Payload.Bytes = std::min(Step, Output.Bytes - At);
+        Trace("Storage window offset=%u bytes=%u", At, Window.Payload.Bytes);
+        auto Status = DispatchWindow(
+            Native,
+            Pipeline,
+            Bindings,
+            Window,
+            X,
+            Y,
+            Z);
+        if (Status != VK_SUCCESS)
+        {
+            return Status;
+        }
+        At += Window.Payload.Bytes;
+    }
+    if (Data)
+    {
+        ::memcpy(Output.Data, Data.get(), Output.Bytes);
+    }
+    return VK_SUCCESS;
+}
+
 VkResult Yukari::Transfer::Execute(NativeDevice const& Native) const
 {
     char const* Operation = this->Source ? "Copy" :
@@ -196,18 +278,53 @@ VkResult Yukari::Transfer::Execute(NativeDevice const& Native) const
         this->DestinationOffset,
         this->Bytes);
     auto& Output = *this->Destination;
-    // For same-allocation copies the source may still need the dirty bytes.
-    Output.AccessNative(this->DestinationOffset,
-        this->Source == &Output ? 0 : this->Bytes);
+    // For a small transfer into a newer mirror, bring back just the
+    // overwritten bytes. The rest of the mirror stays authoritative.
+    // Same-allocation copies still need the original source on the GPU.
+    bool Refresh = this->Source != &Output &&
+        Output.Latest == VkDeviceMemory_T::Owner::Mirror &&
+        this->Bytes < Output.End - Output.First;
+    if (!Refresh)
+    {
+        Output.AccessNative(
+            this->DestinationOffset,
+            this->Source == &Output ? 0 : this->Bytes);
+    }
     if (this->Source)
     {
         auto& Input = *this->Source;
-        Input.AccessNative();
         if (Input.HostVisible)
         {
             // Coherent mappings can change without an explicit flush.
             ::UploadRange(Input, this->SourceOffset, this->Bytes,
                 Input.Host + this->SourceOffset);
+        }
+        else if (Input.Latest == VkDeviceMemory_T::Owner::Mirror)
+        {
+            // Only the copy source must be current. Keep a conservative
+            // dirty interval if a middle slice splits it into two parts.
+            auto First = std::max(Input.First, this->SourceOffset);
+            auto End = std::min(Input.End, this->SourceOffset + this->Bytes);
+            if (First < End)
+            {
+                ::UploadRange(Input, First, End - First, Input.Host + First);
+                Trace(
+                    "Local mirror upload offset=%u bytes=%u",
+                    First,
+                    End - First);
+                if (First == Input.First)
+                {
+                    Input.First = End;
+                }
+                else if (End == Input.End)
+                {
+                    Input.End = First;
+                }
+                if (Input.First == Input.End)
+                {
+                    Input.Latest = VkDeviceMemory_T::Owner::Current;
+                }
+            }
         }
         for (uint32_t Done = 0; Done < this->Bytes;)
         {
@@ -271,9 +388,17 @@ VkResult Yukari::Transfer::Execute(NativeDevice const& Native) const
         !this->Source ? "inline" : this->Source->HostVisible ?
             "visible" : "local",
         Output.HostVisible ? "visible" : "local", this->Bytes);
-    if (Output.HostVisible)
+    if (Output.HostVisible || Refresh)
     {
-        return ::Readback(Output, this->DestinationOffset, this->Bytes);
+        auto Result = ::Readback(Output, this->DestinationOffset, this->Bytes);
+        if (Refresh && Result == VK_SUCCESS)
+        {
+            Trace(
+                "Local mirror download offset=%u bytes=%u",
+                this->DestinationOffset,
+                this->Bytes);
+        }
+        return Result;
     }
     Output.MarkWritten(VkDeviceMemory_T::Owner::Native,
         this->DestinationOffset, this->Bytes);

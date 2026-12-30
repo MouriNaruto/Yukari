@@ -673,8 +673,7 @@ static VkResult GetStorageSpan(
     Yukari::StorageSpan& Span,
     uint32_t const* Offsets,
     bool Write = false,
-    bool Half = false,
-    uint32_t Limit = Yukari::MaxStorageBytes)
+    bool Half = false)
 {
     if (!Set || Element >= Set->Layout.Bindings[Binding].descriptorCount ||
         Yukari::BufferType(Set->Layout.Bindings[Binding].descriptorType) !=
@@ -698,23 +697,18 @@ static VkResult GetStorageSpan(
     {
         return VK_ERROR_DEVICE_LOST;
     }
-    if (Bytes > Yukari::MaxStorageBytes &&
-        (Write || Half || Bytes % sizeof(uint32_t)))
-    {
-        Limit = Yukari::MaxStorageBytes;
-    }
-    if (Bytes > Limit)
+    if (Bytes > Yukari::MaxStorageBytes)
     {
         Yukari::Trace(
             "Storage range=%llu exceeds limit=%u write=%u",
             Bytes,
-            Limit,
+            Yukari::MaxStorageBytes,
             Write ? 1u : 0u);
         return VK_ERROR_DEVICE_LOST;
     }
     auto Begin = Buffer->Offset + static_cast<uint32_t>(Info.offset) + Dynamic;
-    // Both backends create one SRV per range, not per allocation. Each
-    // typed read is bounds checked by FL10_0. Store limits count complete
+    // Each typed page ends within the view, not the allocation. FL10_0
+    // bounds checks each element. Store limits count complete
     // logical elements, never any padding required by the native UAV.
     Span.Bytes = static_cast<uint32_t>(Bytes) & (Half ? ~1u : ~3u);
     if (!Write)
@@ -1225,8 +1219,7 @@ VkResult Yukari::GetComputeBindings(
     auto Resolve = [&](
         ResourceSlot const& Slot,
         StorageSpan& Data,
-        bool Write,
-        uint32_t Limit = MaxStorageBytes)
+        bool Write)
     {
         if (Slot.Image)
         {
@@ -1276,8 +1269,7 @@ VkResult Yukari::GetComputeBindings(
             Data,
             State.Dynamic[Slot.Set],
             Write,
-            Slot.Half,
-            Limit);
+            Slot.Half);
         if (Result == VK_SUCCESS && !Data.Bytes)
         {
             // A native buffer cannot have zero length. A private zero
@@ -1296,16 +1288,11 @@ VkResult Yukari::GetComputeBindings(
         }
         return Result;
     };
-    // Both backends snapshot compute inputs as immutable typed buffers.
-    // Tolerate oversized reads up to the D3D10/11 limit of 2^27 elements.
-    // Writable views and their journal keys still need the advertised cap.
-    constexpr uint32_t InputElements = 1u << 27;
-    constexpr uint32_t InputBytes = InputElements * sizeof(uint32_t);
-    bool WideInput = false;
+    bool Paged = false;
     for (uint32_t N = 0; N < Pipeline.InputCount; ++N)
     {
         auto const& Source = Pipeline.Inputs[N];
-        auto Result = Resolve(Source, Bindings.Inputs[N], false, InputBytes);
+        auto Result = Resolve(Source, Bindings.Inputs[N], false);
         if (Result != VK_SUCCESS)
         {
             Trace("Invalid storage input set=%u binding=%u", Source.Set,
@@ -1313,14 +1300,7 @@ VkResult Yukari::GetComputeBindings(
             return Result;
         }
         Bindings.Info.Bytes[N] = Bindings.Inputs[N].Bytes;
-        if (!Source.Image && Bindings.Info.Bytes[N] > MaxStorageBytes)
-        {
-            WideInput = true;
-            Trace(
-                "Wide storage input slot=%u bytes=%u",
-                N,
-                Bindings.Info.Bytes[N]);
-        }
+        Paged |= !Source.Image && Bindings.Info.Bytes[N] > PartBytes;
         if (!Bindings.Inputs[N].Bytes)
         {
             Bindings.Inputs[N].Bytes = 4;
@@ -1473,9 +1453,9 @@ VkResult Yukari::GetComputeBindings(
     }
     // Count the union of feedback ranges, not the largest individual
     // view. A small union cannot exhaust the journal's word keys.
-    uint32_t Deferred = 0;
     Bindings.CheckJournal = Pipeline.SparseJournal && Pipeline.WordImages;
-    if (WideInput ||
+    if (Paged ||
+        Span.Bytes > PartBytes ||
         Pipeline.IndependentTile ||
         Pipeline.MaskedStores ||
         Pipeline.Ordered ||
@@ -1489,12 +1469,6 @@ VkResult Yukari::GetComputeBindings(
                 if (!Overlap(View, Bindings.Inputs[I]))
                 {
                     continue;
-                }
-                if (!Pipeline.Inputs[I].Image &&
-                    Bindings.Inputs[I].Bytes > MaxStorageBytes)
-                {
-                    Trace("Overlapping wide storage input rejected");
-                    return VK_ERROR_DEVICE_LOST;
                 }
                 // Both 16- and 32-bit views use the original byte range.
                 // Coalescing identical output views can shift subsequent
@@ -1547,22 +1521,13 @@ VkResult Yukari::GetComputeBindings(
                     Trace("Compute snapshot mask=%u input=%u bytes=%u",
                         Mask, I, View.Bytes);
                 }
-                // A separated producer is read only in subsequent passes.
-                // Native dispatch completes and copies its actual bytes to
-                // the mirror before recreating the consuming input SRV.
                 if (!N && Pipeline.ProducerMask)
                 {
-                    Trace("Compute producer mask=%u input=%u bytes=%u",
-                        Pipeline.ProducerMask, I, View.Bytes);
-                    continue;
-                }
-                // Delay publication of a read/write binding until every
-                // other output has consumed the same input snapshot.
-                // Paired execution reserves a larger snapshot with conflict
-                // flags for every pass after the grid has been validated.
-                if (!Pipeline.Paired && N + 1 < Bindings.Passes)
-                {
-                    Deferred |= 1u << N;
+                    Trace(
+                        "Compute producer mask=%u input=%u bytes=%u",
+                        Pipeline.ProducerMask,
+                        I,
+                        View.Bytes);
                 }
             }
         }
@@ -1573,13 +1538,13 @@ VkResult Yukari::GetComputeBindings(
         auto Bytes = View.Bytes;
         if (Bindings.CheckJournal)
         {
-            // Reserve one overflow word and leave room for continuation.
+            // The private overflow word may occupy its own output window.
             if (Pipeline.Paired ||
                 Pipeline.ProducerMask ||
                 Pipeline.Lanes != 1 ||
                 (Pipeline.WordImages && !Pipeline.Output.Image) ||
                 Bytes % sizeof(uint32_t) ||
-                Bytes > MaxStorageBytes - 2 * sizeof(uint32_t))
+                Bytes > MaxStorageBytes)
             {
                 return VK_ERROR_DEVICE_LOST;
             }
@@ -1589,8 +1554,12 @@ VkResult Yukari::GetComputeBindings(
                 Pipeline.JournalBytes / 4);
             Bytes += sizeof(uint32_t);
         }
-        else if (!(Deferred & (1u << N)))
+        else if (Pipeline.Paired ||
+            (N + 1 == Bindings.Passes && !Pipeline.OrderedBatch))
         {
+            // Paired execution reserves all snapshots with conflict flags.
+            // Only the last output of a single batch may publish directly.
+            // Later passes or batches can still fail allocating a window.
             continue;
         }
         Bindings.Snapshot[N].reset(new (std::nothrow) uint8_t[Bytes]);
@@ -1851,6 +1820,7 @@ VkResult Yukari::BindResources(
             return Result;
         }
     }
+    uint32_t Sizes[BindingCount] = {};
     for (uint32_t I = 0; I < Pipeline->InputCount; ++I)
     {
         auto const& Source = Pipeline->Inputs[I];
@@ -1863,21 +1833,47 @@ VkResult Yukari::BindResources(
             return Result;
         }
         auto Index = Set->Layout.FirstSlot[Source.Binding] + Source.Element;
-        VkBufferView_T Read;
-        Read.Buffer = FromHandle<VkBuffer_T>(Set->Buffers[Index].buffer);
-        Read.Bytes = Span.Bytes ? Span.Bytes : 4;
-        Read.Format = VK_FORMAT_R32_UINT;
-        Result = CreateTexels(Native, Read);
+        uint8_t Zero[4] = {};
+        Sizes[I] = Span.Bytes;
+        uint32_t Bytes = Span.Bytes ? Span.Bytes : sizeof(Zero);
+        for (uint32_t Page = 0; Page < StoragePages; ++Page)
+        {
+            auto Offset = Page * PartBytes;
+            if (Offset >= Bytes)
+            {
+                break;
+            }
+            VkBufferView_T Read;
+            Read.Buffer = FromHandle<VkBuffer_T>(Set->Buffers[Index].buffer);
+            Read.Bytes = std::min(PartBytes, Bytes - Offset);
+            Read.Format = VK_FORMAT_R32_UINT;
+            Result = CreateTexels(Native, Read);
+            if (Result != VK_SUCCESS)
+            {
+                return Result;
+            }
+            auto Data = Span.Bytes ? Span.Data + Offset : Zero;
+            Upload(Native, Read.Native, 0, Read.Bytes, Data);
+            Constants.Reads[I][Page] = Read.View;
+            auto Register = Page ? PageSlot(I, Page) : FirstRead + I;
+            BindReadOnly(Native, Register, Read.View.Get());
+        }
+        Trace("Graphics storage t%u bytes=%u", FirstRead + I, Span.Bytes);
+    }
+    if (Pipeline->BufferInfo)
+    {
+        VkBufferView_T Table;
+        Table.Format = VK_FORMAT_R32_UINT;
+        Table.Bytes = sizeof(Sizes);
+        auto Result = CreateTexels(Native, Table);
         if (Result != VK_SUCCESS)
         {
             return Result;
         }
-        uint8_t Zero[4] = {};
-        Upload(Native, Read.Native, 0, Read.Bytes, Span.Bytes ? Span.Data :
-            Zero);
-        Constants.Reads[I] = Read.View;
-        BindReadOnly(Native, FirstRead + I, Read.View.Get());
-        Trace("Graphics storage t%u bytes=%u", FirstRead + I, Span.Bytes);
+        Upload(Native, Table.Native, 0, Table.Bytes, Sizes);
+        Constants.StorageSizes = Table.View;
+        BindReadOnly(Native, StorageSizeSlot, Table.View.Get());
+        Trace("Graphics storage sizes t%u", StorageSizeSlot);
     }
     return VK_SUCCESS;
 }

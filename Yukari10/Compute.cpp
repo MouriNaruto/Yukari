@@ -137,15 +137,23 @@ VkResult Yukari::CreateComputeShader(
     return Points::Create<PointApi>(Compiler, Source, Length, Pipeline);
 }
 
-VkResult Yukari::Dispatch(
+VkResult Yukari::DispatchWindow(
     NativeDevice const& Native,
     VkPipeline_T const& Pipeline,
     ComputeBindings const& Bindings,
+    OutputWindow const& Window,
     _In_ uint32_t X,
     _In_ uint32_t Y,
     _In_ uint32_t Z)
 {
-    return Points::Dispatch<PointApi>(Native, Pipeline, Bindings, X, Y, Z);
+    return Points::Dispatch<PointApi>(
+        Native,
+        Pipeline,
+        Bindings,
+        Window,
+        X,
+        Y,
+        Z);
 }
 
 VkResult Yukari::CollectSamples(NativeDevice const& Native, uint64_t& Total)

@@ -105,12 +105,42 @@ cbuffer YukariGrid : register(b0)
         }
         else
         {
-            Prefix = Declaration + R"(
+            Prefix = Declaration;
+            if (Pipeline.ImageOutput)
+            {
+                Prefix += R"(
 void YukariLane(uint Index, uint Bits)
 {
     if (Index < YukariWritable) YukariOutput.Store(Index * 4u, Bits);
 }
 )";
+            }
+            else
+            {
+                // Direct images need the extent for their coordinates.
+                // Buffer programs use it for the output origin and count.
+                Prefix += R"(
+void YukariWriteWindow(
+    uint Index,
+    uint Bits)
+{
+    uint Local = Index - YukariExtent.x;
+    if (Local < YukariExtent.y)
+    {
+        YukariOutput.Store(Local * 4u, Bits);
+    }
+}
+void YukariLane(
+    uint Index,
+    uint Bits)
+{
+    if (Index < YukariWritable)
+    {
+        YukariWriteWindow(Index, Bits);
+    }
+}
+)";
+            }
         }
         if (Pipeline.CheckpointWords)
         {
@@ -141,8 +171,11 @@ void YukariCheckpoint(uint Index, uint Bits)
                 size_t At = 0;
                 while ((At = Source.find(Call, At)) != std::string::npos)
                 {
-                    Source.replace(At, Call.size(),
-                        "YukariEmit(Stream, YukariSpecBits[6].x + ");
+                    Source.replace(
+                        At,
+                        Call.size(),
+                        "YukariEmit(Stream, YukariFirstElement + "
+                        "YukariSpecBits[6].x + ");
                     ++At;
                 }
             }
@@ -241,7 +274,7 @@ void YukariCheckpoint(uint Index, uint Bits)
             }
             Source.replace(At, Call.size(), Scatter ?
                 "YukariEmit(Stream, " + Flag + ", 1u);" :
-                "YukariOutput.Store(" + Flag + " * 4u, 1u);");
+                "YukariWriteWindow(" + Flag + ", 1u);");
         }
         Source.insert(0, Prefix);
         return true;

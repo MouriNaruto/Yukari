@@ -685,6 +685,8 @@ namespace Yukari
     constexpr uint32_t MaxTexels = 65536;
     // SM4 exposes 128 SRVs but only 16 samplers per stage.
     constexpr uint32_t FirstRead = SamplerSlots + ArrayTextures;
+    constexpr uint32_t StorageSizeSlot = CheckpointSlot + 1;
+    static_assert(StorageSizeSlot < FirstAttachment);
     static_assert(FirstRead + BindingCount <= PointSlot);
     static_assert(FirstTexture + SamplerSlots <= PointSlot && PointSlot < 128);
 
@@ -870,7 +872,8 @@ namespace Yukari
         ComPtr<IUnknown> VertexPush;
         ComPtr<IUnknown> VertexBase;
         ComPtr<IUnknown> LineViewport;
-        ComPtr<IUnknown> Reads[BindingCount];
+        ComPtr<IUnknown> Reads[BindingCount][StoragePages];
+        ComPtr<IUnknown> StorageSizes;
         ComPtr<IUnknown> Attachments[InputAttachments];
         StageViews Vertex;
         StageViews Pixel;

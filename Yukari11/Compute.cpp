@@ -440,22 +440,30 @@ VkResult Yukari::CreateComputeShader(
     return VK_SUCCESS;
 }
 
-VkResult Yukari::Dispatch(
+VkResult Yukari::DispatchWindow(
     NativeDevice const& Native,
     VkPipeline_T const& Pipeline,
     ComputeBindings const& Bindings,
+    OutputWindow const& Window,
     _In_ uint32_t X,
     _In_ uint32_t Y,
     _In_ uint32_t Z)
 {
     if (Native.Compute == ComputeMode::IndependentVertices)
     {
-        return Points::Dispatch<PointApi>(Native, Pipeline, Bindings, X, Y, Z);
+        return Points::Dispatch<PointApi>(
+            Native,
+            Pipeline,
+            Bindings,
+            Window,
+            X,
+            Y,
+            Z);
     }
     auto Context = static_cast<ID3D11DeviceContext*>(Native.Commands.Get());
     ComPtr<ID3D11Device> Device;
     Context->GetDevice(&Device);
-    auto Output = Bindings.Output;
+    auto Output = Window.Payload;
     // Raw UAVs contain whole words. Pad only the private upload, leave
     // YukariWritable unchanged and copy back just the descriptor bytes.
     std::unique_ptr<uint8_t[]> Padded;
@@ -470,15 +478,14 @@ VkResult Yukari::Dispatch(
         Output.Data = Padded.get();
         Output.Bytes += 2;
     }
-    ComPtr<ID3D11ShaderResourceView> Inputs[StorageSlots];
+    ComputeInput<PointApi> Inputs[StorageSlots];
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
-        auto Status = CreateComputeInput<PointApi>(
+        auto Status = Inputs[N].Create(
             Device.Get(),
             Context,
             Bindings.Inputs[N],
-            Pipeline.Inputs[N].Half,
-            Inputs[N]);
+            Pipeline.Inputs[N]);
         if (Status != VK_SUCCESS)
         {
             return Status;
@@ -486,6 +493,11 @@ VkResult Yukari::Dispatch(
     }
     GridConstants Parameters = {};
     Parameters.Info = Bindings.Info;
+    if (!Pipeline.ImageOutput && !Pipeline.NativeGroups)
+    {
+        Parameters.Info.Extent[0] = Window.FirstElement;
+        Parameters.Info.Extent[1] = Window.Payload.Bytes / (4 / Pipeline.Lanes);
+    }
     Checkpoints Saves;
     auto Prepare = Saves.Prepare(Pipeline, Bindings, Output, Parameters.Info);
     if (Prepare != VK_SUCCESS)
@@ -545,7 +557,14 @@ VkResult Yukari::Dispatch(
     }
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {
-        Context->CSSetShaderResources(N, 1, Inputs[N].GetAddressOf());
+        for (UINT Page = 0; Page < Inputs[N].Count; ++Page)
+        {
+            auto Slot = Page ? PageSlot(N, Page) : N;
+            Context->CSSetShaderResources(
+                Slot,
+                1,
+                Inputs[N].Views[Page].GetAddressOf());
+        }
     }
     for (UINT N = 0; N < Pipeline.SampleCount; ++N)
     {
@@ -711,18 +730,29 @@ VkResult Yukari::Dispatch(
     {
         return VK_ERROR_DEVICE_LOST;
     }
+    // Do not publish a prefix if mapping a later native output fails.
+    D3D11_MAPPED_SUBRESOURCE Maps[Slots] = {};
     for (UINT N = 0; N < Views; ++N)
     {
-        auto Staging = Targets[N].Staging.Get();
-        D3D11_MAPPED_SUBRESOURCE Map = {};
-        if (FAILED(Context->Map(Staging, 0, D3D11_MAP_READ,
-            D3D11_MAP_FLAG_DO_NOT_WAIT, &Map)))
+        if (FAILED(Context->Map(
+            Targets[N].Staging.Get(),
+            0,
+            D3D11_MAP_READ,
+            D3D11_MAP_FLAG_DO_NOT_WAIT,
+            &Maps[N])))
         {
+            while (N)
+            {
+                Context->Unmap(Targets[--N].Staging.Get(), 0);
+            }
             return VK_ERROR_DEVICE_LOST;
         }
-        auto const& View = N ? Bindings.Additional[N - 1] : Bindings.Output;
-        ::memcpy(View.Data, Map.pData, View.Bytes);
-        Context->Unmap(Staging, 0);
+    }
+    for (UINT N = 0; N < Views; ++N)
+    {
+        auto const& View = N ? Bindings.Additional[N - 1] : Window.Payload;
+        ::memcpy(View.Data, Maps[N].pData, View.Bytes);
+        Context->Unmap(Targets[N].Staging.Get(), 0);
         if (N)
         {
             Trace("D3D11 additional UAV u%u readback bytes=%u", N, View.Bytes);

@@ -15,7 +15,7 @@ namespace Yukari
     // A coherent mapping can be written between two submissions without
     // any Vulkan call. A single dirty page invalidates the entire upload.
     // Reset before uploading, never after reading the host bytes. There is
-    // no other cached range whose dirty pages the reset could discard.
+    // no other cached view of this part, and part boundaries are aligned.
     inline bool PrepareInput(
         VkDeviceMemory_T& Memory,
         uint32_t Offset,
@@ -46,7 +46,7 @@ namespace Yukari
             if (::GetWriteWatch(0, Start, Length, &Page, &Count, &Granularity))
             {
                 Memory.WriteWatch = false;
-                Memory.Input.View.Reset();
+                Memory.Inputs[Offset / PartBytes].View.Reset();
                 return false;
             }
             if (!Count)
@@ -58,7 +58,7 @@ namespace Yukari
         if (::ResetWriteWatch(Start, Length))
         {
             Memory.WriteWatch = false;
-            Memory.Input.View.Reset();
+            Memory.Inputs[Offset / PartBytes].View.Reset();
             return false;
         }
         return true;
@@ -95,7 +95,7 @@ namespace Yukari
             return false;
         }
         auto Resource = static_cast<typename Api::Buffer*>(Part.Resource.Get());
-        auto& Cached = Memory.Input;
+        auto& Cached = Memory.Inputs[Offset / PartBytes];
         bool Match = Cached.View && Cached.Offset == Offset &&
             Cached.Bytes == Span.Bytes && Cached.Format == Description.Format;
         ComPtr<typename Api::View> View;
@@ -144,7 +144,7 @@ namespace Yukari
     }
 
     template<class Api>
-    VkResult CreateComputeInput(
+    VkResult CreateInputPage(
         _In_ typename Api::Device* Device,
         _In_ typename Api::Context* Context,
         StorageSpan const& Span,
@@ -176,4 +176,57 @@ namespace Yukari
         }
         return VK_SUCCESS;
     }
+
+    // The shader uses descriptor-relative page numbers even if the first
+    // byte is not aligned to a physical buffer boundary. Keep all pages
+    // alive until the backend has cleared its bindings.
+    template<class Api>
+    struct ComputeInput
+    {
+        ComPtr<typename Api::View> Views[StoragePages];
+        uint32_t Count = 0;
+
+        VkResult Create(
+            _In_ typename Api::Device* Device,
+            _In_ typename Api::Context* Context,
+            StorageSpan const& Span,
+            ResourceSlot const& Slot)
+        {
+            auto Page = Span;
+            for (uint32_t At = 0; At < Span.Bytes;)
+            {
+                if (this->Count == StoragePages)
+                {
+                    return VK_ERROR_DEVICE_LOST;
+                }
+                Page.Data = Span.Data + At;
+                Page.Bytes = Span.Bytes - At;
+                if (!Slot.Image && Page.Bytes > PartBytes)
+                {
+                    Page.Bytes = PartBytes;
+                }
+                auto Status = CreateInputPage<Api>(
+                    Device,
+                    Context,
+                    Page,
+                    Slot.Half,
+                    this->Views[this->Count]);
+                if (Status != VK_SUCCESS)
+                {
+                    return Status;
+                }
+                ++this->Count;
+                At += Page.Bytes;
+            }
+            if (this->Count > 1)
+            {
+                Trace(
+                    "Compute input pages=%u bytes=%u element=%u",
+                    this->Count,
+                    Span.Bytes,
+                    Slot.Half ? 2u : 4u);
+            }
+            return VK_SUCCESS;
+        }
+    };
 }

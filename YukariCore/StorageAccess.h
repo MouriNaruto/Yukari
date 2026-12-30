@@ -1065,6 +1065,39 @@ float YukariSelectLane(float4 Value, uint Index)
         return true;
     }
 
+    // SM4 cannot dynamically index a descriptor array. Give each page
+    // a fixed register and select by the descriptor-relative element,
+    // including individual vector components crossing a page boundary.
+    inline std::string StorageReader(
+        std::string const& Data,
+        uint32_t Slot,
+        ResourceSlot const& Resource)
+    {
+        auto Reader = "uint " + Data + "Element(uint I)\n{\n";
+        if (Resource.Image)
+        {
+            return Reader + "    return " + Data + "[I];\n}\n";
+        }
+        std::string Pages;
+        Reader += "    uint Value = 0u;\n";
+        auto Elements = PartBytes / (Resource.Half ? 2u : 4u);
+        for (uint32_t Page = 0; Page < StoragePages; ++Page)
+        {
+            auto Name = Data;
+            if (Page)
+            {
+                Name += "Page" + std::to_string(Page);
+                Pages += "Buffer<uint> " + Name + " : register(t" +
+                    std::to_string(PageSlot(Slot, Page)) + ");\n";
+            }
+            Reader += Page ? "    else if (I < " : "    [branch] if (I < ";
+            Reader += std::to_string((Page + 1) * Elements) + "u)\n    {\n"
+                "        Value = " + Name + "[I - " +
+                std::to_string(Page * Elements) + "u];\n    }\n";
+        }
+        return Pages + Reader + "    return Value;\n}\n";
+    }
+
     inline bool LowerBufferAccess(
         std::string& Source,
         ResourceSlot const* Slots,
@@ -1168,6 +1201,7 @@ float YukariSelectLane(float4 Value, uint Index)
                 auto Data = "YukariData" + Number;
                 Prefix += "Buffer<uint> " + Data + " : register(t" +
                     Number + ");\n";
+                Prefix += StorageReader(Data, Slot, Slots[Index]);
                 for (uint32_t N = 1; N <= 4; ++N)
                 {
                     std::string Width = N == 1 ? "" : std::to_string(N);
@@ -1184,30 +1218,35 @@ float YukariSelectLane(float4 Value, uint Index)
                             return false;
                         }
                         Prefix += "uint " + Load + "(uint I) { return " +
-                            Data + "[I]; }\n";
+                            Data + "Element(I); }\n";
                         continue;
                     }
                     Prefix += "uint" + Width + " " + Load +
                         "(uint Off) { uint I = Off >> 2; return uint" +
-                        Width + "(" + Data + "[I]";
+                        Width + "(" + Data + "Element(I)";
                     for (uint32_t K = 1; K < N; ++K)
                     {
-                        Prefix += ", " + Data + "[I+" + std::to_string(K) +
-                            "u]";
+                        Prefix += ", " + Data + "Element(I+" +
+                            std::to_string(K) + "u)";
                     }
                     Prefix += "); }\n";
                 }
                 if (ReplaceAccess(Source, Name + ".GetDimensions(",
                     Data + "Size("))
                 {
-                    if (Graphics || Slots[Index].Half)
-                    {
-                        return false;
-                    }
                     Pipeline.BufferInfo = true;
+                    auto Size = Graphics ? "YukariStorageSizes[" +
+                        std::to_string(Slot) + "]" :
+                        "YukariBytes[" + std::to_string(Slot / 4) +
+                        "][" + std::to_string(Slot % 4) + "]";
+                    // Half arrays have unit stride after IndexArrays. Cross
+                    // must see the length in elements, not in physical bytes.
+                    if (Slots[Index].Half)
+                    {
+                        Size += " / 2u";
+                    }
                     Prefix += "void " + Data + "Size(out uint Bytes) { "
-                        "Bytes = YukariBytes[" + std::to_string(Slot / 4) +
-                        "][" + std::to_string(Slot % 4) + "]; }\n";
+                        "Bytes = " + Size + "; }\n";
                 }
             }
             if (Writer)
@@ -1254,6 +1293,13 @@ float YukariSelectLane(float4 Value, uint Index)
         }
         if (Graphics || Pipeline.NativeGroups)
         {
+            if (Graphics && Pipeline.BufferInfo)
+            {
+                Prefix.insert(
+                    0,
+                    "Buffer<uint> YukariStorageSizes : register(t" +
+                    std::to_string(StorageSizeSlot) + ");\n");
+            }
             Source.insert(0, Prefix);
             return true;
         }

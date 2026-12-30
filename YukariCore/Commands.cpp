@@ -3130,11 +3130,11 @@ static VkResult RunDispatch(
         for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
         {
             auto Span = View(Pass);
-            // A scatter target needs one more element for continuation.
+            // The flag suffix can span additional private windows.
             if (Span.Discard ||
                 Span.Bytes < Bytes ||
                 Span.Bytes % sizeof(uint32_t) ||
-                Span.Bytes >= Yukari::MaxStorageBytes - Bytes)
+                Span.Bytes > UINT32_MAX - Bytes)
             {
                 return 0;
             }
@@ -3237,6 +3237,20 @@ static VkResult RunDispatch(
             {
                 return Result;
             }
+            if (!Pass && Pipeline.ProducerMask)
+            {
+                // The trailing loop reads the completed producer. Keep its
+                // bytes private until all consumers have finished as well.
+                for (uint32_t I = 0; I < Pipeline.InputCount; ++I)
+                {
+                    auto& Input = Bindings.Inputs[I];
+                    if (Input.Data == FirstOutput.Data &&
+                        Input.Bytes == FirstOutput.Bytes)
+                    {
+                        Input.Data = Output.Data;
+                    }
+                }
+            }
             if (FlagBytes &&
                 ::memchr(Output.Data + Output.Bytes, 1, FlagBytes))
             {
@@ -3276,9 +3290,7 @@ static VkResult RunDispatch(
             if (auto Data = Bindings.Snapshot[Pass].get())
             {
                 auto Output = View(Pass);
-                if (Pipeline.PartitionJournal &&
-                    Bindings.CheckJournal &&
-                    Count < Remaining)
+                if (Count < Remaining)
                 {
                     // A later group may still overflow during ordered replay.
                     // Forward completed batches through private views until

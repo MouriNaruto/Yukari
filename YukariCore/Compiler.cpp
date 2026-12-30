@@ -737,6 +737,30 @@ static VkResult Compile(
             Yukari::Trace("DXBC %s words=t%u", Target, Binding.BindPoint);
             continue;
         }
+        if (Binding.Type == D3D_SIT_TEXTURE &&
+            Binding.Dimension == D3D_SRV_DIMENSION_BUFFER &&
+            Binding.ReturnType == D3D_RETURN_TYPE_UINT &&
+            Binding.BindPoint >= Yukari::FirstStoragePage)
+        {
+            auto Index = Binding.BindPoint - Yukari::FirstStoragePage;
+            auto Slot = Index / Yukari::ExtraPages;
+            auto Page = Index % Yukari::ExtraPages + 1;
+            auto Name = "YukariData" + std::to_string(Slot) + "Page" +
+                std::to_string(Page);
+            if (Slot >= Pipeline->InputCount ||
+                Slot >= Yukari::BindingCount ||
+                Pipeline->Inputs[Slot].Image ||
+                Name != Binding.Name)
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            Yukari::Trace(
+                "DXBC %s page=%u words=t%u",
+                Target,
+                Page,
+                Binding.BindPoint);
+            continue;
+        }
         if (Pipeline->CheckpointWords && Binding.Type == D3D_SIT_TEXTURE &&
             Binding.BindPoint == Yukari::CheckpointSlot &&
             Binding.Dimension == (Geometry ? D3D_SRV_DIMENSION_TEXTURE2D :
