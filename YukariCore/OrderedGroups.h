@@ -741,6 +741,10 @@ namespace Yukari::GroupPhases
             // store, including the last component of each vector.
             Helpers += "static const uint YukariRowWords = " +
                 std::to_string(Threads) + R"(u;
+uint YukariGroupIndex()
+{
+    return YukariPhysicalGroup.x + YukariCounts.x * YukariPhysicalGroup.y;
+}
 void YukariCheckSlice(
     uint Address,
     uint Bytes,
@@ -748,9 +752,10 @@ void YukariCheckSlice(
 {
     if (YukariSpecBits[1].x != 0u)
     {
-        uint Rows = (Bytes >> 2) / YukariCounts.x / YukariRowWords;
-        uint Span = max(Rows, 1u) * YukariRowWords;
-        uint Relative = (Address >> 2) - YukariPhysicalGroup.x * Span;
+        uint Words = (Bytes >> 2) / YukariCounts.x / YukariCounts.y;
+        uint Rows = Words / YukariRowWords;
+        uint Span = Rows != 0u ? Rows * YukariRowWords : Words;
+        uint Relative = (Address >> 2) - YukariGroupIndex() * Span;
         if (Relative >= Span || Width > Span - Relative)
         {
             YukariOverflow = true;
@@ -1163,7 +1168,7 @@ void YukariPublish(uint Key, uint Bits)
                 !Order.Private &&
                 !Pipeline.SampleCount &&
                 !Pipeline.UniformCount &&
-                MultipleWriters(Body, Count))
+                (Waves || MultipleWriters(Body, Count)))
             {
                 Pipeline.PartitionJournal = true;
                 for (uint32_t I = 0; I < Count; ++I)
@@ -1333,6 +1338,10 @@ void YukariPublish(uint Key, uint Bits)
                 Entry += "{\nuint Vertex = 0u;\n";
             }
             Entry += LaneIds(Pipeline) + Parts[Index] + "}\n}\n";
+        }
+        if (Pipeline.SubgroupWorkers > 1)
+        {
+            Helpers += "static uint YukariSubgroupBase;\n";
         }
         Source = Head + Helpers + Entry + Finish + Flush + Source.substr(End);
         Pipeline.Ordered = true;

@@ -365,7 +365,7 @@ VkResult Yukari::Points::Dispatch(NativeDevice const& Native,
     }
     UINT Invocations = Grid.LocalWidth * Grid.LocalHeight * Pipeline.LocalSizeZ;
     UINT Threads = Pipeline.GroupPhases && !Pipeline.CheckpointWords ?
-        1 : Invocations * Pipeline.StreamParts;
+        Pipeline.SubgroupWorkers : Invocations * Pipeline.StreamParts;
     ComPtr<ViewType> Inputs[StorageSlots];
     for (UINT N = 0; N < Pipeline.InputCount; ++N)
     {

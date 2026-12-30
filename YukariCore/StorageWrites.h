@@ -61,6 +61,12 @@ cbuffer YukariGrid : register(b0)
     {
         if (Pipeline.Ordered)
         {
+            if (Pipeline.SubgroupWorkers > 1)
+            {
+                return "    YukariPhysicalGroup = Group;\n"
+                    "    YukariSubgroupBase = Vertex * " +
+                    std::to_string(SubgroupWidth) + "u;\n";
+            }
             return Pipeline.CheckpointWords || Pipeline.Paired ?
                 "    YukariPhysicalGroup = Group;\n"
                 "    YukariPhysicalLane = Vertex;\n" :
@@ -231,7 +237,7 @@ void YukariCheckpoint(uint Index, uint Bits)
             else if (Pipeline.PartitionJournal)
             {
                 Flag = "(YukariWritable + "
-                    "YukariSpecBits[1].x * YukariPhysicalGroup.x)";
+                    "YukariSpecBits[1].x * YukariGroupIndex())";
             }
             Source.replace(At, Call.size(), Scatter ?
                 "YukariEmit(Stream, " + Flag + ", 1u);" :

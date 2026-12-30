@@ -605,6 +605,9 @@ bool YukariInvalid = false;
             {
                 Entry += LaneState::SweepLoop(Pipeline, std::stoul(Threads));
             }
+            Entry += std::stoul(Threads) <= SubgroupWidth ?
+                "const uint YukariWaveIndex = 0u;\n" :
+                "uint YukariWaveIndex = Vertex >> 5u;\n";
             for (auto const& S : this->Steps)
             {
                 if (!S.Reset.empty())
@@ -659,20 +662,18 @@ bool YukariInvalid = false;
             std::string const& Head)
         {
             this->Waves = Program;
-            // Without workgroup objects, barriers or storage dependencies,
-            // a subgroup can retire before starting its successor. Reuse
-            // the private rows, never the logical invocation indices.
+            // Without shared objects, fences or storage dependencies,
+            // assign each complete subgroup to its own GPU invocation.
+            // Only the built-ins use the original logical lane indices.
             auto Count = Pipeline.LocalSizeX * Pipeline.LocalSizeY *
                 Pipeline.LocalSizeZ;
             this->Strip = Program && Isolated && Count > SubgroupWidth &&
                 !(Count % SubgroupWidth);
             if (this->Strip)
             {
-                Entry += "[loop] for (uint YukariSubgroupBase = 0u; "
-                    "YukariSubgroupBase < " + Threads +
-                    "u; YukariSubgroupBase += 32u)\n{\n";
+                Pipeline.SubgroupWorkers = Count / SubgroupWidth;
                 Threads = std::to_string(SubgroupWidth);
-                Trace("SM4 subgroup stripes=%u", Count / SubgroupWidth);
+                Trace("SM4 subgroup workers=%u", Pipeline.SubgroupWorkers);
             }
             if (FindName(Body, "return") == std::string::npos)
             {
@@ -722,20 +723,17 @@ bool YukariInvalid = false;
             Entry += Rows;
             if (Program)
             {
-                if (!this->Sweep(Pipeline, Threads, Scratch, Flush, Entry))
-                {
-                    return false;
-                }
-                if (this->Strip)
-                {
-                    Entry += "}\n";
-                }
-                return true;
+                return this->Sweep(Pipeline, Threads, Scratch, Flush, Entry);
             }
             if (this->Barriers)
             {
-                Entry += "uint YukariResume[" + Threads + "] = (uint[" +
-                    Threads + "])0;\nbool YukariFirst = true;\n"
+                if (this->Resume.empty())
+                {
+                    Entry += "uint YukariResume[" + Threads + "] = (uint[" +
+                        Threads + "])0;\n";
+                    this->Resume = "YukariResume[Vertex]";
+                }
+                Entry += "bool YukariFirst = true;\n"
                     "bool YukariMore = true;\n[loop] while (YukariMore)\n{\n"
                     "YukariMore = false;\n";
             }
@@ -750,9 +748,18 @@ bool YukariInvalid = false;
                 Entry += LaneState::SweepLoop(Pipeline, Count);
             }
             Entry += LaneIds(Pipeline) + Scratch;
-            Entry += this->Barriers ?
-                "uint YukariPC = YukariFirst ? 1u : YukariResume[Vertex];\n"
-                "YukariResume[Vertex] = 0u;\n" : "uint YukariPC = 1u;\n";
+            if (this->Barriers)
+            {
+                Entry += "uint YukariPC = YukariFirst ? 1u : " + this->Resume +
+                    ";\nuint YukariSuspended = 0u;\n";
+                // A spare component can hold the PC only after the lane's
+                // full row has been written back.
+                Flush += this->Resume + " = YukariSuspended;\n";
+            }
+            else
+            {
+                Entry += "uint YukariPC = 1u;\n";
+            }
             // Independent tests on the frozen PC, not a deep if/else chain.
             // FXC can lose a stream append in a loop nested inside a switch
             // (X3557), or exceed the SM4 control-flow nesting limit (X3705).
@@ -775,7 +782,7 @@ bool YukariInvalid = false;
                 }
                 if (S.Suspend)
                 {
-                    Entry += "YukariResume[Vertex] = " + Next +
+                    Entry += "YukariSuspended = " + Next +
                         ";\nYukariMore = true;\n";
                     Next = "0u";
                 }

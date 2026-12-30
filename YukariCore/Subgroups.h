@@ -265,7 +265,7 @@ namespace Yukari
                 Kind += std::to_string(T.vecsize);
             }
             auto Key = "YukariWave" + std::to_string(C[1]);
-            auto Slot = Key + (Quad ? "[Vertex >> 2u]" : "[Vertex >> 5u]");
+            auto Slot = Key + (Quad ? "[Vertex >> 2u]" : "[YukariWaveIndex]");
             std::string Seed = "0";
             std::string Sign;
             bool Minimum = false;
@@ -356,7 +356,7 @@ namespace Yukari
                     auto& Site = this->Program.Sites.at(Marker);
                     Site.Declaration += "bool " + Seen + Dim + " = (bool" +
                         Dim + ")0;\n";
-                    Seen += "[Vertex >> 5u]";
+                    Seen += "[YukariWaveIndex]";
                     Site.Reset += Seen + " = false;\n";
                     this->statement(
                         Slot,

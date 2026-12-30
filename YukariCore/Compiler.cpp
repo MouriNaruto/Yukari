@@ -848,7 +848,7 @@ static VkResult Compile(
         UINT Threads = Reflection->GetThreadGroupSize(&X, &Y, &Z);
         bool Serial = Pipeline->GroupPhases && !Pipeline->CheckpointWords;
         auto Width = Pipeline->Workers ? Pipeline->Workers :
-            Serial ? 1u : Pipeline->LocalSizeX;
+            Serial ? Pipeline->SubgroupThreads : Pipeline->LocalSizeX;
         auto Depth = Model == 50 && !Pipeline->Workers && !Serial ?
             Pipeline->LocalSizeZ : 1u;
         auto Height = Pipeline->Workers || Serial ? 1u :

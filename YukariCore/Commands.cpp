@@ -3161,8 +3161,7 @@ static VkResult RunDispatch(
     }
     else if (Pipeline.PartitionJournal &&
         Bindings.CheckJournal &&
-        X > 1 &&
-        Y == 1)
+        Remaining > 1)
     {
         FlagBytes = PrepareFlags();
         Partition = FlagBytes != 0;
@@ -3270,7 +3269,7 @@ static VkResult RunDispatch(
         }
         if (Partition)
         {
-            Yukari::Trace("Journal partition verified groups=%u", X);
+            Yukari::Trace("Journal partition verified groups=%llu", Count);
         }
         for (uint32_t Pass = 0; Pass < Bindings.Passes; ++Pass)
         {

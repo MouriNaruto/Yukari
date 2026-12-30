@@ -21,7 +21,8 @@ namespace
         UINT Threads = Pipeline.LocalSizeX * Pipeline.LocalSizeY *
             Pipeline.LocalSizeZ;
         return Pipeline.Workers ?
-            (Threads + Pipeline.Workers - 1) / Pipeline.Workers : 1;
+            (Threads + Pipeline.Workers - 1) / Pipeline.Workers :
+            Pipeline.SubgroupWorkers / Pipeline.SubgroupThreads;
     }
 
     struct GridConstants
@@ -45,7 +46,7 @@ namespace
         }
         Source.erase(Entry);
         bool Serial = Pipeline.GroupPhases && !Pipeline.CheckpointWords;
-        UINT Width = Serial ? 1 : Pipeline.LocalSizeX;
+        UINT Width = Serial ? Pipeline.SubgroupThreads : Pipeline.LocalSizeX;
         UINT Depth = NativeZ && !Serial ? Pipeline.LocalSizeZ : 1;
         UINT Height = Serial ? 1 :
             Pipeline.LocalSizeY * Pipeline.LocalSizeZ / Depth;
@@ -74,6 +75,14 @@ namespace
                 Source += "    if (Vertex >= " + std::to_string(Count) +
                     "u) return;\n";
             }
+        }
+        else if (Pipeline.SubgroupWorkers > Pipeline.SubgroupThreads)
+        {
+            // Each physical group runs one complete subgroup. Recover
+            // logical X before applying the command and dispatch origins.
+            auto Stripes = std::to_string(Pipeline.SubgroupWorkers) + "u";
+            Source += "    Vertex = Group.x % " + Stripes + ";\n"
+                "    Group.x /= " + Stripes + ";\n";
         }
         Source += NativeZ ? "    Group += YukariBase.xwz;\n" :
             "    Group.x += YukariBase.x;\n"
@@ -341,6 +350,13 @@ VkResult Yukari::CreateComputeShader(
     Pipeline.CanStripe |= Pipeline.CheckpointWords != 0;
     auto const& Options = Compiler.Device->Native.Options;
     bool NativeZ = Options.ShaderModel() == 50;
+    // Keep one full temporary register file available per worker.
+    constexpr UINT Width = D3D11_CS_THREAD_LOCAL_TEMP_REGISTER_POOL /
+        D3D11_COMMONSHADER_TEMP_REGISTER_COUNT;
+    if (Pipeline.SubgroupWorkers <= Width)
+    {
+        Pipeline.SubgroupThreads = Pipeline.SubgroupWorkers;
+    }
     std::string Hlsl(Source, Length);
     if (!::AddGroupBase(Pipeline, Hlsl, NativeZ))
     {
@@ -350,6 +366,23 @@ VkResult Yukari::CreateComputeShader(
     ComPtr<ID3DBlob> Code;
     VkResult Status = Compiler.Compile(VK_SHADER_STAGE_COMPUTE_BIT,
         Pipeline, Hlsl.data(), Hlsl.size(), Code);
+    if (Pipeline.SubgroupThreads > 1 &&
+        (Status == VK_ERROR_FEATURE_NOT_PRESENT ||
+            Status == VK_PIPELINE_COMPILE_REQUIRED))
+    {
+        Pipeline.SubgroupThreads = 1;
+        Hlsl.assign(Source, Length);
+        if (!::AddGroupBase(Pipeline, Hlsl, NativeZ))
+        {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        Status = Compiler.Compile(
+            VK_SHADER_STAGE_COMPUTE_BIT,
+            Pipeline,
+            Hlsl.data(),
+            Hlsl.size(),
+            Code);
+    }
     if (Pipeline.CanStripe && (Status == VK_INCOMPLETE ||
         Status == VK_PIPELINE_COMPILE_REQUIRED))
     {
