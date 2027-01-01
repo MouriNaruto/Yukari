@@ -16,9 +16,13 @@ namespace
         _In_ ID3D10Device* Device,
         _In_ ID3D10Query* Query,
         _Out_writes_bytes_(Size) void* Data,
-        _In_ UINT Size)
+        _In_ UINT Size,
+        bool Submitted = false)
     {
-        Device->Flush();
+        if (!Submitted)
+        {
+            Device->Flush();
+        }
         Yukari::CompletionWait Wait;
         do
         {
@@ -62,6 +66,7 @@ namespace
         static constexpr auto Resource = D3D10_BIND_SHADER_RESOURCE;
         static constexpr auto RenderTarget = D3D10_BIND_RENDER_TARGET;
         static constexpr auto Constant = D3D10_BIND_CONSTANT_BUFFER;
+        static constexpr auto StreamOutput = D3D10_BIND_STREAM_OUTPUT;
         static constexpr auto Immutable = D3D10_USAGE_IMMUTABLE;
         static constexpr auto Staging = D3D10_USAGE_STAGING;
         static constexpr auto Read = D3D10_CPU_ACCESS_READ;
@@ -87,13 +92,32 @@ namespace
                 Code->GetBufferSize(), Shader);
         }
 
-        static void Bind(Context* Commands, VkPipeline_T const& Pipeline)
+        static HRESULT CreateStream(
+            Device* Object,
+            ID3DBlob* Code,
+            Geometry** Shader)
         {
-            Commands->VSSetShader(static_cast<Vertex*>(Pipeline.Shader.Get()));
-            Commands->GSSetShader(static_cast<Geometry*>(
-                Pipeline.Geometry.Get()));
-            Commands->PSSetShader(static_cast<Pixel*>(
-                Pipeline.PixelShader.Get()));
+            D3D10_SO_DECLARATION_ENTRY Entry = {};
+            Entry.SemanticName = "TEXCOORD";
+            Entry.ComponentCount = 4;
+            return Object->CreateGeometryShaderWithStreamOutput(
+                Code->GetBufferPointer(),
+                Code->GetBufferSize(),
+                &Entry,
+                1,
+                16,
+                Shader);
+        }
+
+        static void Bind(
+            Context* Commands,
+            IUnknown* Vs,
+            IUnknown* Gs,
+            IUnknown* Ps)
+        {
+            Commands->VSSetShader(static_cast<Vertex*>(Vs));
+            Commands->GSSetShader(static_cast<Geometry*>(Gs));
+            Commands->PSSetShader(static_cast<Pixel*>(Ps));
         }
 
         static void Viewport(Context* Commands, UINT Width, UINT Height)
@@ -107,9 +131,16 @@ namespace
             Counter->Begin();
         }
 
-        static VkResult Finish(Yukari::NativeDevice const& Native,
-            Query* Counter, Statistics& Actual)
+        static VkResult Finish(
+            Yukari::NativeDevice const& Native,
+            Query* Counter,
+            Statistics& Actual,
+            bool StagingCopy)
         {
+            if (StagingCopy)
+            {
+                static_cast<Query*>(Native.Event.Get())->End();
+            }
             Counter->End();
             return ::WaitForQuery(static_cast<Device*>(Native.Commands.Get()),
                 Counter, &Actual, sizeof(Actual));
@@ -184,13 +215,18 @@ VkResult Yukari::ReadTimestamp(NativeDevice const& Native, uint64_t& Ticks)
     return ::WaitForQuery(Device, Query.Get(), &Ticks, sizeof(Ticks));
 }
 
-VkResult Yukari::Complete(NativeDevice const& Native)
+VkResult Yukari::Complete(
+    NativeDevice const& Native,
+    bool Submitted)
 {
     auto Device = static_cast<ID3D10Device*>(Native.Commands.Get());
     auto Event = static_cast<ID3D10Query*>(Native.Event.Get());
-    Event->End();
+    if (!Submitted)
+    {
+        Event->End();
+    }
     BOOL Finished = FALSE;
-    if (::WaitForQuery(Device, Event, &Finished, sizeof(Finished)) !=
+    if (::WaitForQuery(Device, Event, &Finished, sizeof(Finished), Submitted) !=
         VK_SUCCESS || !Finished)
     {
         return VK_ERROR_DEVICE_LOST;

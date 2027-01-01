@@ -10,7 +10,7 @@
 
 #include "Scatter.h"
 #include "Checkpoints.h"
-#include "ComputeInputs.h"
+#include "PointStorage.h"
 #include <cstring>
 #include <string>
 
@@ -163,13 +163,16 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
         ComPtr<typename Api::Texture> Staging;
         ComPtr<typename Api::Texture> Snapshot;
         ComPtr<typename Api::View> Read;
+        ComPtr<typename Api::Buffer> Stream;
 
         VkResult Create(
+            NativeDevice const& Native,
             typename Api::Device* Device,
             typename Api::Context* Context,
             Yukari::StorageSpan const& Output,
             GridConstants& Grid,
-            VkPipeline_T const& Pipeline)
+            VkPipeline_T const& Pipeline,
+            OutputWindow const& Window)
         {
             UINT ElementBytes = 4 / Pipeline.Lanes;
             Grid.Words = Output.Bytes / ElementBytes;
@@ -180,6 +183,68 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
             {
                 return VK_ERROR_OUT_OF_DEVICE_MEMORY;
             }
+            ComputeTarget* Cache = nullptr;
+            if (!Pipeline.CheckpointWords && !Window.Multiple)
+            {
+                Cache = Native.Workspace.Select(
+                    Output.Bytes,
+                    Pipeline.Lanes,
+                    Output.Resident,
+                    Pipeline.ScatterLimit != 0);
+            }
+            if (Cache && Cache->Resource)
+            {
+                this->Texture = static_cast<typename Api::Texture*>(
+                    Cache->Resource.Get());
+                this->Target = static_cast<typename Api::Target*>(
+                    Cache->Write.Get());
+                this->Staging = static_cast<typename Api::Texture*>(
+                    Cache->Staging.Get());
+                this->Read = static_cast<typename Api::View*>(
+                    Cache->Read.Get());
+                this->Stream = static_cast<typename Api::Buffer*>(
+                    Cache->Stream.Get());
+            }
+            else
+            {
+                auto Status = this->Allocate(Device, Grid, Pipeline, Output);
+                if (Status != VK_SUCCESS)
+                {
+                    return Status;
+                }
+                if (Cache)
+                {
+                    Cache->Resource = this->Texture;
+                    Cache->Write = this->Target;
+                    Cache->Read = this->Read;
+                    Cache->Staging = this->Staging;
+                    Cache->Stream = this->Stream;
+                }
+            }
+            if (Output.Resident)
+            {
+                auto Status = TransferProgram<Api>(
+                    Native, Device, Pipeline.Lanes, false);
+                if (Status != VK_SUCCESS || Window.Overwrite)
+                {
+                    return Status;
+                }
+                return InitializeTarget<Api>(Native, Device, Context,
+                    Pipeline, Output, this->Target.Get());
+            }
+            if (!Window.Overwrite)
+            {
+                this->Upload(Context, Grid, Output, ElementBytes);
+            }
+            return VK_SUCCESS;
+        }
+
+        VkResult Allocate(
+            typename Api::Device* Device,
+            GridConstants const& Grid,
+            VkPipeline_T const& Pipeline,
+            StorageSpan const& Output)
+        {
             typename Api::TextureDesc Info = {};
             Info.Width = Grid.Width;
             Info.Height = Grid.Height;
@@ -189,6 +254,10 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                 Pipeline.Lanes == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R8_UINT;
             Info.SampleDesc.Count = 1;
             Info.BindFlags = Api::RenderTarget;
+            if (Output.Resident)
+            {
+                Info.BindFlags |= Api::Resource;
+            }
             HRESULT Result = Device->CreateTexture2D(&Info, nullptr,
                 &this->Texture);
             if (SUCCEEDED(Result))
@@ -196,7 +265,24 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                 Result = Device->CreateRenderTargetView(this->Texture.Get(),
                     nullptr, &this->Target);
             }
-            if (SUCCEEDED(Result))
+            if (SUCCEEDED(Result) && Output.Resident)
+            {
+                Result = Device->CreateShaderResourceView(
+                    this->Texture.Get(), nullptr, &this->Read);
+                if (SUCCEEDED(Result))
+                {
+                    typename Api::BufferDesc Buffer = {};
+                    Buffer.ByteWidth = Output.Bytes;
+                    Buffer.BindFlags = Api::StreamOutput;
+                    Result = Device->CreateBuffer(&Buffer, nullptr,
+                        &this->Stream);
+                }
+                // A continuation needs just its flag, never the payload.
+                Info.Width = 1;
+                Info.Height = 1;
+            }
+            if (SUCCEEDED(Result) &&
+                (!Output.Resident || Pipeline.ScatterLimit))
             {
                 if (Pipeline.CheckpointWords)
                 {
@@ -221,6 +307,15 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                     Backend.Name, Result);
                 return VK_ERROR_OUT_OF_DEVICE_MEMORY;
             }
+            return VK_SUCCESS;
+        }
+
+        void Upload(
+            typename Api::Context* Context,
+            GridConstants const& Grid,
+            StorageSpan const& Output,
+            UINT ElementBytes)
+        {
             // Preserve inactive words. Never upload beyond a partial last row.
             UINT Rows = Grid.Words / Grid.Width;
             UINT Tail = Grid.Words % Grid.Width;
@@ -237,7 +332,6 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                 Context->UpdateSubresource(this->Texture.Get(), 0, &Box,
                     Output.Data + Rows * Pitch, Tail * ElementBytes, 0);
             }
-            return VK_SUCCESS;
         }
     };
 
@@ -280,7 +374,12 @@ VkResult Yukari::Points::Create(ComputeCompiler const& Compiler,
             return Status;
         }
         ComPtr<typename Api::Geometry> Object;
-        if (FAILED(Api::CreateGeometry(Device.Get(), Geometry.Get(), &Object)))
+        auto Create = [&](typename Api::Geometry** Target)
+        {
+            return Api::CreateGeometry(Device.Get(), Geometry.Get(), Target);
+        };
+        if (FAILED(Compiler.Device->Programs.Acquire(
+            Geometry.Get(), Object, Create)))
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
@@ -301,7 +400,12 @@ VkResult Yukari::Points::Create(ComputeCompiler const& Compiler,
         return Status;
     }
     ComPtr<typename Api::Vertex> Shader;
-    if (FAILED(Api::CreateVertex(Device.Get(), Code.Get(), &Shader)))
+    auto CreateVertex = [&](typename Api::Vertex** Target)
+    {
+        return Api::CreateVertex(Device.Get(), Code.Get(), Target);
+    };
+    if (FAILED(Compiler.Device->Programs.Acquire(
+        Code.Get(), Shader, CreateVertex)))
     {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
@@ -319,21 +423,16 @@ VkResult Yukari::Points::Create(ComputeCompiler const& Compiler,
             return Status;
         }
         ComPtr<typename Api::Pixel> Ps;
-        if (FAILED(Api::CreatePixel(Device.Get(), Pass.Get(), &Ps)))
+        auto Create = [&](typename Api::Pixel** Target)
+        {
+            return Api::CreatePixel(Device.Get(), Pass.Get(), Target);
+        };
+        if (FAILED(Compiler.Device->Programs.Acquire(Pass.Get(), Ps, Create)))
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         Pipeline.PixelShader = Ps;
     }
-    typename Api::BufferDesc Description = {};
-    Description.ByteWidth = sizeof(GridConstants);
-    Description.BindFlags = Api::Constant;
-    ComPtr<typename Api::Buffer> Constants;
-    if (FAILED(Device->CreateBuffer(&Description, nullptr, &Constants)))
-    {
-        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    }
-    Pipeline.Parameters = Constants;
     Pipeline.Shader = Shader;
     auto Profile = Compiler.Device->Native.Options.Profile(
         VK_SHADER_STAGE_VERTEX_BIT);
@@ -363,12 +462,20 @@ VkResult Yukari::Points::Dispatch(
     }
     auto Context = static_cast<typename Api::Context*>(Native.Commands.Get());
     auto Query = static_cast<typename Api::Query*>(Native.Statistics.Get());
-    auto Constants = static_cast<BufferType*>(Pipeline.Parameters.Get());
+    auto& Workspace = Native.Workspace;
+    ComPtr<BufferType> Parameters;
+    if (FAILED(Constants<Api>(Device.Get(), Workspace.Grid,
+        sizeof(GridConstants), Parameters)))
+    {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    auto GridBuffer = Parameters.Get();
     GridConstants Grid = {};
     Grid.Info = Bindings.Info;
     Grid.GroupWidth = X;
     Grid.GroupHeight = Y;
     Grid.Base = Bindings.Base;
+    Grid.Base.X += Window.FirstGroup;
     Grid.LocalWidthOrStreams = Pipeline.LocalSizeX;
     Grid.LocalHeight = Pipeline.LocalSizeY;
     Grid.FirstElement = Window.FirstElement;
@@ -405,23 +512,20 @@ VkResult Yukari::Points::Dispatch(
     ComPtr<BufferType> Push;
     if (Bindings.Push)
     {
-        typename Api::BufferDesc Info = {};
-        Info.ByteWidth = PushBytes;
-        Info.BindFlags = Api::Constant;
-        typename Api::InitialData Data = {};
-        Data.pSysMem = Bindings.Push;
-        if (FAILED(Device->CreateBuffer(&Info, &Data, &Push)))
+        if (FAILED(Constants<Api>(Device.Get(), Workspace.Push,
+            PushBytes, Push)))
         {
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         }
+        Context->UpdateSubresource(Push.Get(), 0, nullptr, Bindings.Push, 0, 0);
     }
     UINT64 Groups = static_cast<UINT64>(X) * Y * Z;
     UINT BatchSize = BatchInvocations / (Invocations * Pipeline.StreamParts);
     Storage<Api> Target;
     if (Pipeline.Storage)
     {
-        VkResult Result = Target.Create(Device.Get(), Context, Output, Grid,
-            Pipeline);
+        VkResult Result = Target.Create(
+            Native, Device.Get(), Context, Output, Grid, Pipeline, Window);
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -432,7 +536,24 @@ VkResult Yukari::Points::Dispatch(
     // selects the first draw width. The last slice still emits a sentinel
     // if more draws are necessary, even with repeated stores to one word.
     UINT Streams = 1;
-    if (Pipeline.ScatterLimit && GroupStreams(Pipeline))
+    if (Pipeline.ScatterLimit && LaneStreams(Pipeline))
+    {
+        // Issue a second slice only for dense resident output. The final
+        // slice still emits a continuation flag if the estimate is low.
+        if (Window.Result && Groups <= Grid.Words / Threads)
+        {
+            auto Capacity = Groups * Threads * Pipeline.ScatterLimit;
+            if (Grid.Words > Capacity && Grid.Words <= 2 * Capacity)
+            {
+                Streams = 2;
+                BatchSize = std::max(1u, BatchSize / Streams);
+                Trace("Point slices=%u elements=%u limit=%u",
+                    Streams, Grid.Words, Pipeline.ScatterLimit);
+            }
+        }
+        Grid.LocalWidthOrStreams = Streams;
+    }
+    else if (Pipeline.ScatterLimit && GroupStreams(Pipeline))
     {
         auto Words = static_cast<UINT>((Grid.Words - 1) / Groups) + 1;
         auto Limit = Pipeline.ScatterLimit;
@@ -475,8 +596,9 @@ VkResult Yukari::Points::Dispatch(
         }
         Context->IASetInputLayout(nullptr);
         Context->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
-        Api::Bind(Context, Pipeline);
-        Context->VSSetConstantBuffers(0, 1, &Constants);
+        Api::Bind(Context, Pipeline.Shader.Get(),
+            Pipeline.Geometry.Get(), Pipeline.PixelShader.Get());
+        Context->VSSetConstantBuffers(0, 1, &GridBuffer);
         Context->VSSetConstantBuffers(PushSlot, 1, Push.GetAddressOf());
         for (UINT N = 0; N < Pipeline.UniformCount; ++N)
         {
@@ -489,7 +611,7 @@ VkResult Yukari::Points::Dispatch(
         }
         if (Pipeline.Geometry)
         {
-            Context->GSSetConstantBuffers(0, 1, &Constants);
+            Context->GSSetConstantBuffers(0, 1, &GridBuffer);
             Context->GSSetConstantBuffers(PushSlot, 1, Push.GetAddressOf());
         }
         auto BindView = [&](UINT Slot, ViewType* View)
@@ -546,7 +668,7 @@ VkResult Yukari::Points::Dispatch(
             Grid.FirstY = static_cast<UINT>((First / X) % Y);
             Grid.FirstZ = static_cast<UINT>(First / X / Y);
             Grid.Instances = Count;
-            Context->UpdateSubresource(Constants, 0, nullptr, &Grid, 0, 0);
+            Context->UpdateSubresource(GridBuffer, 0, nullptr, &Grid, 0, 0);
             Context->DrawInstanced(Threads * Streams, Count, 0, 0);
             ++Draws;
             First += Count;
@@ -565,9 +687,31 @@ VkResult Yukari::Points::Dispatch(
                 First = 0;
             }
         }
-        typename Api::Statistics Actual = {};
-        auto Status = Api::Finish(Native, Query, Actual);
         Context->ClearState();
+        // Submit the staging copy with the statistics query, rather than
+        // waiting for the draw before scheduling the transfer.
+        if (Target.Staging)
+        {
+            if (Window.Result)
+            {
+                typename Api::Box Flag = {};
+                Flag.left = Grid.Words % Grid.Width;
+                Flag.top = Grid.Words / Grid.Width;
+                Flag.right = Flag.left + 1;
+                Flag.bottom = Flag.top + 1;
+                Flag.back = 1;
+                Context->CopySubresourceRegion(Target.Staging.Get(), 0,
+                    0, 0, 0, Target.Texture.Get(), 0, &Flag);
+            }
+            else
+            {
+                Context->CopyResource(
+                    Target.Staging.Get(), Target.Texture.Get());
+            }
+        }
+        typename Api::Statistics Actual = {};
+        auto Status = Api::Finish(
+            Native, Query, Actual, Target.Staging != nullptr);
         UINT64 Expected = Groups * Threads * Streams * Steps;
         Trace("DrawInstanced groups=%u,%u,%u expected=%llu VSInvocations=%llu "
             "PSInvocations=%llu draws=%llu", X, Y, Z, Expected,
@@ -581,8 +725,13 @@ VkResult Yukari::Points::Dispatch(
         {
             return VK_SUCCESS;
         }
-        Context->CopyResource(Target.Staging.Get(), Target.Texture.Get());
-        if (Complete(Native) != VK_SUCCESS)
+        if (Window.Result && !Pipeline.ScatterLimit)
+        {
+            CollectTarget<Api>(Native, Context, Pipeline.Lanes,
+                Target.Read.Get(), Target.Stream.Get(), Window);
+            return VK_SUCCESS;
+        }
+        if (Complete(Native, true) != VK_SUCCESS)
         {
             return VK_ERROR_DEVICE_LOST;
         }
@@ -594,7 +743,8 @@ VkResult Yukari::Points::Dispatch(
         auto Data = static_cast<uint8_t*>(Map.pData);
         if (Pipeline.ScatterLimit)
         {
-            auto Flag = Data + (Grid.Words / Grid.Width) * Map.RowPitch +
+            auto Flag = Window.Result ? Data : Data +
+                (Grid.Words / Grid.Width) * Map.RowPitch +
                 (Grid.Words % Grid.Width) * ElementBytes;
             Trace("%s scatter GSInvocations=%llu points=%llu skip=%u "
                 "more=%u", Backend.Name, Actual.GSInvocations,
@@ -627,6 +777,13 @@ VkResult Yukari::Points::Dispatch(
                 }
                 return Result;
             }
+        }
+        if (Window.Result)
+        {
+            Api::Unmap(Context, Target.Staging.Get());
+            CollectTarget<Api>(Native, Context, Pipeline.Lanes,
+                Target.Read.Get(), Target.Stream.Get(), Window);
+            return VK_SUCCESS;
         }
         auto const& Payload = Window.Payload;
         UINT Pitch = Grid.Width * ElementBytes;

@@ -18,6 +18,7 @@
 #include "PhaseLoops.h"
 #include "PairedLanes.h"
 #include "WorkgroupMemory.h"
+#include "ComputeRange.h"
 #include "ComputeSelections.h"
 #include "VectorComponents.h"
 #include "BFloatStorage.h"
@@ -605,8 +606,9 @@ namespace Yukari
             bool Points = Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
             bool Point = Vertex && Points && FragmentInputs != UINT64_MAX &&
                 (FragmentInputs & (uint64_t(1) << PointLocation));
-            // Keep the entry wrapper and its output struct in agreement.
-            // Cross otherwise copies an unwritten, filtered color member.
+            // Cross also emits wrapper copies for inactive inputs. A dead
+            // varying can displace SV_Position in the pixel signature even
+            // though the linker removed that location from the vertex stage.
             if (!Vertex)
             {
                 auto& Entry = Compiler.get_entry_point(Stage.pName, Model);
@@ -623,8 +625,10 @@ namespace Yukari
                         Pipeline.ViewTable = true;
                         Point = true;
                     }
-                    if (!Active.count(Id) && Compiler.get_storage_class(Id) ==
-                        spv::StorageClassOutput)
+                    auto Storage = Compiler.get_storage_class(Id);
+                    if (!Active.count(Id) &&
+                        (Storage == spv::StorageClassInput ||
+                            Storage == spv::StorageClassOutput))
                     {
                         Compiler.set_remapped_variable_state(Id, true);
                     }
@@ -2407,6 +2411,16 @@ namespace
                 Yukari::BindScalarConstants(Compiler, Words.data(),
                     Words.size(), Pipeline, Source);
             }
+            if (Independent && !Private && !Pipeline.Ordered &&
+                Pipeline.GlobalId && Pipeline.Storage && Buffers == 1 &&
+                !Pipeline.InputCount && !Pipeline.WordImages &&
+                !Pipeline.AliasCount && !Order.Storage &&
+                Pipeline.Lanes == 1 && !HasHalf &&
+                Pipeline.LocalSizeY == 1 && Pipeline.LocalSizeZ == 1)
+            {
+                Pipeline.LinearOutput = Yukari::WritesGlobalX(
+                    Compiler, List.front(), Words);
+            }
             if (Pipeline.CheckpointWords && (!Pipeline.Storage ||
                 Pipeline.Lanes != 1 || Pipeline.MaskedStores ||
                 Pipeline.WordImages || Pipeline.SampleCount ||
@@ -2444,6 +2458,15 @@ namespace
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
                 Pipeline.ScatterLimit = 96;
+                // Do not add slice selection to the common straight-line
+                // store path. Every lane there normally fits in one stream.
+                Pipeline.SliceLanes = Independent &&
+                    !Pipeline.Ordered && !Pipeline.GroupPhases &&
+                    !Pipeline.WordImages && !Pipeline.SampleCount &&
+                    (Yukari::GroupPhases::RepeatedStore(
+                        Source, "YukariOutput.Store") ||
+                        Yukari::GroupPhases::RepeatedStore(
+                            Source, "YukariHalfLane("));
             }
             ::UnrollSinglePassLoops(Source);
             Yukari::ExtendArithmetic(Source);
@@ -2684,7 +2707,6 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(
         Object->Geometry.Reset();
         Object->Shader.Reset();
         Object->PixelShader.Reset();
-        Object->Parameters.Reset();
         Object->Expand.Reset();
         Object->Pack.Reset();
     }

@@ -30,6 +30,13 @@ namespace Yukari
             Pipeline.StreamParts == 1;
     }
 
+    // Adjacent geometry invocations may evaluate successive output slices
+    // of the same independent lane against one immutable input snapshot.
+    inline bool LaneStreams(VkPipeline_T const& Pipeline)
+    {
+        return Pipeline.SliceLanes && Pipeline.StreamParts == 1;
+    }
+
     // A geometry invocation can emit at most 1024 scalar components.
     // Reserve one point outside the payload as a continuation flag. If a
     // loop emits more, replay the next window from the same input snapshot.
@@ -129,6 +136,18 @@ void main(point uint2 Location[1] : TEXCOORD0,
     YukariOrdinal = 0u - Vertex * YUKARI_LIMIT;
     YukariLastStream = Vertex + 1u == YukariStreams;
     Vertex = 0u;
+)";
+        }
+        else if (LaneStreams(Pipeline))
+        {
+            Source += R"(
+    if (YukariStreams == 2u)
+    {
+        uint Slice = Vertex & 1u;
+        YukariOrdinal = 0u - Slice * YUKARI_LIMIT;
+        YukariLastStream = Slice == 1u;
+        Vertex >>= 1u;
+    }
 )";
         }
         else if (Pipeline.StreamParts > 1)

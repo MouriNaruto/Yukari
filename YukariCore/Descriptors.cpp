@@ -673,7 +673,8 @@ static VkResult GetStorageSpan(
     Yukari::StorageSpan& Span,
     uint32_t const* Offsets,
     bool Write = false,
-    bool Half = false)
+    bool Half = false,
+    bool Native = false)
 {
     if (!Set || Element >= Set->Layout.Bindings[Binding].descriptorCount ||
         Yukari::BufferType(Set->Layout.Bindings[Binding].descriptorType) !=
@@ -730,10 +731,22 @@ static VkResult GetStorageSpan(
         Yukari::Trace("Robust storage range=%llu words=%u write=%u", Bytes,
             Span.Bytes / 4, Write ? 1u : 0u);
     }
-    auto Result = Buffer->Memory->AccessMirror(Begin, Write ? Span.Bytes : 0);
-    Span.Data = Buffer->Memory->Host + Begin;
+    auto Memory = Buffer->Memory;
+    Span.Data = Memory->Host + Begin;
     Span.Buffer = Info.buffer;
-    return Result;
+    if (Native && !Memory->HostVisible && Span.Bytes &&
+        (!Write || Memory->Size >= Yukari::ResidentInputBytes) &&
+        !(Begin % 4) && !(Span.Bytes % 4) &&
+        (Write || (Span.Bytes <= Yukari::PartBytes -
+            Begin % Yukari::PartBytes &&
+            Memory->Parts[Begin / Yukari::PartBytes].Readable)))
+    {
+        // Keep the logical address for overlap checks. A resident span
+        // must not be dereferenced until AccessMirror has succeeded.
+        Span.Resident = true;
+        return VK_SUCCESS;
+    }
+    return Memory->AccessMirror(Begin, Write ? Span.Bytes : 0);
 }
 
 VkResult Yukari::GetVertexOutput(
@@ -1228,6 +1241,13 @@ VkResult Yukari::GetComputeBindings(
         Trace("Compute dimensions type=%u format=%u extent=%u,%u,%u",
             Type, Format, Size[0], Size[1], Size[2]);
     }
+    // Only independent SSBO dispatches can borrow the native allocation.
+    // Replay, journals and image writers consume private host snapshots.
+    bool Resident = Pipeline.Storage && !Pipeline.NativeGroups &&
+        !Pipeline.ImageOutput && !Pipeline.WordImages &&
+        !Pipeline.Ordered && !Pipeline.GroupPhases &&
+        !Pipeline.JournalBytes && !Pipeline.CheckpointWords &&
+        !Pipeline.Paired && !Pipeline.ProducerMask;
     uint32_t Partial = 0;
     auto Resolve = [&](
         ResourceSlot const& Slot,
@@ -1282,7 +1302,8 @@ VkResult Yukari::GetComputeBindings(
             Data,
             State.Dynamic[Slot.Set],
             Write,
-            Slot.Half);
+            Slot.Half,
+            !Write || Resident);
         if (Result == VK_SUCCESS && !Data.Bytes)
         {
             // A native buffer cannot have zero length. A private zero
@@ -1462,6 +1483,42 @@ VkResult Yukari::GetComputeBindings(
         {
             std::swap(Bindings.Masks[0], Bindings.Masks[Pass]);
             std::swap(Span, Bindings.Additional[Pass - 1]);
+        }
+    }
+    // Decide only after coalescing identical writers. A partial write to
+    // one suballocation should not download every newer byte of the heap.
+    // Distinct outputs still require the complete rollback path.
+    for (uint32_t N = 0; N < Bindings.Passes; ++N)
+    {
+        auto& View = N ? Bindings.Additional[N - 1] : Span;
+        if (!View.Resident)
+        {
+            continue;
+        }
+        auto Memory = FromHandle<VkBuffer_T>(View.Buffer)->Memory;
+        auto Offset = static_cast<uint32_t>(View.Data - Memory->Host);
+        auto Bytes = Pipeline.LinearBytes(Bindings, View.Bytes);
+        if (Bytes && View.Bytes >= ResidentInputBytes)
+        {
+            View.Resident = !(Bytes % 16) && !(Pipeline.LocalSizeX % 4);
+        }
+        else
+        {
+            bool Shared = View.Bytes < Memory->Size &&
+                Memory->Latest == VkDeviceMemory_T::Owner::Native;
+            View.Resident = Bindings.Passes == 1 &&
+                (Bindings.Chain || Shared) && !(View.Bytes % 16) &&
+                View.Bytes <= PartBytes / Pipeline.Lanes &&
+                View.Bytes <= PartBytes - Offset % PartBytes &&
+                Memory->Parts[Offset / PartBytes].Readable;
+        }
+        if (!View.Resident)
+        {
+            auto Status = Memory->AccessMirror(Offset, View.Bytes);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
         }
     }
     // Count the union of feedback ranges, not the largest individual

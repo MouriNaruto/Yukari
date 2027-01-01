@@ -111,6 +111,10 @@ namespace
             _In_ ID3D11Device* Device,
             _In_ UINT Bytes)
         {
+            if (this->Read)
+            {
+                return S_OK;
+            }
             D3D11_SHADER_RESOURCE_VIEW_DESC Info = {};
             Info.Format = DXGI_FORMAT_R32_UINT;
             Info.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
@@ -121,17 +125,41 @@ namespace
 
         VkResult Create(
             _In_ ID3D11Device* Device,
-            Yukari::StorageSpan const& Output)
+            Yukari::StorageSpan const& Output,
+            Yukari::ComputeTarget* Cache = nullptr,
+            bool Overwrite = false)
         {
+            if (Cache && Cache->Resource)
+            {
+                this->Resource = static_cast<ID3D11Buffer*>(
+                    Cache->Resource.Get());
+                this->View = static_cast<ID3D11UnorderedAccessView*>(
+                    Cache->Write.Get());
+                this->Staging = static_cast<ID3D11Buffer*>(
+                    Cache->Staging.Get());
+                this->Read = static_cast<ID3D11ShaderResourceView*>(
+                    Cache->Read.Get());
+                if (!Overwrite && !Output.Resident && Output.Data)
+                {
+                    ComPtr<ID3D11DeviceContext> Context;
+                    Device->GetImmediateContext(&Context);
+                    Context->UpdateSubresource(
+                        this->Resource.Get(), 0, nullptr, Output.Data, 0, 0);
+                }
+                return VK_SUCCESS;
+            }
             D3D11_BUFFER_DESC Info = {};
             Info.ByteWidth = Output.Bytes;
             Info.BindFlags = D3D11_BIND_UNORDERED_ACCESS |
                 D3D11_BIND_SHADER_RESOURCE;
             Info.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
             D3D11_SUBRESOURCE_DATA Initial = {};
-            Initial.pSysMem = Output.Data;
-            HRESULT Result = Device->CreateBuffer(&Info,
-                Output.Data ? &Initial : nullptr, &this->Resource);
+            Initial.pSysMem = Overwrite || Output.Resident ?
+                nullptr : Output.Data;
+            HRESULT Result = Device->CreateBuffer(
+                &Info,
+                Initial.pSysMem ? &Initial : nullptr,
+                &this->Resource);
             if (SUCCEEDED(Result))
             {
                 D3D11_UNORDERED_ACCESS_VIEW_DESC Description = {};
@@ -142,7 +170,7 @@ namespace
                 Result = Device->CreateUnorderedAccessView(
                     this->Resource.Get(), &Description, &this->View);
             }
-            if (SUCCEEDED(Result) && Output.Data)
+            if (SUCCEEDED(Result) && Output.Data && !Output.Resident)
             {
                 Info.Usage = D3D11_USAGE_STAGING;
                 Info.BindFlags = 0;
@@ -155,6 +183,12 @@ namespace
                 Yukari::Trace("D3D11 storage creation failed: 0x%08lX",
                     Result);
                 return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            if (Cache)
+            {
+                Cache->Resource = this->Resource;
+                Cache->Write = this->View;
+                Cache->Staging = this->Staging;
             }
             return VK_SUCCESS;
         }
@@ -207,8 +241,13 @@ void main(uint3 Id : SV_DispatchThreadID)
             return Status;
         }
         ComPtr<ID3D11ComputeShader> Object;
-        if (FAILED(Device->CreateComputeShader(Code->GetBufferPointer(),
-            Code->GetBufferSize(), nullptr, &Object)))
+        auto Create = [&](ID3D11ComputeShader** Target)
+        {
+            return Device->CreateComputeShader(Code->GetBufferPointer(),
+                Code->GetBufferSize(), nullptr, Target);
+        };
+        if (FAILED(Compiler.Device->Programs.Acquire(
+            Code.Get(), Object, Create)))
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
@@ -235,12 +274,22 @@ void main(uint3 Id : SV_DispatchThreadID)
             nullptr);
         Context->Dispatch(Words >= 65536 ? 512 : (Words + 127) / 128,
             (Words + 65535) / 65536, 1);
-        Context->ClearState();
+        ID3D11ShaderResourceView* NoInput = nullptr;
+        ID3D11UnorderedAccessView* NoOutput = nullptr;
+        ID3D11Buffer* NoGrid = nullptr;
+        Context->CSSetShaderResources(0, 1, &NoInput);
+        Context->CSSetUnorderedAccessViews(0, 1, &NoOutput, nullptr);
+        Context->CSSetConstantBuffers(0, 1, &NoGrid);
+        Context->CSSetShader(nullptr, nullptr, 0);
     }
 }
 
-static VkResult FinishQuery(Yukari::NativeDevice const& Native,
-    _In_ ID3D11Query* Query, _Out_writes_bytes_(Size) void* Data, UINT Size);
+static VkResult FinishQuery(
+    Yukari::NativeDevice const& Native,
+    _In_ ID3D11Query* Query,
+    _Out_ void* Data,
+    UINT Size,
+    bool Submitted = false);
 
 namespace
 {
@@ -268,6 +317,7 @@ namespace
         static constexpr auto Resource = D3D11_BIND_SHADER_RESOURCE;
         static constexpr auto RenderTarget = D3D11_BIND_RENDER_TARGET;
         static constexpr auto Constant = D3D11_BIND_CONSTANT_BUFFER;
+        static constexpr auto StreamOutput = D3D11_BIND_STREAM_OUTPUT;
         static constexpr auto Immutable = D3D11_USAGE_IMMUTABLE;
         static constexpr auto Staging = D3D11_USAGE_STAGING;
         static constexpr auto Read = D3D11_CPU_ACCESS_READ;
@@ -293,14 +343,36 @@ namespace
                 Code->GetBufferSize(), nullptr, Shader);
         }
 
-        static void Bind(Context* Commands, VkPipeline_T const& Pipeline)
+        static HRESULT CreateStream(
+            Device* Object,
+            ID3DBlob* Code,
+            Geometry** Shader)
         {
-            Commands->VSSetShader(static_cast<Vertex*>(Pipeline.Shader.Get()),
-                nullptr, 0);
-            Commands->GSSetShader(static_cast<Geometry*>(
-                Pipeline.Geometry.Get()), nullptr, 0);
-            Commands->PSSetShader(static_cast<Pixel*>(
-                Pipeline.PixelShader.Get()), nullptr, 0);
+            D3D11_SO_DECLARATION_ENTRY Entry = {};
+            Entry.SemanticName = "TEXCOORD";
+            Entry.ComponentCount = 4;
+            UINT Stride = 16;
+            return Object->CreateGeometryShaderWithStreamOutput(
+                Code->GetBufferPointer(),
+                Code->GetBufferSize(),
+                &Entry,
+                1,
+                &Stride,
+                1,
+                0,
+                nullptr,
+                Shader);
+        }
+
+        static void Bind(
+            Context* Commands,
+            IUnknown* Vs,
+            IUnknown* Gs,
+            IUnknown* Ps)
+        {
+            Commands->VSSetShader(static_cast<Vertex*>(Vs), nullptr, 0);
+            Commands->GSSetShader(static_cast<Geometry*>(Gs), nullptr, 0);
+            Commands->PSSetShader(static_cast<Pixel*>(Ps), nullptr, 0);
         }
 
         static void Viewport(Context* Commands, UINT Width, UINT Height)
@@ -315,9 +387,17 @@ namespace
             Commands->Begin(Counter);
         }
 
-        static VkResult Finish(Yukari::NativeDevice const& Native,
-            Query* Counter, Statistics& Actual)
+        static VkResult Finish(
+            Yukari::NativeDevice const& Native,
+            Query* Counter,
+            Statistics& Actual,
+            bool StagingCopy)
         {
+            if (StagingCopy)
+            {
+                auto Commands = static_cast<Context*>(Native.Commands.Get());
+                Commands->End(static_cast<Query*>(Native.Event.Get()));
+            }
             return ::FinishQuery(Native, Counter, &Actual, sizeof(Actual));
         }
 
@@ -410,8 +490,13 @@ VkResult Yukari::CreateComputeShader(
         return VK_ERROR_DEVICE_LOST;
     }
     ComPtr<ID3D11ComputeShader> Shader;
-    HRESULT Result = Device->CreateComputeShader(Code->GetBufferPointer(),
-        Code->GetBufferSize(), nullptr, &Shader);
+    auto Create = [&](ID3D11ComputeShader** Target)
+    {
+        return Device->CreateComputeShader(Code->GetBufferPointer(),
+            Code->GetBufferSize(), nullptr, Target);
+    };
+    HRESULT Result = Compiler.Device->Programs.Acquire(
+        Code.Get(), Shader, Create);
     if (FAILED(Result))
     {
         return Result == E_OUTOFMEMORY ? VK_ERROR_OUT_OF_DEVICE_MEMORY :
@@ -510,35 +595,49 @@ VkResult Yukari::DispatchWindow(
     auto& Target = Targets[0];
     Storage Snapshot;
     Storage Expanded;
+    auto& Workspace = Native.Workspace;
+    ComputeTarget* Cache = nullptr;
+    if (Pipeline.Storage && Views == 1 && !Window.Multiple &&
+        !Pipeline.CheckpointWords)
+    {
+        Cache = Workspace.Select(
+            Output.Bytes, Pipeline.Lanes, Output.Resident, false);
+    }
     if (Pipeline.Storage)
     {
         for (UINT N = 0; N < Views; ++N)
         {
             auto& View = N ? Bindings.Additional[N - 1] : Output;
-            auto Status = Targets[N].Create(Device.Get(), View);
+            auto Status = Targets[N].Create(
+                Device.Get(), View, Cache, Window.Overwrite);
             if (Status != VK_SUCCESS)
             {
                 return Status;
             }
         }
     }
-    D3D11_BUFFER_DESC Info = {};
+    if (Output.Resident && Pipeline.Lanes == 1 && !Window.Overwrite)
+    {
+        auto Memory = FromHandle<VkBuffer_T>(Output.Buffer)->Memory;
+        auto Offset = static_cast<uint32_t>(Output.Data - Memory->Host);
+        NativeBuffer Destination;
+        Destination.Resource = Target.Resource;
+        Copy(Native, Memory->Parts[Offset / PartBytes], Offset % PartBytes,
+            Destination, 0, Output.Bytes);
+    }
     ComPtr<ID3D11Buffer> Push;
     if (Bindings.Push)
     {
-        Info.ByteWidth = PushBytes;
-        Info.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        D3D11_SUBRESOURCE_DATA Data = {};
-        Data.pSysMem = Bindings.Push;
-        if (FAILED(Device->CreateBuffer(&Info, &Data, &Push)))
+        if (FAILED(Points::Constants<PointApi>(Device.Get(),
+            Workspace.Push, PushBytes, Push)))
         {
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         }
+        Context->UpdateSubresource(Push.Get(), 0, nullptr, Bindings.Push, 0, 0);
     }
-    Info.ByteWidth = sizeof(Parameters);
-    Info.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     ComPtr<ID3D11Buffer> Grid;
-    if (FAILED(Device->CreateBuffer(&Info, nullptr, &Grid)))
+    if (FAILED(Points::Constants<PointApi>(Device.Get(),
+        Workspace.Grid, sizeof(Parameters), Grid)))
     {
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
@@ -546,11 +645,38 @@ VkResult Yukari::DispatchWindow(
     {
         StorageSpan Span;
         Span.Bytes = Output.Bytes * Pipeline.Lanes;
-        if (Expanded.Create(Device.Get(), Span) != VK_SUCCESS ||
-            FAILED(Target.Sample(Device.Get(), Output.Bytes)) ||
-            FAILED(Expanded.Sample(Device.Get(), Span.Bytes)))
+        auto& Saved = Workspace.Expanded;
+        // Both kernels are bounded by the current word count. Every
+        // expanded lane is overwritten before use, even after shrinking.
+        if (!Saved.Resource || Saved.Bytes < Span.Bytes)
+        {
+            Saved = {};
+            Saved.Bytes = Span.Bytes;
+        }
+        if (Expanded.Create(Device.Get(), Span, &Saved) != VK_SUCCESS ||
+            FAILED(Expanded.Sample(Device.Get(), Saved.Bytes)))
         {
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        Saved.Read = Expanded.Read;
+        if (Output.Resident)
+        {
+            // Expand directly from the original typed view. The packed UAV
+            // is a distinct destination; no initial copy is necessary.
+            auto Result = CreateInputPage<PointApi>(
+                Device.Get(), Context, Output, false, Target.Read);
+            if (Result != VK_SUCCESS)
+            {
+                return Result;
+            }
+        }
+        else if (FAILED(Target.Sample(Device.Get(), Output.Bytes)))
+        {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        else if (Cache)
+        {
+            Cache->Read = Target.Read;
         }
         ::Convert(Context, Pipeline.Expand.Get(), Grid.Get(),
             Target, Expanded, Output.Bytes / 4);
@@ -656,7 +782,7 @@ VkResult Yukari::DispatchWindow(
             {
                 Count = Width;
             }
-            Parameters.Base[0] = First + Bindings.Base.X;
+            Parameters.Base[0] = First + Window.FirstGroup + Bindings.Base.X;
             Parameters.Base[1] = Y;
             Parameters.Base[2] = Plane + Bindings.Base.Z;
             Parameters.Base[3] = Bindings.Base.Y;
@@ -721,6 +847,11 @@ VkResult Yukari::DispatchWindow(
             Expanded, Target, Output.Bytes / 4);
         Trace("D3D11 packed GPU conversion lanes=%u", Pipeline.Lanes);
     }
+    if (Window.Result)
+    {
+        Window.Result->Resource = Target.Resource;
+        return VK_SUCCESS;
+    }
     for (UINT N = 0; N < Views; ++N)
     {
         Context->CopyResource(Targets[N].Staging.Get(),
@@ -765,12 +896,19 @@ VkResult Yukari::DispatchWindow(
     return VK_SUCCESS;
 }
 
-static VkResult FinishQuery(Yukari::NativeDevice const& Native,
-    _In_ ID3D11Query* Query, _Out_writes_bytes_(Size) void* Data, UINT Size)
+static VkResult FinishQuery(
+    Yukari::NativeDevice const& Native,
+    _In_ ID3D11Query* Query,
+    _Out_ void* Data,
+    UINT Size,
+    bool Submitted)
 {
     auto Context = static_cast<ID3D11DeviceContext*>(Native.Commands.Get());
-    Context->End(Query);
-    Context->Flush();
+    if (!Submitted)
+    {
+        Context->End(Query);
+        Context->Flush();
+    }
     Yukari::CompletionWait Wait;
     do
     {
@@ -814,11 +952,13 @@ VkResult Yukari::ReadTimestamp(NativeDevice const& Native, uint64_t& Ticks)
     return ::FinishQuery(Native, Query.Get(), &Ticks, sizeof(Ticks));
 }
 
-VkResult Yukari::Complete(NativeDevice const& Native)
+VkResult Yukari::Complete(
+    NativeDevice const& Native,
+    bool Submitted)
 {
     auto Event = static_cast<ID3D11Query*>(Native.Event.Get());
     BOOL Finished = FALSE;
-    if (::FinishQuery(Native, Event, &Finished, sizeof(Finished)) !=
+    if (::FinishQuery(Native, Event, &Finished, sizeof(Finished), Submitted) !=
         VK_SUCCESS || !Finished)
     {
         return VK_ERROR_DEVICE_LOST;

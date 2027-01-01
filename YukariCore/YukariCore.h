@@ -36,6 +36,7 @@
 #include <new>
 #include <type_traits>
 #include <vector>
+#include "ComputeScratch.h"
 
 struct VkDescriptorSet_T;
 struct VkImage_T;
@@ -144,6 +145,7 @@ namespace Yukari
         uint32_t Bytes = 0;
         uint32_t Extent[4] = {};
         bool Discard = false;
+        bool Resident = false;
         VkBuffer Buffer = VK_NULL_HANDLE;
     };
 
@@ -208,6 +210,7 @@ namespace Yukari
         uint32_t Masks[StorageSlots] = {};
         uint32_t Passes = 1;
         bool CheckJournal = false;
+        bool Chain = false;
         uint8_t const* Push = nullptr;
         std::unique_ptr<uint8_t[]> Snapshot[StorageSlots];
     };
@@ -217,7 +220,7 @@ namespace Yukari
     constexpr uint32_t SubgroupWidth = 32;
     constexpr uint32_t SharedBytes = 32 * 1024;
     // Dispatch limits are independent of the number of storage pages.
-    constexpr uint32_t MaxGroupCountX = 1u << 21;
+    constexpr uint32_t MaxGroupCountX = UINT32_MAX / MaxInvocations;
     constexpr uint32_t MaxGroupCountY = 65535;
     constexpr uint32_t MaxGroupCountZ = 65535;
     static_assert(MaxGroupCountX <= UINT32_MAX / MaxInvocations);
@@ -379,6 +382,7 @@ namespace Yukari
         ComPtr<IUnknown> Statistics;
         NativeBuffer Scratch;
         NativeBuffer Staging;
+        mutable ComputeScratch Workspace;
         uint32_t StagingBytes = TransferBytes;
         bool Bgra = false;
         ComputeMode Compute = ComputeMode::Unavailable;
@@ -554,6 +558,7 @@ struct VkDevice_T
     // Coalesce same-source compilations before the cache lookup. Do not
     // hold the submission gate while creating pipelines.
     std::mutex ComputeMutex;
+    Yukari::ComputePrograms Programs;
     std::shared_ptr<Yukari::ComputeTemplate> LastCompute;
     std::mutex CacheMutex;
     uint64_t FirstTicket = 1;
@@ -849,7 +854,6 @@ struct VkPipeline_T : Yukari::StageMap
     bool DynamicViewport = false;
     bool DynamicScissor = false;
     Yukari::ComPtr<IUnknown> Shader;
-    Yukari::ComPtr<IUnknown> Parameters;
     uint32_t CaptureIndex = UINT32_MAX;
     uint32_t InvocationLimit = 768;
     uint32_t LocalSizeX = 0;
@@ -857,6 +861,7 @@ struct VkPipeline_T : Yukari::StageMap
     uint32_t LocalSizeZ = 1;
     bool DispatchBase = false;
     bool GlobalId = false;
+    bool LinearOutput = false;
     bool GroupId = false;
     bool LocalId = false;
     bool LocalIndex = false;
@@ -917,10 +922,25 @@ struct VkPipeline_T : Yukari::StageMap
     Yukari::ResourceSlot Aliases[Yukari::StorageSlots];
     uint32_t Lanes = 1;
     uint32_t ScatterLimit = 0;
+    bool SliceLanes = false;
     uint32_t StreamParts = 1;
     Yukari::ComPtr<IUnknown> Geometry;
     Yukari::ComPtr<IUnknown> Expand;
     Yukari::ComPtr<IUnknown> Pack;
+
+    uint32_t LinearBytes(
+        Yukari::ComputeBindings const& Bindings,
+        uint32_t Capacity) const
+    {
+        auto Groups = Bindings.Info.Groups;
+        if (!this->LinearOutput || Bindings.Base.X ||
+            Groups[1] != 1 || Groups[2] != 1 ||
+            Groups[0] > Capacity / 4 / this->LocalSizeX)
+        {
+            return 0;
+        }
+        return Groups[0] * this->LocalSizeX * 4;
+    }
 };
 
 namespace Yukari
@@ -984,6 +1004,10 @@ namespace Yukari
     {
         StorageSpan Payload;
         uint32_t FirstElement = 0;
+        uint32_t FirstGroup = 0;
+        bool Overwrite = false;
+        bool Multiple = false;
+        NativeBuffer* Result = nullptr;
     };
 
     VkResult DispatchWindow(
@@ -1054,7 +1078,9 @@ namespace Yukari
         }
     };
 
-    VkResult Complete(NativeDevice const& Native);
+    VkResult Complete(
+        NativeDevice const& Native,
+        bool Submitted = false);
     void FlushReleases(NativeDevice const& Native);
 
     VkResult CreateBuffer(

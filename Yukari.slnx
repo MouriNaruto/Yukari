@@ -17,6 +17,8 @@
     <File Path="YukariCore/Compiler.h" />
     <File Path="YukariCore/ComputeCalls.h" />
     <File Path="YukariCore/ComputeInputs.h" />
+    <File Path="YukariCore/ComputeRange.h" />
+    <File Path="YukariCore/ComputeScratch.h" />
     <File Path="YukariCore/ComputeSelections.h" />
     <File Path="YukariCore/ComputeStorage.h" />
     <File Path="YukariCore/Coverage.h" />
@@ -50,6 +52,7 @@
     <File Path="YukariCore/Pipeline.cpp" />
     <File Path="YukariCore/PointCompute.h" />
     <File Path="YukariCore/PointSampling.h" />
+    <File Path="YukariCore/PointStorage.h" />
     <File Path="YukariCore/PrimitiveList.h" />
     <File Path="YukariCore/Properties2.cpp" />
     <File Path="YukariCore/Queries.cpp" />

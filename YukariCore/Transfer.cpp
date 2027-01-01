@@ -217,6 +217,98 @@ VkResult Yukari::Dispatch(
         Step = std::min(Step, Available * 4);
     }
     auto const& Output = Bindings.Output;
+    auto Linear = Output.Bytes >= ResidentInputBytes ?
+        Pipeline.LinearBytes(Bindings, Output.Bytes) : 0;
+    if (Linear || Output.Resident)
+    {
+        // Slice only between complete groups. The shader still observes
+        // the original descriptor length, grid size and invocation IDs.
+        auto Bytes = Linear ? Linear : Output.Bytes;
+        auto GroupBytes = Pipeline.LocalSizeX * 4;
+        if (Linear)
+        {
+            Step -= Step % GroupBytes;
+        }
+        Window.Overwrite = Linear != 0;
+        Window.Multiple = Bytes > Step;
+        if (Linear && (Window.Multiple || Linear != Output.Bytes))
+        {
+            Trace("Linear output range=%u bytes=%u groupBytes=%u",
+                Output.Bytes, Linear, GroupBytes);
+        }
+        // Rounding down by less than one workgroup per page can add
+        // at most one more result at the maximum descriptor length.
+        static_assert(StoragePages * MaxInvocations * 4 < PartBytes);
+        NativeBuffer Results[StoragePages + 1];
+        VkDeviceMemory_T* Memory = nullptr;
+        uint32_t Begin = 0;
+        std::unique_ptr<uint8_t[]> Private;
+        if (Output.Resident)
+        {
+            Memory = FromHandle<VkBuffer_T>(Output.Buffer)->Memory;
+            Begin = static_cast<uint32_t>(Output.Data - Memory->Host);
+            Memory->AccessNative();
+        }
+        else if (Window.Multiple)
+        {
+            Private.reset(new (std::nothrow) uint8_t[Bytes]);
+            if (!Private)
+            {
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
+            }
+        }
+        uint32_t Count = 0;
+        for (uint32_t At = 0; At < Bytes;)
+        {
+            Window.FirstGroup = At / GroupBytes;
+            Window.FirstElement = At / 4;
+            Window.Payload.Bytes = std::min(Step, Bytes - At);
+            Window.Payload.Data = (Private ? Private.get() : Output.Data) + At;
+            if (Output.Resident)
+            {
+                Window.Result = &Results[Count++];
+            }
+            if (Window.Multiple)
+            {
+                Trace("Storage window offset=%u bytes=%u", At,
+                    Window.Payload.Bytes);
+            }
+            auto Status = DispatchWindow(
+                Native,
+                Pipeline,
+                Bindings,
+                Window,
+                Linear ? Window.Payload.Bytes / GroupBytes : X,
+                Y,
+                Z);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+            At += Window.Payload.Bytes;
+        }
+        // No native destination is touched before every window succeeds.
+        if (Output.Resident)
+        {
+            for (uint32_t At = 0; At < Bytes;)
+            {
+                auto Origin = At % Step;
+                ::Window Part(*Memory, Begin + At,
+                    std::min(Step - Origin, Bytes - At));
+                Copy(Native, Results[At / Step], Origin,
+                    Part.Buffer, Part.Offset, Part.Bytes);
+                At += Part.Bytes;
+            }
+            Memory->MarkWritten(VkDeviceMemory_T::Owner::Native, Begin, Bytes);
+            Trace("Compute resident output offset=%u bytes=%u windows=%u",
+                Begin, Bytes, Count);
+        }
+        else if (Private)
+        {
+            ::memcpy(Output.Data, Private.get(), Bytes);
+        }
+        return VK_SUCCESS;
+    }
     if (Pipeline.NativeGroups || Pipeline.ImageOutput || Output.Bytes <= Step)
     {
         return DispatchWindow(Native, Pipeline, Bindings, Window, X, Y, Z);

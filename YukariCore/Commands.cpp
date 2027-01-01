@@ -75,6 +75,7 @@ struct Invocation
 struct RecordedCommand
 {
     CommandType Type = CommandType::Barrier;
+    bool ComputeDependency = false;
     RecordedCommand* Next = nullptr;
     VkPipeline_T* Pipeline = nullptr;
     VkBuffer_T* Indirect = nullptr;
@@ -2962,9 +2963,6 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
     uint32_t imageMemoryBarrierCount,
     VkImageMemoryBarrier const* pImageMemoryBarriers)
 {
-    // A full queue drain subsumes all stage and access masks on this queue.
-    UNREFERENCED_PARAMETER(srcStageMask);
-    UNREFERENCED_PARAMETER(dstStageMask);
     UNREFERENCED_PARAMETER(memoryBarrierCount);
     UNREFERENCED_PARAMETER(pMemoryBarriers);
     if (commandBuffer->Status != VK_SUCCESS)
@@ -2996,7 +2994,16 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
             return;
         }
     }
-    commandBuffer->Append(CommandType::Barrier);
+    if (auto Item = commandBuffer->Append(CommandType::Barrier))
+    {
+        constexpr VkPipelineStageFlags Ordered =
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT |
+            VK_PIPELINE_STAGE_TRANSFER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        Item->ComputeDependency = !imageMemoryBarrierCount &&
+            !(srcStageMask & ~Ordered) &&
+            dstStageMask == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    }
     for (uint32_t Index = 0; Index < imageMemoryBarrierCount; ++Index)
     {
         auto const& Barrier = pImageMemoryBarriers[Index];
@@ -3618,12 +3625,26 @@ struct Yukari::QueueWork
                             break;
                         }
                     }
+                    // Adjacent dispatches may have one buffer dependency per
+                    // binding. Only a pure compute chain can stay on the GPU.
+                    auto Tail = Item;
+                    bool Ordered = true;
+                    while (Tail->Next &&
+                        Tail->Next->Type == CommandType::Barrier)
+                    {
+                        Tail = Tail->Next;
+                        Ordered &= Tail->ComputeDependency;
+                    }
+                    bool Chain = Tail->Next &&
+                        Tail->Next->Type == CommandType::Dispatch &&
+                        !Tail->Next->Indirect;
                     auto Selected = Item->Pipeline;
                     Yukari::ComputeBindings Bindings;
                     for (;;)
                     {
                         auto const& Pipeline = *Selected;
                         Bindings.Base = State.Base;
+                        Bindings.Chain = Chain;
                         Bindings.Info.Groups[0] = Groups.x;
                         Bindings.Info.Groups[1] = Groups.y;
                         Bindings.Info.Groups[2] = Groups.z;
@@ -3670,7 +3691,17 @@ struct Yukari::QueueWork
                         Result = Yukari::PublishStorageImages(*Selected, State);
                     }
                     ++Dispatches;
-                    Pending = !Item->Pipeline->Storage;
+                    // Resident copies and the following compute reads use
+                    // the same immediate context. Do not let a queue signal
+                    // or host operation overtake the last native write.
+                    Pending = !Selected->Storage || Bindings.Output.Resident;
+                    if (Chain && Ordered && Bindings.Output.Resident &&
+                        Result == VK_SUCCESS)
+                    {
+                        // The producing views have been unbound. D3D orders
+                        // the copy before any new use of the destination.
+                        Item = Tail;
+                    }
                     break;
                 }
                 case CommandType::Transfer:

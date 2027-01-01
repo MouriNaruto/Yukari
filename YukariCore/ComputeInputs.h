@@ -73,7 +73,7 @@ namespace Yukari
         ComPtr<typename Api::View>& Input)
     {
         auto Buffer = FromHandle<VkBuffer_T>(Span.Buffer);
-        if (!Buffer || Span.Bytes < ResidentInputBytes)
+        if (!Buffer || (!Span.Resident && Span.Bytes < ResidentInputBytes))
         {
             return false;
         }
@@ -158,6 +158,17 @@ namespace Yukari
         if (UseResidentInput<Api>(Device, Context, Span, View, Input))
         {
             return VK_SUCCESS;
+        }
+        if (Span.Resident)
+        {
+            // Optional typed view creation can fail. A host copy is only
+            // a valid substitute after synchronizing the allocation.
+            auto Buffer = FromHandle<VkBuffer_T>(Span.Buffer);
+            auto Status = Buffer->Memory->AccessMirror();
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
         }
         typename Api::BufferDesc Info = {};
         Info.ByteWidth = Span.Bytes;
