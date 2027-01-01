@@ -56,6 +56,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)ViewMapping.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)IntegerDivision.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Integer16.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)Storage16.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)ComputeStorage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Coverage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)FineDerivatives.h" />

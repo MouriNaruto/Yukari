@@ -3222,12 +3222,12 @@ static VkResult RunDispatch(
             {
                 Yukari::Trace("Storage discard pass=%u writable=0", Pass);
             }
+            // The private overflow word follows the writable elements,
+            // even for an odd number of halfwords or an empty target.
+            auto FlagOffset = Bindings.Info.Writable * (4 / Pipeline.Lanes);
             if (Bindings.CheckJournal && !Partition)
             {
-                // The private overflow word follows the writable range,
-                // which is empty for a discard target.
-                auto Offset = Bindings.Info.Writable * sizeof(uint32_t);
-                ::memset(Output.Data + Offset, 0, sizeof(uint32_t));
+                ::memset(Output.Data + FlagOffset, 0, sizeof(uint32_t));
                 Output.Bytes += sizeof(uint32_t);
             }
             Output.Bytes += FlagBytes;
@@ -3263,9 +3263,8 @@ static VkResult RunDispatch(
             }
             if (Bindings.CheckJournal && !Partition)
             {
-                auto Offset = Bindings.Info.Writable * sizeof(uint32_t);
                 uint32_t Overflow;
-                ::memcpy(&Overflow, Output.Data + Offset, sizeof(Overflow));
+                ::memcpy(&Overflow, Output.Data + FlagOffset, sizeof(Overflow));
                 if (Overflow)
                 {
                     Yukari::Trace("Storage journal capacity exceeded");

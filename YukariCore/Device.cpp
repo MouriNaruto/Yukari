@@ -83,8 +83,7 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
     {
         using Features = VkPhysicalDeviceVulkan11Features;
         auto const& Info = *reinterpret_cast<Features const*>(Next);
-        return Info.storageBuffer16BitAccess ||
-            Info.uniformAndStorageBuffer16BitAccess ||
+        return Info.uniformAndStorageBuffer16BitAccess ||
             Info.storagePushConstant16 ||
             Info.storageInputOutput16 ||
             Info.multiviewGeometryShader ||
@@ -167,10 +166,9 @@ static bool UnsupportedFeatures(VkBaseInStructure const* Next)
     }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES:
     {
-        auto Info = reinterpret_cast<VkPhysicalDevice16BitStorageFeatures const*>(
-            Next);
-        return Info->storageBuffer16BitAccess ||
-            Info->uniformAndStorageBuffer16BitAccess ||
+        using Features = VkPhysicalDevice16BitStorageFeatures;
+        auto Info = reinterpret_cast<Features const*>(Next);
+        return Info->uniformAndStorageBuffer16BitAccess ||
             Info->storagePushConstant16 || Info->storageInputOutput16;
     }
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES:
@@ -253,6 +251,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     *pDevice = VK_NULL_HANDLE;
     bool Swapchain = false;
     bool Multiview = false;
+    bool Storage16 = false;
     bool RenderPass2 = false;
     bool Imageless = false;
     bool SeparateLayouts = false;
@@ -292,9 +291,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
             SubgroupTypesExtension = true;
         }
         else if (!::strcmp(Name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) ||
-            !::strcmp(Name, VK_KHR_MULTIVIEW_EXTENSION_NAME))
+            !::strcmp(Name, VK_KHR_MULTIVIEW_EXTENSION_NAME) ||
+            !::strcmp(Name, VK_KHR_16BIT_STORAGE_EXTENSION_NAME))
         {
-            // Neither extension adds device commands.
+            // These extensions add no device commands.
             continue;
         }
         else if (!::strcmp(Name,
@@ -352,7 +352,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         {
             AggregateFeatures = true;
             using Features = VkPhysicalDeviceVulkan11Features;
-            Multiview = reinterpret_cast<Features const*>(Next)->multiview != 0;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            Multiview = Info->multiview != 0;
+            Storage16 = Info->storageBuffer16BitAccess != 0;
+        }
+        else if (Next->sType ==
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES)
+        {
+            using Features = VkPhysicalDevice16BitStorageFeatures;
+            auto Info = reinterpret_cast<Features const*>(Next);
+            Storage16 = Info->storageBuffer16BitAccess != 0;
         }
         else if (Next->sType ==
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
@@ -498,6 +507,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     Device->Swapchain = Swapchain;
     Device->MirrorClamp = MirrorClamp;
     Device->Multiview = Multiview;
+    Device->Storage16 = Storage16;
     Device->RenderPass2 = RenderPass2;
     Device->ImagelessFramebuffer = Imageless;
     Device->SeparateDepthStencilLayouts = SeparateLayouts;
@@ -550,6 +560,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     }
     Yukari::TraceModules("device");
     Yukari::Trace("Device robustBufferAccess=%u", Device->Robust ? 1u : 0u);
+    Yukari::Trace("Device storageBuffer16BitAccess=%u", Storage16 ? 1u : 0u);
     Yukari::TraceIdentity(
         "vkCreateDevice queues=%u compute=%u swapchain=%u cacheControl=%u",
         Device->QueueCount,

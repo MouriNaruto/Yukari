@@ -45,7 +45,8 @@ namespace Yukari.Tests
             Check(Node["Result"].InnerText == "Querying succeeded" &&
                 Count("Single feature query type=" + Type + End) == 2 &&
                 Fields.All(Field => Regex.IsMatch(Node.InnerText,
-                    @"(?m)^[ \t]*" + Field + " = 0" + End)),
+                    @"(?m)^[ \t]*" + Field + " = " +
+                    (Field == "storageBuffer16BitAccess" ? 1 : 0) + End)),
                 "Missing promoted feature values or repeated query.");
         }
 

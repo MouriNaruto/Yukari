@@ -160,7 +160,11 @@ namespace Yukari
         VkPipeline_T& Pipeline,
         std::string& Source)
     {
-        if (Pipeline.BufferInfo || Pipeline.MaskedStores ||
+        // Independent masked stores only use OutputMask in c0. They can
+        // share DXBC without sharing the specialization values in c7..c14.
+        // Ordered programs reserve part of those rows for the scheduler.
+        if (Pipeline.Ordered || Pipeline.CheckpointWords ||
+            (Pipeline.BufferInfo && !Pipeline.MaskedStores) ||
             Source.find("YukariSpecBits") != std::string::npos ||
             Source.find("#ifndef SPIRV_CROSS_CONSTANT_ID_") ==
                 std::string::npos)

@@ -167,9 +167,9 @@ namespace Yukari.Tests
                     Declaration(Features, @"\b" + Regex.Escape(Feature) +
                         @"\s*=\s*VK_TRUE\s*;");
                 }
-                // These two promoted features are optional in core 1.2.
-                // Both ICDs support them, but neither defines the minimum.
+                // A core promotion need not make the feature mandatory.
                 bool Required = Version != "" &&
+                    Feature != "storageBuffer16BitAccess" &&
                     Feature != "drawIndirectCount" &&
                     Feature != "samplerMirrorClampToEdge";
                 Capabilities.Add(Name, Required ? All : Modes);

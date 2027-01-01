@@ -213,8 +213,173 @@ namespace Yukari.Tests
             CheckCompute = true;
         }
 
+        private void CheckNarrowDispatch(
+            int Input,
+            int Output,
+            int Groups,
+            int Elements,
+            bool Packed,
+            bool Shared = false,
+            int Binding = 1)
+        {
+            bool Vertex = !Packed && Groups == Elements;
+            int Lanes = Packed ? 2 : 1;
+            int Scatter = Points && !Vertex ? 1 : 0;
+            int Range = Packed ? Output : Input;
+            string Target = $"Compute output set=0 binding={Binding} " +
+                "bytes=" + Output;
+            Check(Line("Device storageBuffer16BitAccess=1") &&
+                Line($"Storage range={Range} halfwords={Range / 2} " +
+                    "write=" + (Packed ? 1 : 0)) && Line(Target),
+                "Missing 16-bit storage feature, range or output.");
+            if (Input != 0)
+            {
+                const string Source = "Storage input binding=0 offset=0 ";
+                Check(Line(Source + "whole=1 bytes=" + Input) &&
+                    Line("Compute inputs=1 push=0 aliases=0 " +
+                        $"lanes={Lanes} scatter={Scatter}" + Then + Target),
+                    "Missing storage input or incorrect conversion path.");
+            }
+            else
+            {
+                Check(!Has("Storage input binding="),
+                    "Unexpected input for a constant output.");
+            }
+            CheckCompute = true;
+            CheckBatches();
+            SingleGrid(
+                Groups,
+                1,
+                Elements,
+                Output,
+                Shared ? 1 : 0,
+                DirectVertex: Vertex,
+                Packed: Packed,
+                Local: Shared ? "16,4,2" : "1,1,1");
+        }
+
+        private void CheckNarrowSpecialization()
+        {
+            bool Signed = Leaf.StartsWith("int16");
+            bool First = Signed || Name.Contains(".basic.");
+            bool Second = Leaf.Contains("_2");
+            Check(Node["Result"].InnerText == "Success" &&
+                Count("Specialization id=") == (Second ? 2 : First ? 1 : 0) &&
+                (!First || Line("Specialization id=1 bits=" +
+                    (Signed ? 32000 : 65000))) &&
+                (!Second || Line("Specialization id=2 bits=" +
+                    (Signed ? 44536 : 63000))),
+                "Missing 16-bit specialization or value comparison.");
+            CheckNarrowDispatch(0, 4, 1, 2, true, Binding: 0);
+        }
+
+        private void CheckNarrowInteger()
+        {
+            string Source = AssemblySource;
+            string Result = Node["Result"].InnerText;
+            if (Name.Contains(".mul_extended."))
+            {
+                string Product = Leaf.StartsWith("unsigned") ?
+                    "OpUMulExtended" : "OpSMulExtended";
+                Check(Result == "Pass" && Source.Contains(Product) &&
+                    Source.Contains("OpArrayLength") &&
+                    Line("Storage range=400 halfwords=200 write=0"),
+                    "Missing 100 extended products or Amber comparison.");
+                CheckNarrowDispatch(400, 400, 1, 200, true);
+                return;
+            }
+            if (Name.Contains(".spirv1p4.uconvert."))
+            {
+                // The second registration truncates 983041, not 983040.
+                string Literal = Leaf.EndsWith("_16") ? "16" : "983041";
+                Check(Result == "Pass" &&
+                    Source.Contains("OpSpecConstant %uint " + Literal) &&
+                    Source.Contains("OpSpecConstantOp %uint16 UConvert"),
+                    "Missing narrow constant or Amber comparison.");
+                CheckNarrowDispatch(0, 4, 1, 1, true);
+                return;
+            }
+            Check(Result == "Output match with expected",
+                "Missing 16-bit integer comparison.");
+            if (Name.Contains(".workgroup_memory."))
+            {
+                Check(Source.Contains("OpMemoryBarrier") &&
+                    Source.Contains("OpControlBarrier") &&
+                    Line("Storage range=256 halfwords=128 write=0") &&
+                    Line("SM4 ordered sharedAtomics=0 bufferAtomics=0 " +
+                        "imageAtomics=0 barriers=1 storageFence=0 " +
+                        "lanes=128 batch=0"),
+                    "Missing 16-bit workgroup reversal.");
+                CheckNarrowDispatch(256, 256, 1, 128, true, Shared: true);
+                return;
+            }
+            bool Pack = Leaf.IndexOf("16") > Leaf.IndexOf("_to_");
+            int Width = Leaf.Contains("vec2") ? 2 : 1;
+            string Op = Name.Split('.')[4];
+            Check(Source.ToLowerInvariant().Contains("op" + Op + " ") &&
+                Source.Contains("OpExtension \"SPV_KHR_16bit_storage\""),
+                "Missing integer conversion.");
+            CheckNarrowDispatch(
+                Width * (Pack ? 4 : 2),
+                Width * (Pack ? 2 : 4),
+                1,
+                Width,
+                Pack);
+        }
+
+        private void CheckStorage16()
+        {
+            bool Chain = Name.Contains(".uniform_16_to_32_chainaccess.");
+            bool Pack = Name.Contains(".uniform_32_to_16.");
+            bool Vector = Leaf.Contains("_vector_");
+            bool Matrix = Leaf.Contains("_matrix_");
+            bool Float = Leaf.Contains("_float");
+            string Conversion = Float ? "F" :
+                Leaf.Contains("_uint") ? "U" : "S";
+            int Columns = Matrix ? (Pack ? 2 : 4) : 1;
+            int Components = Matrix ? 8 : !Vector ? 1 : Float == Pack ? 4 : 2;
+            int Scalars = Chain ? 1 : 128;
+            int Groups = Scalars / Components;
+            int Output = Scalars * (Pack ? 2 : 4);
+            // The factory supplies extra input elements for vectors. Each
+            // two-half column of the input matrix has six padding elements.
+            int Input = Chain ? 1024 : Pack ? (Vector && !Float ? 1024 : 512) :
+                Matrix ? 8192 : 256 * Components;
+            string Source = AssemblySource;
+            string Rounding = Leaf.EndsWith("_rtz") ? "RTZ" :
+                Leaf.EndsWith("_rte") ? "RTE" : null;
+            int CountOf(string Expression) =>
+                Regex.Matches(Source, Expression).Count;
+            var Modes = Regex.Matches(Source, @"\bFPRoundingMode (\w+)")
+                .Cast<Match>().Select(Item => Item.Groups[1].Value);
+            Check(Node["Result"].InnerText == "Output match with expected" &&
+                Source.Contains("OpExtension \"SPV_KHR_16bit_storage\"") &&
+                Source.Contains("OpCapability StorageUniformBufferBlock16") &&
+                CountOf(@"OpVariable %\w+ Uniform\b") == 2 &&
+                CountOf(@"OpDecorate %\w+ BufferBlock\b") == 2 &&
+                CountOf("Op" + Conversion + @"Convert\b") == Columns &&
+                Modes.SequenceEqual(Enumerable.Repeat(
+                    Rounding,
+                    Rounding == null ? 0 : Columns)),
+                "Incorrect 16-bit storage conversion or comparison.");
+            CheckNarrowDispatch(Input, Output, Groups, Scalars, Pack);
+        }
+
         private void CheckReplay()
         {
+            if (Starts("spirv_assembly.instruction.compute.16bit_storage."))
+            {
+                CheckStorage16();
+                return;
+            }
+            if (Is(@"^dEQP-VK\.spirv_assembly\.instruction\.(compute\." +
+                @"(workgroup_memory\.u?int16|mul_extended\.(un)?signed_16bit|" +
+                @"([su]convert|convert[fsu]to[fsu])\.\w*16\w*)|" +
+                @"spirv1p4\.uconvert\.spec_const_opt_truncate_(16|983040))$"))
+            {
+                CheckNarrowInteger();
+                return;
+            }
             if (Name == "dEQP-VK.spirv_assembly.instruction.compute." +
                 "spirv_ids_abuse.lots_ids")
             {

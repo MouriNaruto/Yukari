@@ -509,10 +509,20 @@ namespace Yukari
             spv::ExecutionModelFragment;
         try
         {
-            auto Words = LowerShader(Module->Words(), Module->WordCount,
-                Stage.pSpecializationInfo);
-            CollapseSwitches(Words);
             BufferArrays Arrays;
+            uint32_t HalfBlock = 0;
+            auto Words = LowerShader(
+                Module->Words(),
+                Module->WordCount,
+                Stage,
+                Arrays,
+                Layout.Device->Storage16,
+                HalfBlock);
+            if (Words.empty())
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            CollapseSwitches(Words);
             GraphicsReads Reads;
             Coverage Mask;
             bool Legacy = Native.Options.ShaderModel() == 40;
@@ -526,11 +536,11 @@ namespace Yukari
                     Pipeline.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
             bool ReadMask = Native.Options.ShaderModel() < 50 ||
                 (!Vertex && Lines && Coverage::CaptureLine(Words));
-            if (Words.empty() ||
-                (!Vertex && (ReplayMask || ReadMask) &&
+            if ((!Vertex && (ReplayMask || ReadMask) &&
                     !Mask.Lower(Words, ReadMask, ReplayMask)) ||
                 !LowerComponents(Words, Model) ||
-                !Arrays.Split(Words, false) || !Reads.Lower(Words) ||
+                !Arrays.Split(Words, false) ||
+                !Reads.Lower(Words) ||
                 (!Vertex && Native.Options.ShaderModel() < 50 &&
                     !FineDerivatives::Lower(Words)))
             {
@@ -770,6 +780,7 @@ namespace Yukari
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
+                Slot.Half = Block.base_type_id == HalfBlock;
                 Map.stage = Model;
                 Map.uav.register_binding = Raw;
                 Compiler.set_name(Block.id,
@@ -1562,6 +1573,29 @@ namespace
         return true;
     }
 
+    // Cross uses one-trip loops for structured exits. Mark only a literal
+    // false continuation, after any suspension points have been lowered.
+    // Otherwise FXC can require an X3557 retry for every nested selection.
+    void UnrollSinglePassLoops(std::string& Source)
+    {
+        size_t At = 0;
+        while ((At = Source.find("do\n", At)) != std::string::npos)
+        {
+            auto Line = Source.rfind('\n', At) + 1;
+            auto Open = Source.find_first_not_of(" \t\n", At + 3);
+            auto End = Yukari::GroupPhases::Close(Source, Open);
+            if (End != std::string::npos &&
+                Source.find_first_not_of(" \t", Line) == At &&
+                (!Source.compare(End, 15, "} while(false);") ||
+                    !Source.compare(End, 16, "} while (false);")))
+            {
+                Source.insert(At, "[unroll] ");
+                At += 9;
+            }
+            At += 3;
+        }
+    }
+
     VkResult CompilePipeline(
         VkDevice Device,
         VkPipelineCache Cache,
@@ -1596,8 +1630,15 @@ namespace
         }
         try
         {
-            auto Words = Yukari::LowerShader(Module->Words(),
-                Module->WordCount, Stage.pSpecializationInfo);
+            Yukari::BufferArrays Arrays;
+            uint32_t HalfBlock = 0;
+            auto Words = Yukari::LowerShader(
+                Module->Words(),
+                Module->WordCount,
+                Stage,
+                Arrays,
+                Device->Storage16,
+                HalfBlock);
             bool LocalCalls = false;
             if (Words.empty())
             {
@@ -1702,7 +1743,6 @@ namespace
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
             }
-            Yukari::BufferArrays Arrays;
             // Unlike sampling, storage cube accesses use integer (x,y,face)
             // coordinates. Cross has no RWTextureCube. Present a 2D array to
             // its emitter and keep the original type for descriptor checks.
@@ -1710,6 +1750,15 @@ namespace
             for (size_t I = 5; I < Words.size(); I += Words[I] >> 16)
             {
                 auto Code = Words.data() + I;
+                // Unroll is a hint in SPIR-V, but a hard requirement for
+                // FXC. A loop containing a rendezvous can have a dynamic
+                // trip count and can be split across several lane sweeps.
+                if (Order.Barriers &&
+                    (Code[0] & 0xffff) == spv::OpLoopMerge &&
+                    (Code[0] >> 16) >= 4)
+                {
+                    Code[3] &= ~spv::LoopControlUnrollMask;
+                }
                 if ((Code[0] & 0xffff) == spv::OpTypeImage &&
                     Code[0] >> 16 >= 9 && Code[3] == spv::DimCube &&
                     Code[7] == 2)
@@ -1932,6 +1981,7 @@ namespace
                 // so give each declaration its own translation-only key.
                 if (!Image)
                 {
+                    Output.Half = Resource.base_type_id == HalfBlock;
                     if (!Narrow.Map(Compiler, Resource.base_type_id, Output))
                     {
                         return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -2009,10 +2059,12 @@ namespace
             }
             // Byte offsets already include each view's SPIR-V stride. Use
             // just one raw snapshot and journal tag per descriptor element.
+            bool HasHalf = false;
             for (uint32_t I = 0; I < Buffers; ++I)
             {
                 if (Slots[I].Half)
                 {
+                    HasHalf = true;
                     if (Native)
                     {
                         return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -2021,9 +2073,7 @@ namespace
                     bool Read = Source.find(Name + "Load") != std::string::npos;
                     bool Write = Source.find(Name + "Store") !=
                         std::string::npos;
-                    // The word journal cannot forward a partial word.
-                    if ((Read && Write) || Source.find(Name + "Interlocked") !=
-                        std::string::npos)
+                    if (Source.find(Name + "Interlocked") != std::string::npos)
                     {
                         return VK_ERROR_FEATURE_NOT_PRESENT;
                     }
@@ -2047,8 +2097,14 @@ namespace
                                 Source.find(Name + "Interlocked") !=
                                     std::string::npos;
                         };
-                        if (Slots[I].Half || Slots[K].Half ||
-                            (!Native && !Order.Storage && !Order.BufferFence &&
+                        if (Slots[I].Half != Slots[K].Half &&
+                            !Writes(View) && !Writes(Base))
+                        {
+                            continue;
+                        }
+                        if (Slots[I].Half != Slots[K].Half ||
+                            (!Slots[I].Half && !Native && !Order.Storage &&
+                                !Order.BufferFence &&
                                 (Writes(View) || Writes(Base))))
                         {
                             return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -2109,6 +2165,7 @@ namespace
                 {
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
+                ::UnrollSinglePassLoops(Source);
                 Yukari::ExtendArithmetic(Source);
                 Yukari::ScaleBinary(Source);
                 std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
@@ -2163,6 +2220,38 @@ namespace
                     Count) && Yukari::GroupPhases::LoopFeedback(Source, Count))
             {
                 Independent = false;
+            }
+            // A load before every store can use the immutable input view.
+            // Test after specialization and descriptor coalescing. If one
+            // view needs forwarding, tag every read/write halfword view in
+            // the shared journal, including those used only for input first.
+            if (HasHalf)
+            {
+                auto Main = Source.find("void comp_main()\n{\n");
+                bool Forward = !Independent;
+                uint32_t Mask = 0;
+                for (uint32_t I = 0; I < Buffers; ++I)
+                {
+                    if (!Slots[I].Half)
+                    {
+                        continue;
+                    }
+                    auto Name = "YukariBinding" + std::to_string(I) + ".";
+                    auto Write = Name + "Store";
+                    auto First = Source.find(Write);
+                    auto Last = Source.rfind(Name + "Load");
+                    if (First == std::string::npos || Last == std::string::npos)
+                    {
+                        continue;
+                    }
+                    Mask |= 1u << I;
+                    Forward |= First < Main ||
+                        Source.find(Name + "Load") < Main ||
+                        Last > Source.find(';', First) ||
+                        (Order.Loop &&
+                            Yukari::GroupPhases::RepeatedStore(Source, Write));
+                }
+                Pipeline.HalfFeedback = Forward ? Mask : 0;
             }
             // Schedule before lowering SSBO names so distinct writers get
             // individual output masks even with simple workgroup barriers.
@@ -2229,7 +2318,8 @@ namespace
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
             }
-            else if ((Packed || Order.Required || Replay) &&
+            else if ((Packed || Order.Required || Replay ||
+                Pipeline.HalfFeedback) &&
                 !Yukari::GroupPhases::Schedule(Source, Pipeline, Order, Count,
                     &Compiler, Subgroups ? &Compiler.Program : nullptr))
             {
@@ -2355,6 +2445,7 @@ namespace
                 }
                 Pipeline.ScatterLimit = 96;
             }
+            ::UnrollSinglePassLoops(Source);
             Yukari::ExtendArithmetic(Source);
             Yukari::ScaleBinary(Source);
             // Translation is independent. Protect native shader reuse and

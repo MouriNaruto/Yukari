@@ -17,6 +17,9 @@
                    Depends="VK_KHR_surface" />
     <_CtsExtension Include="VK_KHR_swapchain" Kind="Device"
                    Depends="VK_KHR_surface" />
+    <_CtsExtension Include="VK_KHR_16bit_storage" Kind="Device"
+                   Depends="VK_KHR_get_physical_device_properties2"
+                   Promoted="1.1" Feature="storageBuffer16BitAccess" />
     <_CtsExtension Include="VK_KHR_multiview" Kind="Device"
                    Depends="VK_KHR_get_physical_device_properties2"
                    Promoted="1.1" Feature="multiview" />
@@ -150,8 +153,8 @@
                Pattern="depth_(attachment_stencil_read_only|
                         read_only_stencil_attachment)_optimal\.
                         d32_sfloat_s8_uint\.\w+" Count="6" />
-    <!-- The 16-bit arithmetic factory also requires 16-bit SSBO storage.
-         The extended types feature alone does not enable those cases. -->
+    <!-- The arithmetic reference declares GroupNonUniformBallot. Retain
+         the existing regressions without extending them to narrow types. -->
     <_CtsGroup Include="api.info.get_physical_device_properties2.features"
                List="api" Count="1" RegressionOnly="true"
                Requires="Core11,VK_KHR_shader_subgroup_extended_types"
@@ -166,6 +169,7 @@
                         subgroupid|numsubgroups" />
     <_CtsGroup Include="subgroups.arithmetic.compute" List="subgroups"
                Requires="ComputeSubgroups,SubgroupArithmetic" Count="252"
+               RegressionOnly="true"
                Pattern="subgroup((in|ex)clusive)?(add|mul|min|max|and|or|xor)_
                         (float|int|uint|bool|[iub]?vec[234])" />
   </ItemGroup>
@@ -629,6 +633,51 @@
                Pattern="compute\.opspecconstantop\.(shift\w+_i16|sconvert)|
                         graphics\.opspecconstantop\.(shift\w+_i16|sconvert)_
                         (vert|frag)" Count="21" />
+    <!-- StorageUniformBufferBlock16 uses SSBOs, not 16-bit uniforms.
+         The stress and structure factories write common destinations
+         concurrently from multiple workgroups without synchronization. -->
+    <_CtsGroup Include="spirv_assembly.instruction.compute.16bit_storage"
+               List="spirv-assembly" Requires="Core11,VK_KHR_16bit_storage"
+               Pattern="uniform_16_to_32\.uniform_buffer_block_
+                        (scalar(_const_idx_[58])?_float|
+                        scalar_[su]int(_const_idx_[58])?|
+                        vector_(float|[su]int)|matrix_float)" Count="13" />
+    <_CtsGroup Include="spirv_assembly.instruction.compute.16bit_storage"
+               List="spirv-assembly" Requires="Core11,VK_KHR_16bit_storage"
+               Pattern="uniform_32_to_16\.uniform_buffer_block_
+                        ((scalar|vector)_[su]int|(scalar|vector|matrix)_
+                        float_(rte|rtz|unspecified_rnd_mode))" Count="13" />
+    <_CtsGroup Include="spirv_assembly.instruction.compute.16bit_storage"
+               List="spirv-assembly" Requires="Core11,VK_KHR_16bit_storage"
+               Pattern="uniform_16_to_32_chainaccess\.uniform_buffer_block_
+                        [0-3]_([02]_[0-2]|1_[0-3]_[0-2])_(float|u?int)"
+               Count="216" />
+    <!-- Width conversions need storage alone. Numeric conversions,
+         shared integers and extended products also use Int16. -->
+    <_CtsGroup Include="spirv_assembly.instruction.compute"
+               List="spirv-assembly" Requires="Core11,VK_KHR_16bit_storage"
+               Pattern="[su]convert\.(u?int16_to_u?int32|u?int32_to_u?int16)|
+                        sconvert\.(i16vec2_to_i32vec2|i32vec2_to_i16vec2)"
+               Count="12" />
+    <_CtsGroup Include="spirv_assembly.instruction.compute"
+               List="spirv-assembly" Requires="shaderInt16,VK_KHR_16bit_storage"
+               Pattern="convertftos\.float32_to_int16
+                        (_([mp]3001)?rtz|_[mp]3001)?|
+                        convertftou\.float32_to_uint16(_rtz)?|
+                        convertstof\.int16_to_float32|
+                        convertutof\.uint16_to_float32|
+                        workgroup_memory\.u?int16|
+                        mul_extended\.(un)?signed_16bit"
+               Count="14" />
+    <_CtsGroup Include="spirv_assembly.instruction.spirv1p4.uconvert"
+               List="spirv-assembly"
+               Requires="Core12,shaderInt16,VK_KHR_16bit_storage"
+               Pattern="spec_const_opt_truncate_(16|983040)" Count="2" />
+    <_CtsGroup Include="pipeline.monolithic.spec_constant.compute"
+               List="pipeline/monolithic/spec-constant"
+               Requires="shaderInt16,VK_KHR_16bit_storage"
+               Pattern="(basic\.u?int16(_2)?|default_value\.u?int16)(_packed)?"
+               Count="12" />
     <!-- Only the indices are narrow. PtrAccessChain needs variable pointers;
          the graphics factory requires both graphics storage features. -->
     <_CtsGroup Include="spirv_assembly.instruction.compute.indexing"

@@ -232,6 +232,7 @@ static void QueryFeatures(
 {
     ::vkGetPhysicalDeviceFeatures(physicalDevice, &pFeatures->features);
     VkPhysicalDeviceVulkan11Features Core11 = {};
+    Core11.storageBuffer16BitAccess = VK_TRUE;
     Core11.multiview = VK_TRUE;
     VkPhysicalDeviceVulkan12Features Core12 = {};
     Core12.samplerMirrorClampToEdge = VK_TRUE;
@@ -337,7 +338,8 @@ static void QueryFeatures(
             ::ClearProperties<VkPhysicalDeviceVulkanMemoryModelFeatures>(Next);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES:
-            ::ClearProperties<VkPhysicalDevice16BitStorageFeatures>(Next);
+            ::ClearProperties<VkPhysicalDevice16BitStorageFeatures>(Next)
+                .storageBuffer16BitAccess = Core11.storageBuffer16BitAccess;
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES:
             ::ClearProperties<VkPhysicalDeviceVariablePointersFeatures>(Next);

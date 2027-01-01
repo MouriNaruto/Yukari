@@ -1490,9 +1490,11 @@ VkResult Yukari::GetComputeBindings(
                 }
                 if (Same && Pipeline.JournalBytes && !Bindings.CheckJournal)
                 {
-                    if (View.Bytes <= Pipeline.JournalBytes - Journal)
+                    // Each R16 element occupies a whole value in the journal.
+                    auto Bytes = Reader.Half ? View.Bytes * 2 : View.Bytes;
+                    if (Bytes <= Pipeline.JournalBytes - Journal)
                     {
-                        Journal += View.Bytes;
+                        Journal += Bytes;
                     }
                     else if (Pipeline.SparseJournal)
                     {
@@ -1541,9 +1543,9 @@ VkResult Yukari::GetComputeBindings(
             // The private overflow word may occupy its own output window.
             if (Pipeline.Paired ||
                 Pipeline.ProducerMask ||
-                Pipeline.Lanes != 1 ||
+                (Pipeline.Lanes != 1 && !Pipeline.HalfFeedback) ||
                 (Pipeline.WordImages && !Pipeline.Output.Image) ||
-                Bytes % sizeof(uint32_t) ||
+                Bytes % (4 / Pipeline.Lanes) ||
                 Bytes > MaxStorageBytes)
             {
                 return VK_ERROR_DEVICE_LOST;
@@ -1826,8 +1828,14 @@ VkResult Yukari::BindResources(
         auto const& Source = Pipeline->Inputs[I];
         auto Set = State.Descriptors[Source.Set];
         StorageSpan Span;
-        VkResult Result = ::GetStorageSpan(Set, Source.Binding, Source.Element,
-            Span, State.Dynamic[Source.Set]);
+        VkResult Result = ::GetStorageSpan(
+            Set,
+            Source.Binding,
+            Source.Element,
+            Span,
+            State.Dynamic[Source.Set],
+            false,
+            Source.Half);
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -1846,7 +1854,7 @@ VkResult Yukari::BindResources(
             VkBufferView_T Read;
             Read.Buffer = FromHandle<VkBuffer_T>(Set->Buffers[Index].buffer);
             Read.Bytes = std::min(PartBytes, Bytes - Offset);
-            Read.Format = VK_FORMAT_R32_UINT;
+            Read.Format = Source.Half ? VK_FORMAT_R16_UINT : VK_FORMAT_R32_UINT;
             Result = CreateTexels(Native, Read);
             if (Result != VK_SUCCESS)
             {

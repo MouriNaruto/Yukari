@@ -96,6 +96,12 @@ namespace Yukari.Tests
                 CheckOverwrite();
                 return;
             }
+            if (Is(@"^dEQP-VK\.pipeline\.monolithic\.spec_constant\.compute\." +
+                @"(basic|default_value)\.u?int16(_2)?(_packed)?$"))
+            {
+                CheckNarrowSpecialization();
+                return;
+            }
             if (Starts("ssbo.unsized_array_length."))
             {
                 CheckCompute = true;

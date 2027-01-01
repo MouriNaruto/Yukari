@@ -29,6 +29,7 @@ namespace Yukari
         };
 
         std::vector<Block> Blocks;
+        bool m_Prepared = false;
 
         // HLSL gives every cbuffer array element a register. A short,
         // tightly packed array of words fits in a vector instead. Replace
@@ -163,7 +164,13 @@ namespace Yukari
     public:
         bool Split(std::vector<uint32_t>& Words, bool Pairs)
         {
-            // LowerArithmetic has already checked instruction boundaries.
+            // Narrow interfaces need this mapping before any register
+            // widening. Other shaders split after entry selection.
+            if (this->m_Prepared)
+            {
+                return true;
+            }
+            // LowerShader has already checked instruction boundaries.
             std::unordered_map<uint32_t, uint32_t> Constants;
             std::unordered_map<uint32_t, size_t> Arrays;
             std::unordered_set<uint32_t> Combined;
@@ -224,6 +231,7 @@ namespace Yukari
                 {
                     PackPush(Words, First, Push, PushType);
                 }
+                this->m_Prepared = true;
                 return true;
             }
             for (size_t N = 5; N < First; N += Words[N] >> 16)
@@ -246,7 +254,20 @@ namespace Yukari
                 // Copying a descriptor pointer does not load the array.
                 // The element access and its member access can be separate
                 // chains, both of which must see the selected resource.
+                if (Length >= 3 && (Op == spv::OpStore ||
+                    Op == spv::OpCopyMemory))
+                {
+                    if (References.count(Line[1]))
+                    {
+                        Line[1] = References.at(Line[1]);
+                    }
+                    if (Op == spv::OpCopyMemory && References.count(Line[2]))
+                    {
+                        Line[2] = References.at(Line[2]);
+                    }
+                }
                 if (Length >= 4 && (Op == spv::OpLoad ||
+                    Op == spv::OpArrayLength ||
                     Op == spv::OpAccessChain || Op == spv::OpCopyObject ||
                     Op == spv::OpInBoundsAccessChain))
                 {
@@ -320,8 +341,23 @@ namespace Yukari
             {
                 PackPush(Words, First + Globals.size(), Push, PushType);
             }
+            this->m_Prepared = true;
             Trace("SM4 descriptor array elements=%zu", this->Blocks.size());
             return true;
+        }
+
+        // A split array keeps its original variable for decoration lookup.
+        // Any residual access to that array still fails resource validation.
+        bool IsSplit(uint32_t Variable) const
+        {
+            for (auto const& Item : this->Blocks)
+            {
+                if (Item.Variable == Variable)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         void Decorate(spirv_cross::CompilerHLSL& Compiler) const

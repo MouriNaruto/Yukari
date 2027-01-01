@@ -21,16 +21,25 @@ namespace Yukari.Tests
                 $"points={Emitted} skip={Skip} more={More}" : Draw;
         }
 
-        private void SingleGrid(int Width, int Height, int Emitted, int Bytes,
-            int Phases = 0, int Batch = 0, bool DirectVertex = false)
+        private void SingleGrid(
+            int Width,
+            int Height,
+            int Emitted,
+            int Bytes,
+            int Phases = 0,
+            int Batch = 0,
+            bool DirectVertex = false,
+            bool Packed = false,
+            string Local = "1,1,1")
         {
             string Grid = $"{Width},{Height},1";
+            int Runs = 1;
             string Stage = DirectVertex ? Profile : Worker;
             string Scatter = Points ? " scatter=" + (DirectVertex ? 0 : 1) : "";
             string Path =
                 $"DXBC {Stage} grid=b0 bytes={(Points ? 512 : 464)} " +
                 "writable=444 used=1" + End + Any + Prefix +
-                $"Compute profile={Profile} verified local=1,1,1 storage=1" +
+                $"Compute profile={Profile} verified local={Local} storage=1" +
                 Scatter + $" phases={Phases}" + End + Any + Prefix +
                 Work + $"{Grid} passes=1 batch={Batch}" + Next + Any + Prefix;
             if (Points)
@@ -38,14 +47,36 @@ namespace Yukari.Tests
                 Check(DirectVertex ||
                     Has($"Graphics profile={Stage} verified "),
                     "Missing scatter shader.");
-                Path += DrawGrid(Grid, Width * Height, Emitted, !DirectVertex);
+                // A single worker can emit at most 96 payload points per
+                // draw. Each continuation has one additional marker point.
+                int Skip = 0;
+                if (Packed && Width == 1 && Height == 1)
+                {
+                    while (Emitted - Skip > 96)
+                    {
+                        Path += DrawGrid(Grid, 1, 97, true, Skip, 1) + Then;
+                        Skip += 96;
+                        ++Runs;
+                    }
+                }
+                Path += DrawGrid(
+                    Grid,
+                    Width * Height,
+                    Emitted - Skip,
+                    !DirectVertex,
+                    Skip);
             }
             else
             {
                 Path += $"Dispatch groups={Grid} first=0 logical={Width} " +
-                    "plane=0/1 planes=1 stripes=1" + Then + Event;
+                    "plane=0/1 planes=1 stripes=1" + Then;
+                if (Packed)
+                {
+                    Path += "D3D11 packed GPU conversion lanes=2" + Then;
+                }
+                Path += Event;
             }
-            Check(StorageReads == 1 && StorageShaders == 1 && Calls == 1 &&
+            Check(StorageReads == 1 && StorageShaders == 1 && Calls == Runs &&
                 Submitted == 1 && Line(Path + Then + Readback + Bytes + Then +
                     Submit + 1),
                 "Incorrect dispatch metadata, native work or readback.");

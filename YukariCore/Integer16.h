@@ -9,6 +9,7 @@
 #pragma once
 
 #include "IntegerDivision.h"
+#include "Storage16.h"
 #include <spirv.hpp>
 #include <unordered_map>
 #include <vector>
@@ -152,9 +153,56 @@ namespace Yukari
             return Result;
         }
 
+        // Widening both operands makes the complete product fit in a
+        // single register. Extended multiplication returns both halves
+        // in two members, not the high word of a 32-by-32 multiplication.
+        void Product(
+            uint32_t const* C,
+            uint32_t OperandType,
+            bool Signed)
+        {
+            auto const& T = this->Types.at(OperandType);
+            auto Left = this->Operand(C[3], Signed);
+            auto Right = this->Operand(C[4], Signed);
+            Words Low;
+            Words High;
+            for (uint32_t I = 0; I < T.Count; ++I)
+            {
+                auto A = this->Part(T, Left, I);
+                auto B = this->Part(T, Right, I);
+                auto Bits = this->Emit(spv::OpIMul, T.Scalar, { A, B });
+                auto Top = this->Emit(
+                    spv::OpShiftRightLogical,
+                    T.Scalar,
+                    { Bits, this->Shift });
+                Low.push_back(this->Extend(T, Bits));
+                High.push_back(this->Extend(T, Top));
+            }
+            auto LowResult = this->Next++;
+            auto HighResult = this->Next++;
+            this->Join(OperandType, LowResult, Low);
+            this->Join(OperandType, HighResult, High);
+            this->Join(C[1], C[2], { LowResult, HighResult });
+            ++this->Operations;
+        }
+
         bool Instruction(uint32_t* C, uint32_t Length, spv::Op Op)
         {
             auto const& To = this->Types.at(C[1]);
+            if (Length == 5 && (Op == spv::OpSMulExtended ||
+                Op == spv::OpUMulExtended))
+            {
+                auto Input = this->Results.at(C[3]);
+                if (this->Types.at(Input).Narrow)
+                {
+                    if (Input != this->Results.at(C[4]))
+                    {
+                        return false;
+                    }
+                    this->Product(C, Input, Op == spv::OpSMulExtended);
+                    return true;
+                }
+            }
             if ((Length == 5 && (Op == spv::OpShiftRightLogical ||
                 Op == spv::OpShiftRightArithmetic)) || (Length == 4 &&
                     (Op == spv::OpConvertSToF || Op == spv::OpConvertUToF ||
@@ -392,7 +440,10 @@ namespace Yukari
         }
 
     public:
-        bool Lower(Words& Source, VkSpecializationInfo const* Info)
+        bool Lower(
+            Words& Source,
+            VkSpecializationInfo const* Info,
+            BufferArrays const& Arrays)
         {
             if (!this->Specialize(Source, Info))
             {
@@ -434,6 +485,7 @@ namespace Yukari
             Code.assign(Source.begin(), Source.begin() + 5);
             bool Function = false;
             std::unordered_set<uint32_t> Packed;
+            std::unordered_set<uint32_t> External;
             for (size_t I = 5; I < Source.size(); I += Source[I] >> 16)
             {
                 auto C = Source.data() + I;
@@ -448,6 +500,13 @@ namespace Yukari
                 spv::HasResultAndType(Op, &Result, &Typed);
                 if (Typed && Length >= 3)
                 {
+                    // Unused pointer types can survive storage lowering.
+                    // No live access may use the widened interface layout.
+                    if (External.count(C[1]) &&
+                        !(Op == spv::OpVariable && Arrays.IsSplit(C[2])))
+                    {
+                        return false;
+                    }
                     this->Results.at(C[2]) = C[1];
                 }
                 if (Op == spv::OpFunction && !Function)
@@ -490,7 +549,8 @@ namespace Yukari
                     Packed.insert(C[1]);
                 }
                 if ((Op == spv::OpTypeArray ||
-                    Op == spv::OpTypeRuntimeArray) && Length >= 3 &&
+                    Op == spv::OpTypeRuntimeArray ||
+                    Op == spv::OpTypeMatrix) && Length >= 3 &&
                     Packed.count(C[2]))
                 {
                     Packed.insert(C[1]);
@@ -512,7 +572,7 @@ namespace Yukari
                     C[2] != spv::StorageClassWorkgroup &&
                     C[2] != spv::StorageClassFunction)
                 {
-                    return false;
+                    External.insert(C[1]);
                 }
                 Code.insert(Code.end(), C, C + Length);
             }
@@ -524,14 +584,20 @@ namespace Yukari
         }
     };
 
-    inline std::vector<uint32_t> LowerShader(uint32_t const* Words,
-        size_t Count, VkSpecializationInfo const* Info)
+    inline std::vector<uint32_t> LowerShader(
+        uint32_t const* Words,
+        size_t Count,
+        VkPipelineShaderStageCreateInfo const& Stage,
+        BufferArrays& Arrays,
+        bool Enabled,
+        uint32_t& HalfBlock)
     {
         if (Count < 5 || !Words[3] || Words[3] > 0x3fffff)
         {
             return {};
         }
         bool Narrow = false;
+        bool Half = false;
         for (size_t I = 5; I < Count; I += Words[I] >> 16)
         {
             auto N = Words[I] >> 16;
@@ -539,14 +605,27 @@ namespace Yukari
             {
                 return {};
             }
-            Narrow |= (Words[I] & 0xffff) == spv::OpTypeInt && N == 4 &&
-                Words[I + 2] == 16;
+            auto Op = Words[I] & 0xffff;
+            Narrow |= Op == spv::OpTypeInt && N == 4 && Words[I + 2] == 16;
+            Half |= Op == spv::OpTypeFloat && N == 3 && Words[I + 2] == 16;
         }
         std::vector<uint32_t> Input;
-        if (Narrow)
+        if (Narrow || Half)
         {
+            // Int16 also permits 16-bit types without an explicit storage
+            // capability. Check the actual interface and the device request.
             Input.assign(Words, Words + Count);
-            if (!Integer16().Lower(Input, Info))
+            Storage16 Layout;
+            bool Compute = Stage.stage == VK_SHADER_STAGE_COMPUTE_BIT;
+            if (!Arrays.Split(Input, Compute) ||
+                !Layout.Lower(Input) ||
+                (Layout.RawBlock && !Enabled))
+            {
+                Trace("Unsupported or disabled 16-bit storage access");
+                return {};
+            }
+            HalfBlock = Layout.RawBlock;
+            if (!Integer16().Lower(Input, Stage.pSpecializationInfo, Arrays))
             {
                 return {};
             }

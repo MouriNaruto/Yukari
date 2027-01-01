@@ -173,12 +173,15 @@ namespace Yukari::GroupPhases
         // of a division if its guard is separated by a switch back edge.
         bool Local(size_t Current, std::string const& Line)
         {
+            // A folded specialization can leave an unconditional scope.
+            // It has no break or continue target of its own.
+            bool Scope = Line == "{";
             bool Test = !Line.compare(0, 4, "if (");
-            auto Start = this->Position;
-            auto End = Start;
+            bool Repeat = Line == "do";
+            auto End = this->Position - (Scope ? 1 : 0);
             auto const& Text = this->Lines;
-            if ((!Test && Line.compare(0, 5, "for (") &&
-                Line.compare(0, 7, "while (")) || Line.back() != ')')
+            if (!Scope && !Repeat && ((!Test && Line.compare(0, 5, "for (") &&
+                Line.compare(0, 7, "while (")) || Line.back() != ')'))
             {
                 return false;
             }
@@ -202,8 +205,9 @@ namespace Yukari::GroupPhases
                         Switch = Depth + 1;
                     }
                     if (S.find("Barrier") != std::string::npos ||
-                        S == "return;" || S == "do" || (Test &&
-                            ((!Switch && S == "break;") || S == "continue;")))
+                        (this->Waves && this->Waves->Sites.count(S)) ||
+                        S == "return;" || ((Scope || Test) && (S == "do" ||
+                            (!Switch && S == "break;") || S == "continue;")))
                     {
                         return false;
                     }
@@ -220,6 +224,14 @@ namespace Yukari::GroupPhases
                 }
                 ++End;
             } while (true);
+            if (Repeat)
+            {
+                if (End == Text.size() || Text[End] != "} while (false);")
+                {
+                    return false;
+                }
+                ++End;
+            }
             // Nested declarations cannot escape their lexical scope. Mark
             // these lines as nested for the top-level declaration scan.
             auto& Code = this->Steps[Current].Code;
@@ -227,6 +239,13 @@ namespace Yukari::GroupPhases
             while (this->Position < End)
             {
                 auto const& Child = Text[this->Position++];
+                // The parser inserted a second closing brace to separate
+                // the body of a do loop from its continuation test.
+                if (Child == "}" && this->Position < End &&
+                    !Text[this->Position].compare(0, 9, "} while ("))
+                {
+                    continue;
+                }
                 Code += "    " + this->LocalLine(Child) + "\n";
             }
             return true;
@@ -468,6 +487,16 @@ namespace Yukari::GroupPhases
             auto Declarations = Pipeline.CheckpointWords ? nullptr : &Head;
             LaneState State;
             std::vector<bool> Uses(this->Steps.size());
+            std::vector<std::vector<size_t>> Predecessors(this->Steps.size());
+            if (!this->Waves)
+            {
+                for (size_t I = 1; I < this->Steps.size(); ++I)
+                {
+                    auto const& S = this->Steps[I];
+                    Predecessors[S.Next].push_back(I);
+                    Predecessors[S.Other].push_back(I);
+                }
+            }
             for (auto& Current : this->Steps)
             {
                 auto& Code = Current.Code;
@@ -491,8 +520,46 @@ namespace Yukari::GroupPhases
                     if (Live)
                     {
                         bool Save = this->Crosses(Current, Uses);
-                        if (!State.Move(Code, At, Save ? Locals : Scratch,
-                            Threads, Save, true))
+                        // Trace every use back to its declaration, including
+                        // loop back edges. Mutually exclusive paths need not
+                        // reserve separate banks for the entire workgroup.
+                        bool Share = Save && !this->Waves;
+                        if (Share)
+                        {
+                            std::vector<size_t> Pending;
+                            for (size_t I = 1; I < Uses.size(); ++I)
+                            {
+                                if (Uses[I])
+                                {
+                                    Pending.push_back(I);
+                                }
+                            }
+                            while (!Pending.empty())
+                            {
+                                auto Index = Pending.back();
+                                Pending.pop_back();
+                                if (&this->Steps[Index] == &Current)
+                                {
+                                    continue;
+                                }
+                                for (auto From : Predecessors[Index])
+                                {
+                                    if (!Uses[From])
+                                    {
+                                        Uses[From] = true;
+                                        Pending.push_back(From);
+                                    }
+                                }
+                            }
+                        }
+                        if (!State.Move(
+                            Code,
+                            At,
+                            Save ? Locals : Scratch,
+                            Threads,
+                            Save,
+                            true,
+                            Share ? &Uses : nullptr))
                         {
                             return false;
                         }
@@ -687,12 +754,20 @@ bool YukariInvalid = false;
                 auto Line = Trim(Body.substr(At, End - At));
                 // Loop attributes refer to the original nesting, not the
                 // PC scheduler we are about to build.
-                if (Program && (Line == "[unroll]" || Line == "[loop]"))
+                if (Line == "[unroll]" || Line == "[loop]")
                 {
                     Line.clear();
                 }
                 if (!Line.empty())
                 {
+                    if (Line == "} while(false);")
+                    {
+                        Line = "} while (false);";
+                    }
+                    if (Line == "break; // unreachable workaround")
+                    {
+                        Line = "break;";
+                    }
                     if (!Line.compare(0, 9, "} while ("))
                     {
                         this->Lines.emplace_back("}");

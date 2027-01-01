@@ -495,6 +495,7 @@ struct VkDevice_T
     bool Swapchain = false;
     bool MirrorClamp = false;
     bool Multiview = false;
+    bool Storage16 = false;
     bool RenderPass2 = false;
     bool ImagelessFramebuffer = false;
     bool SeparateDepthStencilLayouts = false;
@@ -807,6 +808,7 @@ struct VkPipeline_T : Yukari::StageMap
     bool Paired = false;
     uint32_t OrderedBatch = 0;
     uint32_t JournalBytes = 0;
+    uint32_t HalfFeedback = 0;
     bool SparseJournal = false;
     bool PartitionJournal = false;
     bool CanStripe = false;

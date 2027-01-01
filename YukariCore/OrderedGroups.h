@@ -735,6 +735,9 @@ namespace Yukari::GroupPhases
         uint32_t Limit = Multiple || Pipeline.WordImages ? 2048u : 1024u;
         static_assert(MaxStorageBytes <= (1u << 29));
         static_assert(StorageSlots < 32);
+        static_assert(BindingCount < 16);
+        auto TagShift = Pipeline.HalfFeedback ? 28u : 27u;
+        auto Mask = (1u << TagShift) - 1u;
         if (Pipeline.PartitionJournal)
         {
             // Estimate a contiguous slice in whole rows of lanes. The
@@ -775,6 +778,14 @@ void YukariCheckSlice(
             {
                 continue;
             }
+            // Halfword keys need one extra address bit. Keep an unused
+            // tag for the empty sentinel and never alias an image slot.
+            if (I >= (UINT32_MAX >> TagShift))
+            {
+                return false;
+            }
+            bool Half = (Pipeline.HalfFeedback & (1u << I)) != 0;
+            std::string Key = Half ? "A" : "(A >> 2)";
             bool Loop = RepeatedStore(Body, Name + ".Store");
             auto Repeats = Loop ? Trips : 1u;
             if (!Repeats || Repeats > Limit / Threads)
@@ -794,8 +805,8 @@ void YukariCheckSlice(
             }
             auto Read = "YukariFetch" + Id;
             auto Write = "YukariSave" + Id;
-            auto Tag = std::to_string(I << 27) + "u";
-            for (uint32_t K = 1; K <= 4; ++K)
+            auto Tag = std::to_string(I << TagShift) + "u";
+            for (uint32_t K = 1; K <= (Half ? 1u : 4u); ++K)
             {
                 std::string Width = K == 1 ? "" : std::to_string(K);
                 std::string Check;
@@ -810,11 +821,22 @@ void YukariCheckSlice(
                 {
                     if (!Pipeline.JournalBytes)
                     {
-                        if (Uses > (Limit - Stores) / (K * Repeats))
+                        if (Uses > (Limit / Threads - Stores) / (K * Repeats))
                         {
-                            return false;
+                            // A mixed block can write several halfwords per
+                            // invocation. Count distinct keys at run time.
+                            if (!Pipeline.HalfFeedback || Pipeline.WordImages ||
+                                Pipeline.CheckpointWords)
+                            {
+                                return false;
+                            }
+                            Pipeline.SparseJournal = true;
+                            Pipeline.JournalBytes = Limit * sizeof(uint32_t);
                         }
-                        Stores += Uses * K * Repeats;
+                        else
+                        {
+                            Stores += Uses * K * Repeats;
+                        }
                     }
                     // Filter before combining offset and binding tag. An
                     // out-of-range address must not hit another descriptor
@@ -831,9 +853,9 @@ void YukariCheckSlice(
                             Helpers += "if (A + " + std::to_string(J * 4) +
                                 "u >= Bytes) return;\n";
                         }
-                        Helpers += "YukariPublish(" + Tag + " + (A >> 2) + " +
-                            Index + "u, V" + (K == 1 ? "" : "[" + Index +
-                                "]") + ");\n";
+                        auto Value = K == 1 ? "V" : "V[" + Index + "]";
+                        Helpers += "YukariPublish(" + Tag + " + " + Key +
+                            " + " + Index + "u, " + Value + ");\n";
                     }
                     Helpers += "}\n";
                 }
@@ -851,9 +873,9 @@ void YukariCheckSlice(
                             Helpers += ", A + " + std::to_string(J * 4) +
                                 "u >= Bytes ? 0u : ";
                         }
-                        Helpers += "YukariObserve(" + Tag + " + (A >> 2) + " +
-                            std::to_string(J) + "u, " + Name + ".Load(A + " +
-                            std::to_string(J * 4) + "u))";
+                        Helpers += "YukariObserve(" + Tag + " + " + Key +
+                            " + " + std::to_string(J) + "u, " + Name +
+                            ".Load(A + " + std::to_string(J * 4) + "u))";
                     }
                     Helpers += ");\n}\n";
                 }
@@ -863,12 +885,10 @@ void YukariCheckSlice(
             {
                 return false;
             }
-            Flush += "if ((Item.x >> 27) == " + Id + "u)\n{\n" + Name +
-                ".Store((Item.x & 0x07ffffffu) * 4u, Item.y);\n}\n";
-        }
-        if (Stores > Limit / Threads)
-        {
-            return false;
+            Flush += "if ((Item.x >> " + std::to_string(TagShift) +
+                ") == " + Id + "u)\n{\n" + Name + ".Store((Item.x & " +
+                std::to_string(Mask) + "u)" + (Half ? "" : " * 4u") +
+                ", Item.y);\n}\n";
         }
         // Avoid reserving and clearing a full journal for small groups.
         uint32_t Capacity = Pipeline.JournalBytes ? Limit : 128;
@@ -1123,7 +1143,8 @@ void YukariPublish(uint Key, uint Bits)
             }
             Body.insert(0, Initial);
         }
-        bool Forward = Order.Storage || Order.Images || Order.BufferFence;
+        bool Forward = Order.Storage || Order.Images || Order.BufferFence ||
+            Pipeline.HalfFeedback;
         if (!Forward && PlanOutputs(Source, Begin - Main.size(), Head,
             Body, Count, Pipeline, Order, Producer))
         {

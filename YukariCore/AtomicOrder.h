@@ -60,9 +60,9 @@ namespace Yukari
             }
             if (!Atomic && !Synchronize && !this->Workgroup)
             {
-                // Plain loops may still require ordered storage feedback
-                // when one invocation updates multiple output buffers.
-                this->Eligible = this->Loop && !this->Private;
+                // Even straight-line code can read back an earlier store.
+                // Private globals still require a separate per-lane lifetime.
+                this->Eligible = !this->Private;
                 return true;
             }
             // Keep the separate packed-lane proof for relaxed CAS loops.

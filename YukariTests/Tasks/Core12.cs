@@ -102,7 +102,8 @@ namespace Yukari.Tests
             int Fields = Core11 ? 12 : 47;
             for (int I = 0; I < Fields; ++I)
             {
-                if (Core11 ? I == 4 : I < 2 || (I >= 32 && I <= 37) || I == 46)
+                if (Core11 ? I == 0 || I == 4 :
+                    I < 2 || (I >= 32 && I <= 37) || I == 46)
                 {
                     continue;
                 }

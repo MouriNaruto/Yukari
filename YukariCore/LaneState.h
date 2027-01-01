@@ -26,6 +26,14 @@ namespace Yukari::GroupPhases
             size_t Used = 0;
         };
 
+        struct SavedValue
+        {
+            std::string Type;
+            std::string Field;
+            std::vector<bool> Live;
+        };
+
+        std::vector<SavedValue> m_Saved;
         std::vector<Row> Rows;
         std::string Reload;
         std::string Writeback;
@@ -161,8 +169,14 @@ namespace Yukari::GroupPhases
             return At;
         }
 
-        bool Move(std::string& Code, size_t& At, std::string& Locals,
-            std::string const& Threads, bool Persistent, bool Cache = false)
+        bool Move(
+            std::string& Code,
+            size_t& At,
+            std::string& Locals,
+            std::string const& Threads,
+            bool Persistent,
+            bool Cache = false,
+            std::vector<bool> const* Live = nullptr)
         {
             if (!this->Names.insert(this->Name).second ||
                 this->FindReference(Locals) != std::string::npos)
@@ -188,7 +202,50 @@ namespace Yukari::GroupPhases
             }
             else
             {
-                this->Slot = this->Reserve(Locals, Dims, this->Width, Cache);
+                // A cached field may be reused only when both values have
+                // disjoint lifetimes, including the entire defining step.
+                this->Slot.clear();
+                if (Live)
+                {
+                    for (auto& Item : this->m_Saved)
+                    {
+                        if (Item.Type != Prefix)
+                        {
+                            continue;
+                        }
+                        size_t I = 0;
+                        while (I < Live->size() &&
+                            !(Item.Live[I] && (*Live)[I]))
+                        {
+                            ++I;
+                        }
+                        if (I == Live->size())
+                        {
+                            for (size_t K = 0; K < I; ++K)
+                            {
+                                Item.Live[K] = Item.Live[K] || (*Live)[K];
+                            }
+                            this->Slot = Item.Field;
+                            break;
+                        }
+                    }
+                }
+                if (this->Slot.empty())
+                {
+                    this->Slot = this->Reserve(
+                        Locals,
+                        Dims,
+                        this->Width,
+                        Cache);
+                    if (Live)
+                    {
+                        this->m_Saved.emplace_back();
+                        auto& Item = this->m_Saved.back();
+                        Item.Type = Prefix;
+                        Item.Field = this->Slot;
+                        Item.Live = *Live;
+                    }
+                }
                 ++this->Values;
             }
             if (this->Array.empty() && !this->m_IsStructure)

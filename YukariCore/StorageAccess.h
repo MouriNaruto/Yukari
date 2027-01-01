@@ -1182,7 +1182,8 @@ float YukariSelectLane(float4 Value, uint Index)
                         auto const& Bound = Pipeline.Inputs[N];
                         if (Bound.Set == Slots[Index].Set &&
                             Bound.Binding == Slots[Index].Binding &&
-                            Bound.Element == Slots[Index].Element)
+                            Bound.Element == Slots[Index].Element &&
+                            Bound.Half == Slots[Index].Half)
                         {
                             Slot = N;
                             break;
