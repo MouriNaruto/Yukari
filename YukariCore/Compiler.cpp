@@ -7,9 +7,9 @@
  */
 
 #include "Graphics.h"
+#include "Compiler.h"
 #include "LoopRanges.h"
 #include <Mile.Helpers.Base.h>
-#include <d3dcompiler.h>
 #include <d3d11shader.h>
 #include <cstdlib>
 #include <cstring>
@@ -19,15 +19,9 @@
 
 namespace
 {
-    struct CompilerModule
-    {
-        HMODULE ModuleHandle = nullptr;
-        decltype(&::D3DCompile) Compile = nullptr;
-        decltype(&::D3DReflect) Reflect = nullptr;
-        IID ReflectionId = {};
-    };
-
-    HMODULE LoadCompilerLibrary(_In_z_ LPCWSTR Name, bool System)
+    HMODULE LoadCompilerLibrary(
+        _In_ LPCWSTR Name,
+        bool System)
     {
         constexpr DWORD Capacity = 32767;
         std::unique_ptr<wchar_t[]> Path(new (std::nothrow) wchar_t[Capacity]);
@@ -73,53 +67,51 @@ namespace
         return ::MileLoadLibraryFromSystem32(Path.get());
     }
 
-    CompilerModule LoadCompilerModule(_In_z_ LPCWSTR Name, REFIID ReflectionId)
-    {
-        for (bool System : { true, false })
-        {
-            HMODULE Module = ::LoadCompilerLibrary(Name, System);
-            if (!Module)
-            {
-                continue;
-            }
-            CompilerModule Result;
-            Result.ModuleHandle = Module;
-            Result.Compile = reinterpret_cast<decltype(Result.Compile)>(
-                ::GetProcAddress(Module, "D3DCompile"));
-            Result.Reflect = reinterpret_cast<decltype(Result.Reflect)>(
-                ::GetProcAddress(Module, "D3DReflect"));
-            if (Result.Compile && Result.Reflect)
-            {
-                Result.ReflectionId = ReflectionId;
-                Yukari::TraceModule("compiler", Module);
-                return Result;
-            }
-            ::FreeLibrary(Module);
-        }
-        return {};
-    }
-
-    CompilerModule const& GetD3DCompilerModule()
+    Yukari::CompilerModule const& GetD3DCompilerModule()
     {
         // Never switch compiler or reflection ABI after a shader diagnostic.
-        static CompilerModule const Cached = []() -> CompilerModule
+        static Yukari::CompilerModule const Cached = []()
         {
-            auto Result = ::LoadCompilerModule(L"D3DCompiler_47.dll",
-                __uuidof(ID3D11ShaderReflection));
-#if defined(_M_IX86) || (defined(_M_X64) && !defined(_M_ARM64EC))
-            if (!Result.ModuleHandle)
-            {
-                // Use only the reflection methods common to both ABIs.
-                struct __declspec(uuid("0a233719-3960-4578-9d7c-203b8b1d9cc1"))
-                    ID3D11ShaderReflection43;
-                Result = ::LoadCompilerModule(L"D3DCompiler_43.dll",
-                    __uuidof(ID3D11ShaderReflection43));
-            }
-#endif
-            return Result;
+            Yukari::CompilerModule Compiler;
+            Yukari::SelectD3DCompiler(Compiler);
+            return Compiler;
         }();
         return Cached;
     }
+}
+
+bool Yukari::CompilerModule::TryLoad(
+    _In_ LPCWSTR Name,
+    IID const& InterfaceId)
+{
+    if (this->ModuleHandle)
+    {
+        return false;
+    }
+    for (bool System : { true, false })
+    {
+        HMODULE Module = ::LoadCompilerLibrary(Name, System);
+        if (!Module)
+        {
+            continue;
+        }
+        auto CompileFunction = reinterpret_cast<decltype(this->Compile)>(
+            ::GetProcAddress(Module, "D3DCompile"));
+        auto ReflectFunction = reinterpret_cast<decltype(this->Reflect)>(
+            ::GetProcAddress(Module, "D3DReflect"));
+        if (!CompileFunction || !ReflectFunction)
+        {
+            ::FreeLibrary(Module);
+            continue;
+        }
+        this->ModuleHandle = Module;
+        this->Compile = CompileFunction;
+        this->Reflect = ReflectFunction;
+        this->ReflectionId = InterfaceId;
+        Yukari::TraceModule("compiler", Module);
+        return true;
+    }
+    return false;
 }
 
 // An equality inside a dynamic loop can make FXC propagate a constant

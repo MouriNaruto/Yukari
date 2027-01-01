@@ -7,12 +7,28 @@
  */
 
 #include "Graphics.h"
+#include "Compiler.h"
 #include <d3d11.h>
 
 Yukari::BackendInfo const Yukari::Backend =
 {
     "D3D11", "Yukari for Direct3D 11", 0x19
 };
+
+void Yukari::SelectD3DCompiler(CompilerModule& Compiler)
+{
+    if (Compiler.TryLoad(
+        L"D3DCompiler_47.dll",
+        __uuidof(ID3D11ShaderReflection)))
+    {
+        return;
+    }
+#if defined(_M_IX86) || (defined(_M_X64) && !defined(_M_ARM64EC))
+    Compiler.TryLoad(
+        L"D3DCompiler_43.dll",
+        __uuidof(ID3D11ShaderReflection43));
+#endif
+}
 
 HRESULT Yukari::CreateNativeDevice(
     _In_opt_ IDXGIAdapter* Adapter,

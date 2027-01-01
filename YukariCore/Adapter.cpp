@@ -11,6 +11,8 @@
 #include <cstring>
 #include <cwchar>
 
+#pragma comment(lib, "dxgi.lib")
+
 namespace
 {
     template<DWORD Capacity>
