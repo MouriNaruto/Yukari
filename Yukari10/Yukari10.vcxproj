@@ -13,7 +13,7 @@
     <MileProjectOriginalFilename>Yukari10.dll</MileProjectOriginalFilename>
     <MileProjectProductName>Yukari</MileProjectProductName>
     <MileProjectVersion>1.0.$([System.DateTime]::Today.Subtract($([System.DateTime]::Parse('2026-11-27'))).TotalDays).0</MileProjectVersion>
-    <MileUniCrtDisableRuntimeDebuggingFeature>true</MileUniCrtDisableRuntimeDebuggingFeature>
+    <WindowsTargetPlatformMinVersion>6.0.6000.0</WindowsTargetPlatformMinVersion>
     <MileWindowsHelpersNoCppWinRTHelpers>true</MileWindowsHelpersNoCppWinRTHelpers>
   </PropertyGroup>
   <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x86.props" />
@@ -24,8 +24,8 @@
   <Import Project="..\YukariCore\YukariCore.props" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <RuntimeLibrary Condition="'$(Configuration)' == 'Debug'">MultiThreadedDebug</RuntimeLibrary>
-      <RuntimeLibrary Condition="'$(Configuration)' == 'Release'">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(UseDebugLibraries)' == 'true'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(UseDebugLibraries)' != 'true'">MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <AdditionalDependencies>d3d10.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -44,8 +44,11 @@
     <PackageReference Include="Mile.Windows.Helpers">
       <Version>1.0.1485</Version>
     </PackageReference>
-    <PackageReference Include="Mile.Windows.UniCrt">
-      <Version>1.2.410</Version>
+    <PackageReference Include="VC-LTL">
+      <Version>5.3.1</Version>
+    </PackageReference>
+    <PackageReference Include="YY-Thunks">
+      <Version>1.2.3</Version>
     </PackageReference>
   </ItemGroup>
   <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.targets" />
