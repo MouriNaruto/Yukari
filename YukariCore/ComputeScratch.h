@@ -11,6 +11,7 @@
 #include <d3dcommon.h>
 #include <wrl/client.h>
 #include <cstdint>
+#include <cstring>
 
 namespace Yukari
 {
@@ -32,15 +33,55 @@ namespace Yukari
         ComPtr<IUnknown> Stream;
     };
 
+    // Each buffer has a fixed size on its device. The immediate context
+    // orders changes after earlier draws; keep a copy, not a host pointer.
+    struct ComputeConstants
+    {
+        ComPtr<IUnknown> Resource;
+        uint8_t Data[512] = {};
+        uint32_t Size = 0;
+
+        template<
+            uint32_t Bytes,
+            typename Context,
+            typename Buffer>
+        void Update(
+            _In_ Context* Commands,
+            _In_ Buffer* Target,
+            void const* Source)
+        {
+            static_assert(Bytes <= sizeof(this->Data));
+            if (this->Size != Bytes || ::memcmp(this->Data, Source, Bytes))
+            {
+                Commands->UpdateSubresource(Target, 0, nullptr, Source, 0, 0);
+                ::memcpy(this->Data, Source, Bytes);
+                this->Size = Bytes;
+            }
+        }
+    };
+
+    struct PointCounter
+    {
+        ComPtr<IUnknown> Query;
+        uint64_t Invocations = 0;
+        uint32_t Bound = 0;
+    };
+
     struct ComputeScratch
     {
+        // One counter per outstanding draw sequence. Retire the counters
+        // together at an event, before exposing completion to the host.
+        PointCounter Counters[64];
+        uint32_t Pending = 0;
         // Cache single outputs only. Never share storage across simultaneous
         // UAVs, rollback windows, or a checkpoint and its snapshot.
         ComputeTarget Outputs[8];
         uint32_t Next = 0;
         ComputeTarget Expanded;
-        ComPtr<IUnknown> Grid;
-        ComPtr<IUnknown> Push;
+        ComputeConstants Grid;
+        ComputeConstants Push;
+        ComputeConstants Extent;
+        ComPtr<IUnknown> Triangle;
         ComPtr<IUnknown> Seed[3];
         ComPtr<IUnknown> Collect[3];
         ComPtr<IUnknown> Stream[3];
@@ -56,15 +97,33 @@ namespace Yukari
             {
                 return nullptr;
             }
+            // Only resident programs bound every access by the current
+            // payload and copy just that prefix. Staging copies need the
+            // original dimensions, as do host uploads and native atomics.
+            ComputeTarget* Larger = nullptr;
             for (auto& Item : this->Outputs)
             {
-                if (Item.Bytes == Bytes &&
-                    Item.Lanes == Lanes &&
-                    Item.Resident == Resident &&
-                    Item.Flag == Flag)
+                if (Item.Lanes != Lanes ||
+                    Item.Resident != Resident ||
+                    Item.Flag != Flag)
+                {
+                    continue;
+                }
+                if (Item.Bytes == Bytes)
                 {
                     return &Item;
                 }
+                if (Resident &&
+                    Item.Bytes > Bytes &&
+                    Item.Resource &&
+                    (!Larger || Item.Bytes < Larger->Bytes))
+                {
+                    Larger = &Item;
+                }
+            }
+            if (Larger)
+            {
+                return Larger;
             }
             auto& Slot = this->Outputs[this->Next];
             this->Next = (this->Next + 1) % ARRAYSIZE(this->Outputs);

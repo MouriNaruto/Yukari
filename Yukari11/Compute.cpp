@@ -265,9 +265,6 @@ void main(uint3 Id : SV_DispatchThreadID)
     {
         Context->CSSetShader(static_cast<ID3D11ComputeShader*>(Shader),
             nullptr, 0);
-        GridConstants Extent = {};
-        Extent.Info.Groups[0] = Words;
-        Context->UpdateSubresource(Grid, 0, nullptr, &Extent, 0, 0);
         Context->CSSetConstantBuffers(0, 1, &Grid);
         Context->CSSetShaderResources(0, 1, Source.Read.GetAddressOf());
         Context->CSSetUnorderedAccessViews(0, 1, Target.View.GetAddressOf(),
@@ -382,9 +379,38 @@ namespace
             Commands->RSSetViewports(1, &Region);
         }
 
+        static HRESULT CreateCounter(
+            _In_ Device* Object,
+            _Out_ Query** Counter)
+        {
+            D3D11_QUERY_DESC Info = {};
+            Info.Query = D3D11_QUERY_PIPELINE_STATISTICS;
+            return Object->CreateQuery(&Info, Counter);
+        }
+
         static void Begin(Context* Commands, Query* Counter)
         {
             Commands->Begin(Counter);
+        }
+
+        static void End(
+            _In_ Context* Commands,
+            _In_ Query* Counter)
+        {
+            Commands->End(Counter);
+        }
+
+        static VkResult ReadCounter(
+            Yukari::NativeDevice const& Native,
+            _In_ Query* Counter,
+            Statistics& Actual)
+        {
+            return ::FinishQuery(
+                Native,
+                Counter,
+                &Actual,
+                sizeof(Actual),
+                true);
         }
 
         static VkResult Finish(
@@ -633,7 +659,7 @@ VkResult Yukari::DispatchWindow(
         {
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         }
-        Context->UpdateSubresource(Push.Get(), 0, nullptr, Bindings.Push, 0, 0);
+        Workspace.Push.Update<PushBytes>(Context, Push.Get(), Bindings.Push);
     }
     ComPtr<ID3D11Buffer> Grid;
     if (FAILED(Points::Constants<PointApi>(Device.Get(),
@@ -641,8 +667,25 @@ VkResult Yukari::DispatchWindow(
     {
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
+    ComPtr<ID3D11Buffer> Extent;
     if (Pipeline.Lanes > 1)
     {
+        // Both passes use the same count. Keep it separate from b0 of
+        // the application dispatch so none of the three needs restoring.
+        UINT Dimensions[4] = {};
+        Dimensions[0] = Output.Bytes / 4;
+        if (FAILED(Points::Constants<PointApi>(
+            Device.Get(),
+            Workspace.Extent,
+            sizeof(Dimensions),
+            Extent)))
+        {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        Workspace.Extent.Update<sizeof(Dimensions)>(
+            Context,
+            Extent.Get(),
+            Dimensions);
         StorageSpan Span;
         Span.Bytes = Output.Bytes * Pipeline.Lanes;
         auto& Saved = Workspace.Expanded;
@@ -678,19 +721,24 @@ VkResult Yukari::DispatchWindow(
         {
             Cache->Read = Target.Read;
         }
-        ::Convert(Context, Pipeline.Expand.Get(), Grid.Get(),
+        ::Convert(Context, Pipeline.Expand.Get(), Extent.Get(),
             Target, Expanded, Output.Bytes / 4);
     }
-    for (UINT N = 0; N < Pipeline.InputCount; ++N)
+    if (Pipeline.InputCount)
     {
-        for (UINT Page = 0; Page < Inputs[N].Count; ++Page)
+        ID3D11ShaderResourceView* Sources[StorageSlots] = {};
+        for (UINT N = 0; N < Pipeline.InputCount; ++N)
         {
-            auto Slot = Page ? PageSlot(N, Page) : N;
-            Context->CSSetShaderResources(
-                Slot,
-                1,
-                Inputs[N].Views[Page].GetAddressOf());
+            Sources[N] = Inputs[N].Views[0].Get();
+            for (UINT Page = 1; Page < Inputs[N].Count; ++Page)
+            {
+                Context->CSSetShaderResources(
+                    PageSlot(N, Page),
+                    1,
+                    Inputs[N].Views[Page].GetAddressOf());
+            }
         }
+        Context->CSSetShaderResources(0, Pipeline.InputCount, Sources);
     }
     for (UINT N = 0; N < Pipeline.SampleCount; ++N)
     {
@@ -710,16 +758,16 @@ VkResult Yukari::DispatchWindow(
             Bindings.Samplers[N].Get());
         Context->CSSetSamplers(N, 1, &State);
     }
+    ID3D11Buffer* Constants[PushSlot + 1] = {};
+    Constants[0] = Grid.Get();
     for (UINT N = 0; N < Pipeline.UniformCount; ++N)
     {
-        auto Buffer = static_cast<ID3D11Buffer*>(Bindings.Uniforms[N].Get());
-        Context->CSSetConstantBuffers(FirstUniform + N, 1, &Buffer);
+        Constants[FirstUniform + N] = static_cast<ID3D11Buffer*>(
+            Bindings.Uniforms[N].Get());
     }
-    Context->CSSetConstantBuffers(0, 1, Grid.GetAddressOf());
-    if (Push)
-    {
-        Context->CSSetConstantBuffers(PushSlot, 1, Push.GetAddressOf());
-    }
+    Constants[PushSlot] = Push.Get();
+    UINT SlotsUsed = Push ? PushSlot + 1 : FirstUniform + Pipeline.UniformCount;
+    Context->CSSetConstantBuffers(0, SlotsUsed, Constants);
     if (Pipeline.CheckpointWords)
     {
         StorageSpan Span;
@@ -786,8 +834,10 @@ VkResult Yukari::DispatchWindow(
             Parameters.Base[1] = Y;
             Parameters.Base[2] = Plane + Bindings.Base.Z;
             Parameters.Base[3] = Bindings.Base.Y;
-            Context->UpdateSubresource(Grid.Get(), 0, nullptr, &Parameters,
-                0, 0);
+            Workspace.Grid.Update<sizeof(Parameters)>(
+                Context,
+                Grid.Get(),
+                &Parameters);
             UINT Rows = NativeZ ? Y : Y * Planes;
             UINT Depth = NativeZ ? Planes : 1;
             Context->Dispatch(Count * Stripes, Rows, Depth);
@@ -843,7 +893,7 @@ VkResult Yukari::DispatchWindow(
     }
     if (Pipeline.Lanes > 1)
     {
-        ::Convert(Context, Pipeline.Pack.Get(), Grid.Get(),
+        ::Convert(Context, Pipeline.Pack.Get(), Extent.Get(),
             Expanded, Target, Output.Bytes / 4);
         Trace("D3D11 packed GPU conversion lanes=%u", Pipeline.Lanes);
     }
@@ -959,7 +1009,8 @@ VkResult Yukari::Complete(
     auto Event = static_cast<ID3D11Query*>(Native.Event.Get());
     BOOL Finished = FALSE;
     if (::FinishQuery(Native, Event, &Finished, sizeof(Finished), Submitted) !=
-        VK_SUCCESS || !Finished)
+        VK_SUCCESS || !Finished ||
+        Points::Retire<PointApi>(Native) != VK_SUCCESS)
     {
         return VK_ERROR_DEVICE_LOST;
     }

@@ -9,6 +9,94 @@ namespace Yukari.Tests
 {
     internal sealed partial class Evidence
     {
+        // Local scatters can finish together. Match slots in issue order
+        // and require every individual result before the covering event.
+        private void CheckPointStatistics()
+        {
+            if (!Text.Contains(" pending=") &&
+                !Text.Contains("Point statistics"))
+            {
+                return;
+            }
+            var Invocations = new string[64];
+            var Bounds = new int[64];
+            int Pending = 0;
+            int Read = 0;
+            int Draws = 0;
+            int Queued = 0;
+            string Draw = @"DrawInstanced groups=\d+,\d+,\d+ " +
+                @"expected=([1-9]\d*) ";
+            string Queue = Draw + @"pending=(\d+) bound=([1-9]\d*) " +
+                @"draws=[1-9]\d*" + End;
+            string Result = @"Point statistics slot=(\d+) " +
+                @"VSInvocations=(\d+) GSInvocations=(\d+) " +
+                @"PSInvocations=(\d+) points=(\d+)" + End;
+            foreach (Match Line in All("(DrawInstanced |Point statistics |" +
+                Event + "|" + Submit + @")[^\r\n]*"))
+            {
+                string Step = Line.Groups[1].Value;
+                if (Step == "DrawInstanced ")
+                {
+                    Check(Read == 0, "Draw inside counter retirement.");
+                    ++Draws;
+                    var Item = Regex.Match(Line.Value, Prefix + Queue);
+                    if (!Item.Success)
+                    {
+                        Check(Regex.IsMatch(Line.Value, Prefix + Draw +
+                            @"VSInvocations=\1 PSInvocations=\d+ " +
+                            @"draws=[1-9]\d*" + End), "Malformed point draw.");
+                        continue;
+                    }
+                    Check(Points && Pending < Invocations.Length &&
+                        Number(Item, 2) == Pending && Number(Item, 3) <= 204,
+                        "Unexpected point counter slot or vertex bound.");
+                    ++Queued;
+                    Invocations[Pending] = Item.Groups[1].Value;
+                    Bounds[Pending++] = Number(Item, 3);
+                }
+                else if (Step == "Point statistics ")
+                {
+                    var Item = Regex.Match(Line.Value, Prefix + Result);
+                    Check(Item.Success && Read < Pending &&
+                        Number(Item, 1) == Read &&
+                        Item.Groups[2].Value == Invocations[Read] &&
+                        Item.Groups[3].Value == Invocations[Read] &&
+                        ulong.TryParse(Item.Groups[5].Value, out ulong Count) &&
+                        ulong.TryParse(Invocations[Read], out ulong Expected) &&
+                        Count <= (decimal)Expected * Bounds[Read] &&
+                        (Count == 0 || Item.Groups[4].Value != "0"),
+                        "Invalid deferred point statistics.");
+                    ++Read;
+                }
+                else if (Step == Event)
+                {
+                    Check(Read == Pending && Line.Value.EndsWith(Event,
+                        StringComparison.Ordinal), "Missing point counters.");
+                    Read = Pending = 0;
+                }
+                else
+                {
+                    Check(Pending == 0, "Point work outlived submission.");
+                }
+            }
+            Check(Pending == 0 && Draws == VertexDispatches,
+                "Incomplete point batch.");
+            var Outputs = All(Queue + Next + Prefix +
+                @"Point stream lanes=[124] bytes=(?<Bytes>[1-9]\d*)" +
+                "(?:" + Next + Prefix + Api +
+                @" CopySubresourceRegion bytes=(?<Part>[1-9]\d*))+" +
+                Next + Prefix + @"Compute resident output offset=\d+ " +
+                @"bytes=\k<Bytes> windows=1" + End);
+            Check(Outputs.Count == Queued, "Missing local point output.");
+            foreach (Match Output in Outputs)
+            {
+                long Bytes = Output.Groups["Part"].Captures.Cast<Capture>()
+                    .Sum(Part => long.Parse(Part.Value));
+                Check(Bytes == long.Parse(Output.Groups["Bytes"].Value),
+                    "Incorrect local point copy length.");
+            }
+        }
+
         private void CheckWork()
         {
             if (Starts("pipeline.monolithic.creation_cache_control." +
@@ -43,6 +131,7 @@ namespace Yukari.Tests
                         "Missing device index output or verification copy.");
                 }
             }
+            CheckPointStatistics();
             foreach (Match Draw in All(@"DrawInstanced groups=\d+,\d+,\d+ " +
                 @"expected=(\d+) VSInvocations=(\d+)"))
             {

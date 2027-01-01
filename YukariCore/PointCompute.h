@@ -176,7 +176,8 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
         {
             UINT ElementBytes = 4 / Pipeline.Lanes;
             Grid.Words = Output.Bytes / ElementBytes;
-            UINT Elements = Grid.Words + (Pipeline.ScatterLimit ? 1 : 0);
+            bool Flag = Pipeline.ScatterLimit && !Pipeline.PointBound;
+            UINT Elements = Grid.Words + (Flag ? 1 : 0);
             Grid.Width = std::min(Elements, PointExtent);
             Grid.Height = (Elements + Grid.Width - 1) / Grid.Width;
             if (Grid.Height > PointExtent)
@@ -190,7 +191,7 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                     Output.Bytes,
                     Pipeline.Lanes,
                     Output.Resident,
-                    Pipeline.ScatterLimit != 0);
+                    Flag);
             }
             if (Cache && Cache->Resource)
             {
@@ -229,8 +230,15 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                 {
                     return Status;
                 }
-                return InitializeTarget<Api>(Native, Device, Context,
-                    Pipeline, Output, this->Target.Get());
+                return InitializeTarget<Api>(
+                    Native,
+                    Device,
+                    Context,
+                    Pipeline.Lanes,
+                    Grid.Width,
+                    Grid.Height,
+                    Output,
+                    this->Target.Get());
             }
             if (!Window.Overwrite)
             {
@@ -282,7 +290,8 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
                 Info.Height = 1;
             }
             if (SUCCEEDED(Result) &&
-                (!Output.Resident || Pipeline.ScatterLimit))
+                (!Output.Resident ||
+                    (Pipeline.ScatterLimit && !Pipeline.PointBound)))
             {
                 if (Pipeline.CheckpointWords)
                 {
@@ -334,6 +343,38 @@ float4 YukariInvoke(uint Vertex : SV_VertexID,
             }
         }
     };
+
+    // The event follows the draws, their stream outputs and the copies.
+    // Check each real counter before the caller can map or signal anything.
+    template<class Api>
+    VkResult Retire(NativeDevice const& Native)
+    {
+        auto& Workspace = Native.Workspace;
+        for (uint32_t N = 0; N < Workspace.Pending; ++N)
+        {
+            auto const& Item = Workspace.Counters[N];
+            auto Query = static_cast<typename Api::Query*>(Item.Query.Get());
+            typename Api::Statistics Actual = {};
+            if (Api::ReadCounter(Native, Query, Actual) != VK_SUCCESS ||
+                Actual.VSInvocations != Item.Invocations ||
+                Actual.GSInvocations != Item.Invocations ||
+                (Item.Invocations <= UINT64_MAX / Item.Bound &&
+                    Actual.GSPrimitives > Item.Invocations * Item.Bound))
+            {
+                return VK_ERROR_DEVICE_LOST;
+            }
+            Trace(
+                "Point statistics slot=%u VSInvocations=%llu "
+                "GSInvocations=%llu PSInvocations=%llu points=%llu",
+                N,
+                Actual.VSInvocations,
+                Actual.GSInvocations,
+                Actual.PSInvocations,
+                Actual.GSPrimitives);
+        }
+        Workspace.Pending = 0;
+        return VK_SUCCESS;
+    }
 
     template<class Api>
     VkResult Create(ComputeCompiler const& Compiler, char const* Source,
@@ -517,7 +558,7 @@ VkResult Yukari::Points::Dispatch(
         {
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         }
-        Context->UpdateSubresource(Push.Get(), 0, nullptr, Bindings.Push, 0, 0);
+        Workspace.Push.Update<PushBytes>(Context, Push.Get(), Bindings.Push);
     }
     UINT64 Groups = static_cast<UINT64>(X) * Y * Z;
     UINT BatchSize = BatchInvocations / (Invocations * Pipeline.StreamParts);
@@ -529,6 +570,42 @@ VkResult Yukari::Points::Dispatch(
         if (Result != VK_SUCCESS)
         {
             return Result;
+        }
+    }
+    // Only independent single-window local results have no host decision
+    // between the scatter and its consumer. Use the ordinary counter for
+    // synchronous draws, or lend it to an empty batch under memory pressure.
+    bool Queue = Window.Result && Pipeline.PointBound && !Window.Multiple;
+    auto Pending = Workspace.Pending;
+    auto& Counters = Workspace.Counters;
+    if (Queue && Pending < ARRAYSIZE(Counters))
+    {
+        auto& Slot = Counters[Pending].Query;
+        if (!Slot)
+        {
+            ComPtr<typename Api::Query> Extra;
+            if (SUCCEEDED(Api::CreateCounter(Device.Get(), &Extra)))
+            {
+                Slot = Extra;
+            }
+        }
+        if (Slot)
+        {
+            Query = static_cast<typename Api::Query*>(Slot.Get());
+        }
+    }
+    if (Pending &&
+        Query == Native.Statistics.Get() &&
+        (Queue || Counters[0].Query == Native.Statistics))
+    {
+        if (Complete(Native) != VK_SUCCESS)
+        {
+            Context->ClearState();
+            return VK_ERROR_DEVICE_LOST;
+        }
+        if (Queue)
+        {
+            Query = static_cast<typename Api::Query*>(Counters[0].Query.Get());
         }
     }
     UINT ElementBytes = 4 / Pipeline.Lanes;
@@ -573,7 +650,7 @@ VkResult Yukari::Points::Dispatch(
     UINT Pass = 0;
     for (;;)
     {
-        if (Pipeline.ScatterLimit)
+        if (Pipeline.ScatterLimit && !Pipeline.PointBound)
         {
             UINT Column = Grid.Words % Grid.Width;
             UINT Row = Grid.Words / Grid.Width;
@@ -598,21 +675,24 @@ VkResult Yukari::Points::Dispatch(
         Context->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
         Api::Bind(Context, Pipeline.Shader.Get(),
             Pipeline.Geometry.Get(), Pipeline.PixelShader.Get());
-        Context->VSSetConstantBuffers(0, 1, &GridBuffer);
-        Context->VSSetConstantBuffers(PushSlot, 1, Push.GetAddressOf());
+        // A scatter's pass-through VS consumes only vertex and instance
+        // IDs. Bind the grid, uniforms and push data to the worker alone.
+        BufferType* Constants[PushSlot + 1] = {};
+        Constants[0] = GridBuffer;
         for (UINT N = 0; N < Pipeline.UniformCount; ++N)
         {
-            auto Buffer = static_cast<BufferType*>(Bindings.Uniforms[N].Get());
-            Context->VSSetConstantBuffers(FirstUniform + N, 1, &Buffer);
-            if (Pipeline.Geometry)
-            {
-                Context->GSSetConstantBuffers(FirstUniform + N, 1, &Buffer);
-            }
+            Constants[FirstUniform + N] = static_cast<BufferType*>(
+                Bindings.Uniforms[N].Get());
         }
+        Constants[PushSlot] = Push.Get();
+        UINT Slots = Push ? PushSlot + 1 : FirstUniform + Pipeline.UniformCount;
         if (Pipeline.Geometry)
         {
-            Context->GSSetConstantBuffers(0, 1, &GridBuffer);
-            Context->GSSetConstantBuffers(PushSlot, 1, Push.GetAddressOf());
+            Context->GSSetConstantBuffers(0, Slots, Constants);
+        }
+        else
+        {
+            Context->VSSetConstantBuffers(0, Slots, Constants);
         }
         auto BindView = [&](UINT Slot, ViewType* View)
         {
@@ -625,12 +705,24 @@ VkResult Yukari::Points::Dispatch(
                 Context->VSSetShaderResources(Slot, 1, &View);
             }
         };
-        for (UINT N = 0; N < Pipeline.InputCount; ++N)
+        if (Pipeline.InputCount)
         {
-            BindView(N, Inputs[N].Views[0].Get());
-            for (UINT Page = 1; Page < Inputs[N].Count; ++Page)
+            ViewType* Views[StorageSlots] = {};
+            for (UINT N = 0; N < Pipeline.InputCount; ++N)
             {
-                BindView(PageSlot(N, Page), Inputs[N].Views[Page].Get());
+                Views[N] = Inputs[N].Views[0].Get();
+                for (UINT Page = 1; Page < Inputs[N].Count; ++Page)
+                {
+                    BindView(PageSlot(N, Page), Inputs[N].Views[Page].Get());
+                }
+            }
+            if (Pipeline.Geometry)
+            {
+                Context->GSSetShaderResources(0, Pipeline.InputCount, Views);
+            }
+            else
+            {
+                Context->VSSetShaderResources(0, Pipeline.InputCount, Views);
             }
         }
         for (UINT N = 0; N < Pipeline.SampleCount; ++N)
@@ -668,7 +760,7 @@ VkResult Yukari::Points::Dispatch(
             Grid.FirstY = static_cast<UINT>((First / X) % Y);
             Grid.FirstZ = static_cast<UINT>(First / X / Y);
             Grid.Instances = Count;
-            Context->UpdateSubresource(GridBuffer, 0, nullptr, &Grid, 0, 0);
+            Workspace.Grid.Update<sizeof(Grid)>(Context, GridBuffer, &Grid);
             Context->DrawInstanced(Threads * Streams, Count, 0, 0);
             ++Draws;
             First += Count;
@@ -686,6 +778,35 @@ VkResult Yukari::Points::Dispatch(
                     nullptr);
                 First = 0;
             }
+        }
+        UINT64 Expected = Groups * Threads * Streams * Steps;
+        if (Queue)
+        {
+            Api::End(Context, Query);
+            auto Slot = Workspace.Pending++;
+            auto& Counter = Workspace.Counters[Slot];
+            Counter.Query = Query;
+            Counter.Invocations = Expected;
+            Counter.Bound = Pipeline.PointBound;
+            Trace(
+                "DrawInstanced groups=%u,%u,%u expected=%llu "
+                "pending=%u bound=%u draws=%llu",
+                X,
+                Y,
+                Z,
+                Expected,
+                Slot,
+                Counter.Bound,
+                Draws);
+            Context->OMSetRenderTargets(0, nullptr, nullptr);
+            CollectTarget<Api>(
+                Native,
+                Context,
+                Pipeline.Lanes,
+                Target.Read.Get(),
+                Target.Stream.Get(),
+                Window);
+            return VK_SUCCESS;
         }
         Context->ClearState();
         // Submit the staging copy with the statistics query, rather than
@@ -712,7 +833,6 @@ VkResult Yukari::Points::Dispatch(
         typename Api::Statistics Actual = {};
         auto Status = Api::Finish(
             Native, Query, Actual, Target.Staging != nullptr);
-        UINT64 Expected = Groups * Threads * Streams * Steps;
         Trace("DrawInstanced groups=%u,%u,%u expected=%llu VSInvocations=%llu "
             "PSInvocations=%llu draws=%llu", X, Y, Z, Expected,
             Actual.VSInvocations, Actual.PSInvocations, Draws);
@@ -725,7 +845,7 @@ VkResult Yukari::Points::Dispatch(
         {
             return VK_SUCCESS;
         }
-        if (Window.Result && !Pipeline.ScatterLimit)
+        if (Window.Result && !Target.Staging)
         {
             CollectTarget<Api>(Native, Context, Pipeline.Lanes,
                 Target.Read.Get(), Target.Stream.Get(), Window);
@@ -743,13 +863,18 @@ VkResult Yukari::Points::Dispatch(
         auto Data = static_cast<uint8_t*>(Map.pData);
         if (Pipeline.ScatterLimit)
         {
-            auto Flag = Window.Result ? Data : Data +
-                (Grid.Words / Grid.Width) * Map.RowPitch +
-                (Grid.Words % Grid.Width) * ElementBytes;
+            UINT More = 0;
+            if (!Pipeline.PointBound)
+            {
+                auto Flag = Window.Result ? Data : Data +
+                    (Grid.Words / Grid.Width) * Map.RowPitch +
+                    (Grid.Words % Grid.Width) * ElementBytes;
+                More = *Flag;
+            }
             Trace("%s scatter GSInvocations=%llu points=%llu skip=%u "
                 "more=%u", Backend.Name, Actual.GSInvocations,
-                Actual.GSPrimitives, Grid.Skip, *Flag);
-            if (*Flag)
+                Actual.GSPrimitives, Grid.Skip, More);
+            if (More)
             {
                 Api::Unmap(Context, Target.Staging.Get());
                 if (Pipeline.CheckpointWords || Grid.Skip >= 65536)

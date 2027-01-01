@@ -58,6 +58,7 @@ namespace Yukari
 
     struct CachedShader;
     struct ComputeTemplate;
+    struct ComputeTranslation;
 
     // A Vulkan allocator may immediately reuse a destroyed handle's address.
     inline uint64_t NewCacheIdentity()
@@ -237,8 +238,8 @@ namespace Yukari
         bool Readable = false;
     };
 
-    // One view per native part, shared by all buffer aliases. Only the
-    // submission owner may replace the view or reset its write watch.
+    // Buffer aliases share allocation-relative views. Mapped parts get
+    // one view each. Only the submission owner may reset a write watch.
     struct ResidentInput
     {
         ComPtr<IUnknown> View;
@@ -560,6 +561,8 @@ struct VkDevice_T
     std::mutex ComputeMutex;
     Yukari::ComputePrograms Programs;
     std::shared_ptr<Yukari::ComputeTemplate> LastCompute;
+    std::shared_ptr<Yukari::ComputeTranslation> Translations[128];
+    uint32_t NextTranslation = 0;
     std::mutex CacheMutex;
     uint64_t FirstTicket = 1;
     uint64_t NextTicket = 0;
@@ -922,6 +925,7 @@ struct VkPipeline_T : Yukari::StageMap
     Yukari::ResourceSlot Aliases[Yukari::StorageSlots];
     uint32_t Lanes = 1;
     uint32_t ScatterLimit = 0;
+    uint32_t PointBound = 0;
     bool SliceLanes = false;
     uint32_t StreamParts = 1;
     Yukari::ComPtr<IUnknown> Geometry;
@@ -1066,7 +1070,9 @@ namespace Yukari
                     }
                 }
             }
-            if (Elapsed < milliseconds(2))
+            // Without a DXGI event a one-millisecond sleep may cost a
+            // full scheduler tick. Yield a little longer for short batches.
+            if (Elapsed < milliseconds(4))
             {
                 ::SwitchToThread();
             }

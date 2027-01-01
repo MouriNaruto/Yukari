@@ -95,9 +95,37 @@ namespace Yukari
             return false;
         }
         auto Resource = static_cast<typename Api::Buffer*>(Part.Resource.Get());
-        auto& Cached = Memory.Inputs[Offset / PartBytes];
-        bool Match = Cached.View && Cached.Offset == Offset &&
-            Cached.Bytes == Span.Bytes && Cached.Format == Description.Format;
+        auto Matches = [&](ResidentInput const& Candidate)
+        {
+            return Candidate.View && Candidate.Offset == Offset &&
+                Candidate.Bytes == Span.Bytes &&
+                Candidate.Format == Description.Format;
+        };
+        auto Index = Offset / PartBytes;
+        // Device-local views borrow live GPU bytes. For a single part the
+        // other slots can retain distinct suballocations or element widths.
+        // Mapped allocations must keep exactly one write watch per part.
+        if (!Memory.HostVisible && Memory.Size <= PartBytes)
+        {
+            while (Index + 1 < BufferParts &&
+                Memory.Inputs[Index].View &&
+                !Matches(Memory.Inputs[Index]))
+            {
+                ++Index;
+            }
+            if (Index)
+            {
+                auto Selected = std::move(Memory.Inputs[Index]);
+                while (Index)
+                {
+                    Memory.Inputs[Index] = std::move(Memory.Inputs[Index - 1]);
+                    --Index;
+                }
+                Memory.Inputs[0] = std::move(Selected);
+            }
+        }
+        auto& Cached = Memory.Inputs[Index];
+        bool Match = Matches(Cached);
         ComPtr<typename Api::View> View;
         if (Match)
         {

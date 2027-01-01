@@ -64,7 +64,9 @@ namespace Yukari
         {
             return false;
         }
-        Source.insert(0, "#define YUKARI_LIMIT " +
+        static_assert(PointExtent == 8192);
+        Source.insert(0, "#define YUKARI_BOUND " +
+            std::to_string(Pipeline.PointBound) + "\n#define YUKARI_LIMIT " +
             std::to_string(Pipeline.ScatterLimit) + R"(
 struct YukariPoint
 {
@@ -77,6 +79,7 @@ void YukariEmit(inout PointStream<YukariPoint> Stream, uint Index, uint Bits)
 {
     Index -= YukariFirstElement;
     if (Index >= YukariElements) return;
+#if !YUKARI_BOUND
     uint Slot = YukariOrdinal++ - YukariSkip;
     if (Slot > YUKARI_LIMIT) return;
     if (Slot == YUKARI_LIMIT)
@@ -88,7 +91,9 @@ void YukariEmit(inout PointStream<YukariPoint> Stream, uint Index, uint Bits)
         Index = YukariElements;
         Bits = 1u;
     }
-    float2 Center = float2(Index % YukariWidth, Index / YukariWidth) + 0.5f;
+#endif
+    // Only a single row can be narrower than the full texture extent.
+    float2 Center = float2(Index % 8192u, Index / 8192u) + 0.5f;
     float2 Scale = float2(2.0f / YukariWidth, -2.0f / YukariHeight);
     YukariPoint Result;
     Result.Position = float4(Center * Scale + float2(-1, 1), 0.5f, 1.0f);
@@ -117,7 +122,11 @@ void YukariLane(inout PointStream<YukariPoint> Stream, uint Index, uint Bits)
     uint YukariFirstElement;
 )");
         Source += R"(
+#if YUKARI_BOUND
+[maxvertexcount(YUKARI_BOUND)]
+#else
 [maxvertexcount(YUKARI_LIMIT + 1)]
+#endif
 void main(point uint2 Location[1] : TEXCOORD0,
     inout PointStream<YukariPoint> Stream)
 {

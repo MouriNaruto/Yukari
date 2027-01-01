@@ -126,9 +126,39 @@ namespace
             Commands->RSSetViewports(1, &Region);
         }
 
+        static HRESULT CreateCounter(
+            _In_ Device* Object,
+            _Out_ Query** Counter)
+        {
+            D3D10_QUERY_DESC Info = {};
+            Info.Query = D3D10_QUERY_PIPELINE_STATISTICS;
+            return Object->CreateQuery(&Info, Counter);
+        }
+
         static void Begin(Context*, Query* Counter)
         {
             Counter->Begin();
+        }
+
+        static void End(
+            _In_ Context* Commands,
+            _In_ Query* Counter)
+        {
+            UNREFERENCED_PARAMETER(Commands);
+            Counter->End();
+        }
+
+        static VkResult ReadCounter(
+            Yukari::NativeDevice const& Native,
+            _In_ Query* Counter,
+            Statistics& Actual)
+        {
+            return ::WaitForQuery(
+                static_cast<Device*>(Native.Commands.Get()),
+                Counter,
+                &Actual,
+                sizeof(Actual),
+                true);
         }
 
         static VkResult Finish(
@@ -227,7 +257,8 @@ VkResult Yukari::Complete(
     }
     BOOL Finished = FALSE;
     if (::WaitForQuery(Device, Event, &Finished, sizeof(Finished), Submitted) !=
-        VK_SUCCESS || !Finished)
+        VK_SUCCESS || !Finished ||
+        Points::Retire<PointApi>(Native) != VK_SUCCESS)
     {
         return VK_ERROR_DEVICE_LOST;
     }

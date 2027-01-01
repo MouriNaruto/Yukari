@@ -1354,6 +1354,82 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyPipelineLayout(
         pAllocator);
 }
 
+// A translation owns only source and pre-compilation metadata. The current
+// pipeline still needs its own cache lookup, reflection and native objects.
+struct Yukari::ComputeTranslation
+{
+    static constexpr size_t Budget = 64 * 1024;
+    std::vector<uint32_t> Module;
+    std::string Entry;
+    std::string Source;
+    VkPipeline_T Program;
+
+    struct Inputs
+    {
+        uint32_t Count = 0;
+        ResourceSlot Slots[BindingCount];
+        uint32_t Constants = 0;
+        uint32_t Ids[32] = {};
+        uint32_t Bits[32] = {};
+
+        bool Set(
+            VkSpecializationInfo const& Info,
+            ResourceSlot const* Resources,
+            uint32_t Buffers)
+        {
+            if (!Info.mapEntryCount ||
+                Info.mapEntryCount > ARRAYSIZE(this->Ids))
+            {
+                return false;
+            }
+            this->Count = Buffers;
+            std::copy_n(Resources, Buffers, this->Slots);
+            this->Constants = Info.mapEntryCount;
+            auto Data = static_cast<uint8_t const*>(Info.pData);
+            for (uint32_t I = 0; I < this->Constants; ++I)
+            {
+                auto const& Item = Info.pMapEntries[I];
+                if (!Data ||
+                    Item.size != sizeof(uint32_t) ||
+                    Item.offset > Info.dataSize ||
+                    Item.size > Info.dataSize - Item.offset)
+                {
+                    return false;
+                }
+                this->Ids[I] = Item.constantID;
+                ::memcpy(&this->Bits[I], Data + Item.offset, Item.size);
+            }
+            return true;
+        }
+
+        bool Matches(Inputs const& Other) const
+        {
+            auto Bytes = this->Constants * sizeof(uint32_t);
+            if (this->Count != Other.Count ||
+                this->Constants != Other.Constants ||
+                ::memcmp(this->Ids, Other.Ids, Bytes) ||
+                ::memcmp(this->Bits, Other.Bits, Bytes))
+            {
+                return false;
+            }
+            for (uint32_t I = 0; I < this->Count; ++I)
+            {
+                auto const& A = this->Slots[I];
+                auto const& B = Other.Slots[I];
+                if (A.Set != B.Set ||
+                    A.Binding != B.Binding ||
+                    A.Element != B.Element ||
+                    A.Half != B.Half)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+    };
+    Inputs Key;
+};
+
 namespace
 {
     // Cross defines callees before their callers. Thread the GS stream
@@ -1415,6 +1491,67 @@ namespace
             }
             Yukari::Trace("SM4 geometry stream parameter forwarded");
         }
+    }
+
+    // Count the scalar points produced by LowerWrites, not buffer bytes.
+    // Count both sides of every selection. A helper can be called many
+    // times, and a store on a back edge needs the continuation protocol.
+    uint32_t CountPoints(
+        std::string const& Source,
+        uint32_t Lanes)
+    {
+        auto Main = Source.find("void comp_main()");
+        if (Main == std::string::npos ||
+            Source.find("PointStream<") != std::string::npos ||
+            Source.find("YukariCheckpoint(") != std::string::npos ||
+            Source.find("YukariRejectJournal(") != std::string::npos)
+        {
+            return 0;
+        }
+        // The output signature contains a position and one scalar value.
+        constexpr uint32_t Limit = 1024 / 5;
+        uint32_t Total = 0;
+        for (auto Name : { "YukariLane(", "YukariHalfLane(",
+            "YukariOutput.Store" })
+        {
+            auto Start = Source.find(Name);
+            if (Start == std::string::npos)
+            {
+                continue;
+            }
+            if (Start < Main ||
+                Yukari::GroupPhases::RepeatedStore(Source, Name))
+            {
+                return 0;
+            }
+            auto Length = ::strlen(Name);
+            bool Store = !::strcmp(Name, "YukariOutput.Store");
+            bool SplitHalf = Lanes != 2 && !::strcmp(Name, "YukariHalfLane(");
+            while (Start != std::string::npos)
+            {
+                Start += Length;
+                uint32_t Points = SplitHalf ? 2u : 1u;
+                if (Store)
+                {
+                    Points = Lanes;
+                    if (Source[Start] >= '2' && Source[Start] <= '4')
+                    {
+                        Points *= Source[Start++] - '0';
+                    }
+                    if (Source[Start] != '(')
+                    {
+                        return 0;
+                    }
+                }
+                Total += Points;
+                if (Total > Limit)
+                {
+                    return 0;
+                }
+                Start = Source.find(Name, Start);
+            }
+        }
+        return Total;
     }
 
     // Cross normally consumes a complete cbuffer for NumWorkgroups. Move
@@ -2026,6 +2163,56 @@ namespace
             Pipeline.CanStripe = Independent && !Point && !Private &&
                 Pipeline.LocalSizeX * Pipeline.LocalSizeY *
                     Pipeline.LocalSizeZ > 128;
+            // Compare resolved descriptor indices after validating this
+            // layout and applying every specialization. Never reuse the
+            // originating module handle, capture number or native cache.
+            using Yukari::ComputeTranslation;
+            ComputeTranslation::Inputs Key;
+            constexpr size_t Limit = ComputeTranslation::Budget /
+                sizeof(uint32_t);
+            bool Reusable = Independent &&
+                !Cooperative &&
+                !Native &&
+                !TryPhases &&
+                !Pipeline.Paired &&
+                !Pipeline.IndependentTile &&
+                !Pipeline.SampleCount &&
+                !Pipeline.SamplerCount &&
+                !Pipeline.UniformCount &&
+                Buffers &&
+                Buffers == Count &&
+                !Stage.pNext &&
+                !Info.pNext &&
+                !Info.flags &&
+                Stage.pSpecializationInfo &&
+                Module->WordCount <= Limit &&
+                ::strnlen_s(Stage.pName, 257) <= 256 &&
+                Key.Set(*Stage.pSpecializationInfo, Slots, Buffers);
+            if (Reusable)
+            {
+                std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
+                for (auto const& Item : Device->Translations)
+                {
+                    if (Item &&
+                        Item->Module.size() == Module->WordCount &&
+                        Item->Entry == Stage.pName &&
+                        Item->Key.Matches(Key) &&
+                        !::memcmp(
+                            Item->Module.data(),
+                            Module->Words(),
+                            Module->WordCount * sizeof(uint32_t)))
+                    {
+                        Pipeline = Item->Program;
+                        Pipeline.CaptureIndex = Module->CaptureIndex;
+                        Yukari::Trace("Compute translation reused");
+                        return Yukari::CreateComputeShader(
+                            { Device, Cache, CachedOnly },
+                            Item->Source.data(),
+                            Item->Source.size(),
+                            Pipeline);
+                    }
+                }
+            }
             bool Phases = !Native && !Subgroups && !Independent && !Packed &&
                 Yukari::GroupPhases::Prepare(Compiler, Words.data(),
                     Words.size());
@@ -2458,27 +2645,61 @@ namespace
                     return VK_ERROR_FEATURE_NOT_PRESENT;
                 }
                 Pipeline.ScatterLimit = 96;
-                // Do not add slice selection to the common straight-line
-                // store path. Every lane there normally fits in one stream.
-                Pipeline.SliceLanes = Independent &&
-                    !Pipeline.Ordered && !Pipeline.GroupPhases &&
-                    !Pipeline.WordImages && !Pipeline.SampleCount &&
-                    (Yukari::GroupPhases::RepeatedStore(
-                        Source, "YukariOutput.Store") ||
-                        Yukari::GroupPhases::RepeatedStore(
-                            Source, "YukariHalfLane("));
+                if (Independent &&
+                    !Pipeline.Ordered &&
+                    !Pipeline.GroupPhases &&
+                    !Pipeline.WordImages &&
+                    !Pipeline.SampleCount)
+                {
+                    Pipeline.PointBound = ::CountPoints(Source, Pipeline.Lanes);
+                    Pipeline.SliceLanes = !Pipeline.PointBound &&
+                        (Yukari::GroupPhases::RepeatedStore(
+                            Source, "YukariOutput.Store") ||
+                            Yukari::GroupPhases::RepeatedStore(
+                                Source, "YukariHalfLane("));
+                }
             }
             ::UnrollSinglePassLoops(Source);
             Yukari::ExtendArithmetic(Source);
             Yukari::ScaleBinary(Source);
+            std::shared_ptr<ComputeTranslation> Translation;
+            if (Reusable &&
+                !Pipeline.Ordered &&
+                !Pipeline.GroupPhases &&
+                Source.size() <= ComputeTranslation::Budget -
+                    Module->WordCount * sizeof(uint32_t))
+            {
+                try
+                {
+                    Translation = std::make_shared<ComputeTranslation>();
+                    Translation->Module.assign(
+                        Module->Words(),
+                        Module->Words() + Module->WordCount);
+                    Translation->Source = Source;
+                    Translation->Entry = Stage.pName;
+                    Translation->Key = Key;
+                    Translation->Program = Pipeline;
+                }
+                catch (std::bad_alloc const&)
+                {
+                    Translation.reset();
+                }
+            }
             // Translation is independent. Protect native shader reuse and
             // publication as one operation, including the stream helper PS.
             std::lock_guard<std::mutex> Lock(Device->ComputeMutex);
-            return Yukari::CreateComputeShader(
+            auto Status = Yukari::CreateComputeShader(
                 { Device, Cache, CachedOnly },
                 Source.data(),
                 Source.size(),
                 Pipeline);
+            if (Status == VK_SUCCESS && Translation)
+            {
+                auto& Next = Device->NextTranslation;
+                Device->Translations[Next] = std::move(Translation);
+                Next = (Next + 1) % ARRAYSIZE(Device->Translations);
+            }
+            return Status;
         }
         catch (std::bad_alloc const&)
         {

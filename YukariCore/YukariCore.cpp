@@ -22,6 +22,39 @@ namespace
         return ::GetEnvironmentVariableW(L"YUKARI_DEBUG", Value, 2) == 1 &&
             Value[0] == L'1';
     }
+
+    // A different runtime can write to the same pipe during a single
+    // fprintf. Keep each record together without adding blank lines between
+    // commands. Identity records also terminate a partial loader line.
+    void WriteTrace(
+        char const* Format,
+        va_list Arguments,
+        bool Identity)
+    {
+        char Line[4160] = {};
+        auto Prefix = ::sprintf_s(Line, "\r\n[%s] ", Yukari::Backend.Name);
+        if (Prefix < 0 || Prefix > 60)
+        {
+            return;
+        }
+        ::_vsnprintf_s(Line + Prefix, 4096, _TRUNCATE, Format, Arguments);
+        int File = ::_fileno(stderr);
+        if (File >= 0)
+        {
+            auto Pipe = reinterpret_cast<HANDLE>(::_get_osfhandle(File));
+            if (::GetFileType(Pipe) == FILE_TYPE_PIPE)
+            {
+                auto Start = Identity ? Line : Line + 2;
+                auto Length = static_cast<DWORD>(::strlen(Start));
+                Start[Length++] = '\r';
+                Start[Length++] = '\n';
+                DWORD Written = 0;
+                ::WriteFile(Pipe, Start, Length, &Written, nullptr);
+                return;
+            }
+        }
+        ::fprintf(stderr, "%s\n", Line + 2);
+    }
 }
 
 HINSTANCE Yukari::GetModuleInstance()
@@ -37,12 +70,10 @@ void Yukari::Trace(
     {
         return;
     }
-    char Message[4096] = {};
     va_list Arguments;
     va_start(Arguments, Format);
-    ::_vsnprintf_s(Message, _TRUNCATE, Format, Arguments);
+    ::WriteTrace(Format, Arguments, false);
     va_end(Arguments);
-    ::fprintf(stderr, "[%s] %s\n", Backend.Name, Message);
 }
 
 // The loader writes its prefix, message and newline separately. During
@@ -57,31 +88,10 @@ void Yukari::TraceIdentity(
     {
         return;
     }
-    char Line[4160] = {};
-    auto Prefix = ::sprintf_s(Line, "\r\n[%s] ", Backend.Name);
-    if (Prefix < 0 || Prefix > 60)
-    {
-        return;
-    }
     va_list Arguments;
     va_start(Arguments, Format);
-    ::_vsnprintf_s(Line + Prefix, 4096, _TRUNCATE, Format, Arguments);
+    ::WriteTrace(Format, Arguments, true);
     va_end(Arguments);
-    int File = ::_fileno(stderr);
-    if (File >= 0)
-    {
-        auto Pipe = reinterpret_cast<HANDLE>(::_get_osfhandle(File));
-        if (::GetFileType(Pipe) == FILE_TYPE_PIPE)
-        {
-            auto Length = static_cast<DWORD>(::strlen(Line));
-            Line[Length++] = '\r';
-            Line[Length++] = '\n';
-            DWORD Written = 0;
-            ::WriteFile(Pipe, Line, Length, &Written, nullptr);
-            return;
-        }
-    }
-    ::fprintf(stderr, "%s\n", Line + 2);
 }
 
 void Yukari::TraceModule(

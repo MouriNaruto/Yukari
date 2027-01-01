@@ -75,7 +75,7 @@ struct Invocation
 struct RecordedCommand
 {
     CommandType Type = CommandType::Barrier;
-    bool ComputeDependency = false;
+    VkPipelineStageFlags Dependency = 0;
     RecordedCommand* Next = nullptr;
     VkPipeline_T* Pipeline = nullptr;
     VkBuffer_T* Indirect = nullptr;
@@ -95,6 +95,45 @@ struct RecordedCommand
     VkClearValue Clear = {};
     VkRect2D Area = {};
     uint32_t Slice = UINT32_MAX;
+
+    // After unbinding a local result, the immediate context orders its
+    // copies and consumers. Stop at host transfers, indirect parameters,
+    // other stages and every command that can signal or suspend a queue.
+    RecordedCommand* LocalDependencies(bool* Chain = nullptr)
+    {
+        auto Tail = this;
+        VkPipelineStageFlags Stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+            VK_PIPELINE_STAGE_TRANSFER_BIT;
+        while (Tail->Next && Tail->Next->Type == CommandType::Barrier)
+        {
+            Tail = Tail->Next;
+            Stages &= Tail->Dependency;
+        }
+        auto NextCommand = Tail->Next;
+        bool Dispatch = NextCommand &&
+            NextCommand->Type == CommandType::Dispatch &&
+            !NextCommand->Indirect;
+        if (Chain)
+        {
+            // Residency is useful even when a barrier still needs a wait.
+            *Chain = Dispatch;
+        }
+        if (Dispatch && (Stages & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT))
+        {
+            return Tail;
+        }
+        if (NextCommand &&
+            this->Type == CommandType::Dispatch &&
+            (Stages & VK_PIPELINE_STAGE_TRANSFER_BIT) &&
+            NextCommand->Type == CommandType::Transfer &&
+            NextCommand->Transfer.Source &&
+            !NextCommand->Transfer.Source->HostVisible &&
+            !NextCommand->Transfer.Destination->HostVisible)
+        {
+            return Tail;
+        }
+        return this;
+    }
 
     // A framebuffer can render a subset of an array view. Its implicit
     // transitions cover only those layers. At a subsequent explicit read
@@ -3000,9 +3039,12 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT |
             VK_PIPELINE_STAGE_TRANSFER_BIT |
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        Item->ComputeDependency = !imageMemoryBarrierCount &&
+        if (!imageMemoryBarrierCount &&
             !(srcStageMask & ~Ordered) &&
-            dstStageMask == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            !(dstStageMask & ~Ordered))
+        {
+            Item->Dependency = dstStageMask;
+        }
     }
     for (uint32_t Index = 0; Index < imageMemoryBarrierCount; ++Index)
     {
@@ -3625,19 +3667,8 @@ struct Yukari::QueueWork
                             break;
                         }
                     }
-                    // Adjacent dispatches may have one buffer dependency per
-                    // binding. Only a pure compute chain can stay on the GPU.
-                    auto Tail = Item;
-                    bool Ordered = true;
-                    while (Tail->Next &&
-                        Tail->Next->Type == CommandType::Barrier)
-                    {
-                        Tail = Tail->Next;
-                        Ordered &= Tail->ComputeDependency;
-                    }
-                    bool Chain = Tail->Next &&
-                        Tail->Next->Type == CommandType::Dispatch &&
-                        !Tail->Next->Indirect;
+                    bool Chain = false;
+                    auto Tail = Item->LocalDependencies(&Chain);
                     auto Selected = Item->Pipeline;
                     Yukari::ComputeBindings Bindings;
                     for (;;)
@@ -3695,11 +3726,8 @@ struct Yukari::QueueWork
                     // the same immediate context. Do not let a queue signal
                     // or host operation overtake the last native write.
                     Pending = !Selected->Storage || Bindings.Output.Resident;
-                    if (Chain && Ordered && Bindings.Output.Resident &&
-                        Result == VK_SUCCESS)
+                    if (Bindings.Output.Resident && Result == VK_SUCCESS)
                     {
-                        // The producing views have been unbound. D3D orders
-                        // the copy before any new use of the destination.
                         Item = Tail;
                     }
                     break;
@@ -3709,6 +3737,12 @@ struct Yukari::QueueWork
                     // Local transfers drain at the next barrier or submission.
                     Result = Item->Transfer.Execute(Device->Native);
                     Pending = !Item->Transfer.Destination->HostVisible;
+                    if (Pending && Result == VK_SUCCESS &&
+                        Item->Transfer.Source &&
+                        !Item->Transfer.Source->HostVisible)
+                    {
+                        Item = Item->LocalDependencies();
+                    }
                     break;
                 case CommandType::ViewCopy:
                     Result = Yukari::CopyView(*Item->Image, *Item->Peer,
@@ -3944,6 +3978,9 @@ struct Yukari::QueueWork
                         static_cast<uint32_t>(Item->Type), Result);
                     return VK_ERROR_DEVICE_LOST;
                 }
+                // A later command may have done no native work. Never
+                // lose the completion obligation for outstanding counters.
+                Pending |= Device->Native.Workspace.Pending != 0;
                 Item = Item->Next;
             }
             if (Buffer->OneTime)

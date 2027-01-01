@@ -17,13 +17,13 @@ namespace Yukari::Points
     template<typename Api>
     HRESULT Constants(
         typename Api::Device* Device,
-        ComPtr<IUnknown>& Cached,
+        ComputeConstants& Cached,
         UINT Bytes,
         ComPtr<typename Api::Buffer>& Buffer)
     {
-        if (Cached)
+        if (Cached.Resource)
         {
-            Buffer = static_cast<typename Api::Buffer*>(Cached.Get());
+            Buffer = static_cast<typename Api::Buffer*>(Cached.Resource.Get());
             return S_OK;
         }
         typename Api::BufferDesc Info = {};
@@ -32,7 +32,7 @@ namespace Yukari::Points
         auto Status = Device->CreateBuffer(&Info, nullptr, &Buffer);
         if (SUCCEEDED(Status))
         {
-            Cached = Buffer;
+            Cached.Resource = Buffer;
         }
         return Status;
     }
@@ -56,23 +56,21 @@ namespace Yukari::Points
         }
         static_assert(PointExtent == 8192);
         static_assert(ResidentInputBytes >= 4 * PointExtent);
+        constexpr char Triangle[] = R"(
+float4 main(uint Vertex : SV_VertexID) : SV_Position
+{
+    float2 Corner = float2((Vertex << 1u) & 2u, Vertex & 2u);
+    return float4(Corner * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+)";
         constexpr char Initialize[] = R"(
 Buffer<uint> Words : register(t0);
-struct Point
+uint main(float4 Position : SV_Position) : SV_Target
 {
-    float4 Position : SV_Position;
-    nointerpolation uint Value : TEXCOORD0;
-};
-Point main(uint Id : SV_VertexID)
-{
-    Point Output;
-    float2 Center = float2(Id % 8192u, Id / 8192u) + 0.5f;
-    float2 XY = Center * float2(2, -2) / 8192.0f + float2(-1, 1);
-    Output.Position = float4(XY, 0, 1);
+    uint Id = uint(Position.y) * 8192u + uint(Position.x);
     uint Shift = (Id % LANES) * (32u / LANES);
-    Output.Value = (Words[Id / LANES] >> Shift) & (0xffffffffu >>
+    return (Words[Id / LANES] >> Shift) & (0xffffffffu >>
         (32u - 32u / LANES));
-    return Output;
 }
 )";
         constexpr char Pack[] = R"(
@@ -102,26 +100,57 @@ uint4 main(uint Id : SV_VertexID) : TEXCOORD0
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
         ComPtr<ID3DBlob> Code;
-        auto Status = CompileGraphicsShader(Native, VK_SHADER_STAGE_VERTEX_BIT,
-            Source, Length, Code);
+        if (Seed && !Workspace.Triangle)
+        {
+            auto Status = CompileGraphicsShader(
+                Native,
+                VK_SHADER_STAGE_VERTEX_BIT,
+                Triangle,
+                sizeof(Triangle) - 1,
+                Code);
+            if (Status != VK_SUCCESS)
+            {
+                return Status;
+            }
+            ComPtr<typename Api::Vertex> Vertex;
+            if (FAILED(Api::CreateVertex(Device, Code.Get(), &Vertex)))
+            {
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            Workspace.Triangle = Vertex;
+            Code.Reset();
+        }
+        auto Stage = Seed ? VK_SHADER_STAGE_FRAGMENT_BIT :
+            VK_SHADER_STAGE_VERTEX_BIT;
+        auto Status = CompileGraphicsShader(
+            Native,
+            Stage,
+            Source,
+            Length,
+            Code);
         if (Status != VK_SUCCESS)
         {
             return Status;
         }
-        ComPtr<typename Api::Vertex> Shader;
-        if (FAILED(Api::CreateVertex(Device, Code.Get(), &Shader)))
+        if (Seed)
         {
-            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-        }
-        if (!Seed)
-        {
-            ComPtr<typename Api::Geometry> Stream;
-            if (FAILED(Api::CreateStream(Device, Code.Get(), &Stream)))
+            ComPtr<typename Api::Pixel> Pixel;
+            if (FAILED(Api::CreatePixel(Device, Code.Get(), &Pixel)))
             {
                 return VK_ERROR_OUT_OF_DEVICE_MEMORY;
             }
-            Workspace.Stream[Index] = Stream;
+            Program = Pixel;
+            Trace("Point seed shader lanes=%u", Lanes);
+            return VK_SUCCESS;
         }
+        ComPtr<typename Api::Vertex> Shader;
+        ComPtr<typename Api::Geometry> Stream;
+        if (FAILED(Api::CreateVertex(Device, Code.Get(), &Shader)) ||
+            FAILED(Api::CreateStream(Device, Code.Get(), &Stream)))
+        {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        Workspace.Stream[Index] = Stream;
         Program = Shader;
         return VK_SUCCESS;
     }
@@ -131,12 +160,13 @@ uint4 main(uint Id : SV_VertexID) : TEXCOORD0
         NativeDevice const& Native,
         typename Api::Device* Device,
         typename Api::Context* Context,
-        VkPipeline_T const& Pipeline,
+        UINT Lanes,
+        UINT Width,
+        UINT Height,
         StorageSpan const& Output,
         typename Api::Target* Target)
     {
-        auto Status = TransferProgram<Api>(
-            Native, Device, Pipeline.Lanes, true);
+        auto Status = TransferProgram<Api>(Native, Device, Lanes, true);
         if (Status != VK_SUCCESS)
         {
             return Status;
@@ -147,18 +177,23 @@ uint4 main(uint Id : SV_VertexID) : TEXCOORD0
         {
             return Status;
         }
-        auto& Vertex = Native.Workspace.Seed[Pipeline.Lanes / 2];
-        Api::Viewport(Context, PointExtent, PointExtent);
-        Context->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
-        Api::Bind(Context, Vertex.Get(), nullptr,
-            Pipeline.PixelShader.Get());
-        Context->VSSetShaderResources(0, 1, View.GetAddressOf());
+        // The SRV ends at the last original word. Padding in the final
+        // row is never packed into the destination buffer.
+        auto& Workspace = Native.Workspace;
+        Api::Viewport(Context, Width, Height);
+        Context->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        Api::Bind(
+            Context,
+            Workspace.Triangle.Get(),
+            nullptr,
+            Workspace.Seed[Lanes / 2].Get());
+        Context->PSSetShaderResources(0, 1, View.GetAddressOf());
         Context->OMSetRenderTargets(1, &Target, nullptr);
-        Context->Draw(Output.Bytes / (4 / Pipeline.Lanes), 0);
+        Context->Draw(3, 0);
         // The point draw replaces the shaders and viewport immediately.
         // Release the seed view and the target before updating its flag.
         typename Api::View* Empty = nullptr;
-        Context->VSSetShaderResources(0, 1, &Empty);
+        Context->PSSetShaderResources(0, 1, &Empty);
         Context->OMSetRenderTargets(0, nullptr, nullptr);
         return VK_SUCCESS;
     }
