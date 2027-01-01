@@ -6,7 +6,7 @@
  * LICENSE:    The MIT License
  */
 
-#include "Graphics.h"
+#include "DrawBatch.h"
 
 struct VkDescriptorPool_T
 {
@@ -1023,22 +1023,35 @@ static VkResult UploadPointStates(
     Yukari::NativeDevice const& Native,
     uint32_t Mask,
     SamplingTable const& States,
-    Yukari::ComPtr<IUnknown>& Target)
+    Yukari::ComPtr<IUnknown>& Target,
+    Yukari::DrawCache* Cache = nullptr)
 {
     static_assert(sizeof(VkSampler_T::Parameters) == 16);
     static_assert(offsetof(SamplingTable, Views) == 16 * Yukari::SamplerSlots);
     static_assert(offsetof(SamplingTable, Raster) == 16 * 64);
     static_assert(offsetof(SamplingTable, Viewport) == 16 * 65);
-    VkBufferView_T Table;
-    Table.Format = VK_FORMAT_R32G32B32A32_UINT;
-    Table.Bytes = sizeof(States);
-    auto Result = Yukari::CreateTexels(Native, Table);
-    if (Result != VK_SUCCESS)
+    auto View = Cache ? Cache->Sampling.Find(&States, sizeof(States)) : nullptr;
+    if (View)
     {
-        return Result;
+        Target = View;
     }
-    Yukari::Upload(Native, Table.Native, 0, Table.Bytes, &States);
-    Target = Table.View;
+    else
+    {
+        VkBufferView_T Table;
+        Table.Format = VK_FORMAT_R32G32B32A32_UINT;
+        Table.Bytes = sizeof(States);
+        auto Result = Yukari::CreateTexels(Native, Table);
+        if (Result != VK_SUCCESS)
+        {
+            return Result;
+        }
+        Yukari::Upload(Native, Table.Native, 0, Table.Bytes, &States);
+        Target = Table.View;
+        if (Cache)
+        {
+            Cache->Sampling.Store(&States, Table.Bytes, Target);
+        }
+    }
     Yukari::Trace("SM4 point states t%u mask=0x%X", Yukari::PointSlot, Mask);
     return VK_SUCCESS;
 }
@@ -1741,13 +1754,24 @@ VkResult Yukari::BindResources(
             FirstAttachment + N,
             Aspect);
     }
+    // Internal image transfers can use a temporary framebuffer without a
+    // logical device. Missing cache storage never prevents a draw.
+    if (auto Device = State.Frame->Device)
+    {
+        if (!Device->Draws)
+        {
+            Device->Draws.reset(new (std::nothrow) DrawCache);
+        }
+        Constants.Cache = Device->Draws.get();
+    }
     // Array and depth projections can draw and clear native state. Finish
     // them before binding any constant buffers or read-only resources.
     auto Status = PrepareStage(Native, State, &Pipeline->VertexMap,
-        Constants.Vertex);
+        Constants.Cache, Constants.Vertex);
     if (Status == VK_SUCCESS)
     {
-        Status = PrepareStage(Native, State, Pipeline, Constants.Pixel);
+        Status = PrepareStage(Native, State, Pipeline, Constants.Cache,
+            Constants.Pixel);
     }
     if (Status != VK_SUCCESS)
     {
@@ -1784,8 +1808,8 @@ VkResult Yukari::BindResources(
     {
         auto const& View = State.Viewport;
         float Size[4] = { View.width, View.height };
-        auto Result = CreateConstants(Native, Constants.LineViewport, Size,
-            sizeof(Size));
+        auto Result = PrepareConstants(Native, Constants.Cache,
+            Constants.LineViewport, Size, sizeof(Size));
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -1800,8 +1824,8 @@ VkResult Yukari::BindResources(
             Command.FirstInstance,
             State.Viewport.minDepth > State.Viewport.maxDepth ? 1u : 0u,
             State.ReverseY ? 1u : 0u };
-        VkResult Result = CreateConstants(Native, Constants.VertexBase,
-            Base, sizeof(Base));
+        VkResult Result = PrepareConstants(Native, Constants.Cache,
+            Constants.VertexBase, Base, sizeof(Base));
         if (Result != VK_SUCCESS)
         {
             return Result;
@@ -1886,8 +1910,12 @@ VkResult Yukari::BindResources(
     return VK_SUCCESS;
 }
 
-VkResult Yukari::PrepareStage(NativeDevice const& Native,
-    GraphicsState const& State, StageMap const* Pipeline, StageViews& Constants)
+VkResult Yukari::PrepareStage(
+    NativeDevice const& Native,
+    GraphicsState const& State,
+    StageMap const* Pipeline,
+    DrawCache* Cache,
+    StageViews& Constants)
 {
     SamplingTable Table;
     for (uint32_t N = 0; N < Pipeline->SamplerCount; ++N)
@@ -1923,8 +1951,8 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 Source, Data, State.Dynamic[Source.Set]);
             if (Result == VK_SUCCESS)
             {
-                Result = CreateConstants(Native, Constants.Buffers[Slot],
-                    Data.Data, Data.Bytes);
+                Result = PrepareConstants(Native, Cache,
+                    Constants.Buffers[Slot], Data.Data, Data.Bytes);
             }
             if (Result != VK_SUCCESS)
             {
@@ -1946,6 +1974,7 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
             if (Type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
                 Type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
             {
+                Constants.Direct = false;
                 auto Texels = FromHandle<VkBufferView_T>(Set->Texels[First]);
                 if (!Texels || !Texels->View || (Type ==
                     VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&
@@ -1970,6 +1999,7 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                 Type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
                 (Pipeline->SeparateImages & (1u << Slot)))
             {
+                Constants.Direct = false;
                 auto const& Info = Set->Images[First];
                 auto Image = FromHandle<VkImageView_T>(Info.imageView);
                 bool Storage = Type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -2042,6 +2072,12 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
                     Trace("Single-level loop sampling mip=%u linear=%u",
                         View->Base, (Modes >> 14) & 1u);
                 }
+                // Refreshing projected or linear views can change native
+                // bindings. Do not carry state across those draws.
+                if (View->Original || View->Array || View->Image->Linear)
+                {
+                    Constants.Direct = false;
+                }
                 auto Texture = Length ? Base + I : Slot;
                 auto Result = ::SampleBinding(*View, *Pipeline, Texture,
                     Constants.Views[Texture]);
@@ -2089,7 +2125,7 @@ VkResult Yukari::PrepareStage(NativeDevice const& Native,
         Table.Viewport[2] = State.Viewport.width;
         Table.Viewport[3] = State.Viewport.height;
         auto Result = ::UploadPointStates(Native, Pipeline->PointMask,
-            Table, Constants.PointStates);
+            Table, Constants.PointStates, Cache);
         if (Result != VK_SUCCESS)
         {
             return Result;

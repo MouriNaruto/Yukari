@@ -6,8 +6,7 @@
  * LICENSE:    The MIT License
  */
 
-#include "Graphics.h"
-#include "Queries.h"
+#include "DrawBatch.h"
 #include <d3d11.h>
 #include <cstring>
 #include "SampleArray.h"
@@ -628,7 +627,8 @@ VkResult Yukari::SetConstants(
     _In_ uint32_t Bytes)
 {
     auto& Target = Constants.Buffers[Slot];
-    VkResult Result = CreateConstants(Native, Target, Data, Bytes);
+    auto Result = PrepareConstants(Native, Constants.Cache, Target, Data,
+        Bytes);
     if (Result != VK_SUCCESS)
     {
         return Result;
@@ -805,23 +805,41 @@ VkResult Yukari::StreamIndices(NativeDevice const& Native,
     D3D11_BUFFER_DESC Description = {};
     Description.ByteWidth = Plan.Count * OutputStride;
     Description.BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_INDEX_BUFFER;
-    HRESULT Result = Plan.Width == 1 ? Device->CreateInputLayout(
-        &Input, 1, Bytes, Size, &Layout) : S_OK;
-    if (SUCCEEDED(Result))
+    auto Program = Plan.Program;
+    if (Program && Program->Stream)
     {
-        Result = Device->CreateVertexShader(Bytes, Size, nullptr, &Vertex);
+        Layout = static_cast<ID3D11InputLayout*>(Program->Layout.Get());
+        Vertex = static_cast<ID3D11VertexShader*>(Program->Vertex.Get());
+        Stream = static_cast<ID3D11GeometryShader*>(Program->Stream.Get());
     }
-    if (SUCCEEDED(Result))
+    else
     {
-        // FL10_0 only permits stream 0. Without SV_Position the stream
-        // has no rasterized output.
-        Result = Device->CreateGeometryShaderWithStreamOutput(
-            Bytes, Size, &Output, 1, &OutputStride, 1, 0, nullptr, &Stream);
+        HRESULT Status = Plan.Width == 1 ? Device->CreateInputLayout(
+            &Input, 1, Bytes, Size, &Layout) : S_OK;
+        if (SUCCEEDED(Status))
+        {
+            Status = Device->CreateVertexShader(Bytes, Size, nullptr, &Vertex);
+        }
+        if (SUCCEEDED(Status))
+        {
+            // FL10_0 only permits stream 0. Without SV_Position the stream
+            // has no rasterized output.
+            Status = Device->CreateGeometryShaderWithStreamOutput(
+                Bytes, Size, &Output, 1, &OutputStride, 1, 0, nullptr, &Stream);
+        }
+        if (FAILED(Status))
+        {
+            return ::Error(Status);
+        }
+        if (Program)
+        {
+            Program->Layout = Layout;
+            Program->Vertex = Vertex;
+            Program->Stream = Stream;
+            Trace("D3D11 index program created");
+        }
     }
-    if (SUCCEEDED(Result))
-    {
-        Result = Device->CreateBuffer(&Description, nullptr, &Expanded);
-    }
+    HRESULT Result = Device->CreateBuffer(&Description, nullptr, &Expanded);
     if (FAILED(Result))
     {
         return ::Error(Result);
@@ -857,6 +875,11 @@ VkResult Yukari::StreamIndices(NativeDevice const& Native,
         Trace("D3D11 list stream count=%u width=%u", Plan.Count, Plan.Width);
     }
     return VK_SUCCESS;
+}
+
+void Yukari::EndDrawBatch(NativeDevice const& Native)
+{
+    ::GetContext(Native)->ClearState();
 }
 
 VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
@@ -920,8 +943,7 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
         auto Memory = Buffer->Memory;
         // Whole local allocations can stay on the GPU. Keep suballocations
         // bounded to the Vulkan buffer and snapshot coherent mappings.
-        if (!Memory->HostVisible && Buffer->Size == Memory->Size &&
-            Memory->Size <= PartBytes)
+        if (DrawBatch::NativeInput(Buffer))
         {
             Memory->AccessNative();
             Inputs[N] = static_cast<ID3D11Buffer*>(
@@ -949,49 +971,30 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
     }
     if (Indices.Widen)
     {
-        IndexStream Plan{ Indices.Widen, 1, Command.Count, Command.First,
-            State.IndexOffset, Inputs[VertexSlots].Get() };
         ComPtr<IUnknown> Output;
-        VkResult Result = StreamIndices(Native, Plan, Output);
-        Inputs[VertexSlots] = static_cast<ID3D11Buffer*>(Output.Get());
-        if (Result != VK_SUCCESS)
+        auto Status = WidenIndices(Native, Command, Indices.Widen,
+            Inputs[VertexSlots].Get(), Output);
+        if (Status != VK_SUCCESS)
         {
-            return Result;
+            return Status;
         }
+        Inputs[VertexSlots] = static_cast<ID3D11Buffer*>(Output.Get());
     }
     DrawConstants Constants;
-    VkResult Result = BindResources(Native, Command, Constants);
-    if (Result == VK_SUCCESS)
-    {
-        Result = SetConstants(Native, Constants, PushSlot,
-            State.FragmentPush, PushBytes);
-    }
-    if (Result == VK_SUCCESS)
-    {
-        auto Fragment = Constants.Buffers[PushSlot];
-        Result = SetConstants(Native, Constants, PushSlot,
-            State.VertexPush, PushBytes);
-        Constants.VertexPush = Constants.Buffers[PushSlot];
-        Constants.Buffers[PushSlot] = Fragment;
-        auto Buffer = static_cast<ID3D11Buffer*>(Fragment.Get());
-        Context->PSSetConstantBuffers(PushSlot, 1, &Buffer);
-    }
+    auto Result = BindDrawInputs<ID3D11Buffer, ID3D11ShaderResourceView,
+        ID3D11SamplerState>(Native, Context, Command, Constants);
     if (Result != VK_SUCCESS)
     {
         Context->ClearState();
         return Result;
     }
-    if (Constants.VertexBase)
+    if (Command.Batch && Command.Batch->Bound)
     {
-        auto Base = static_cast<ID3D11Buffer*>(Constants.VertexBase.Get());
-        Context->VSSetConstantBuffers(VertexBaseSlot, 1, &Base);
+        return DrawInstances(Native, Context, Command, Indices,
+            Depth != nullptr, Constants);
     }
     Context->IASetInputLayout(static_cast<ID3D11InputLayout*>(
         Pipeline->InputLayout.Get()));
-    Constants.Vertex.Bind<ID3D11Buffer, ID3D11ShaderResourceView,
-        ID3D11SamplerState>(Context, true);
-    Constants.Pixel.Bind<ID3D11Buffer, ID3D11ShaderResourceView,
-        ID3D11SamplerState>(Context, false);
     Context->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(
         Pipeline->Topology + 1));
     for (uint32_t N = 0; N < VertexSlots; ++N)
@@ -1101,21 +1104,7 @@ VkResult Yukari::ExecuteDraw(NativeDevice const& Native, Draw const& Command)
     {
         Context->IASetIndexBuffer(Inputs[VertexSlots].Get(),
             Indices.Format, Indices.Offset);
-        Context->DrawIndexedInstanced(Command.Count, Command.Instances,
-            Indices.First, Command.BaseVertex, 0);
     }
-    else
-    {
-        Context->DrawInstanced(Command.Count, Command.Instances, Command.First, 0);
-    }
-    if (Command.Samples)
-    {
-        Result = CollectSamples(Native, *Command.Samples);
-    }
-    Context->ClearState();
-    Trace("D3D11 %s vertices=%u instances=%u depth=%u indexed=%u discard=%u",
-        Command.Blit ? "blit" : "draw",
-        Command.Count, Command.Instances, Depth ? 1u : 0u,
-        Command.Indexed ? 1u : 0u, Pipeline->Discard ? 1u : 0u);
-    return Result;
+    return DrawInstances(Native, Context, Command, Indices, Depth != nullptr,
+        Constants);
 }

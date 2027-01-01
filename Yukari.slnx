@@ -23,6 +23,7 @@
     <File Path="YukariCore/Descriptors.cpp" />
     <File Path="YukariCore/Device.cpp" />
     <File Path="YukariCore/Dispatch.cpp" />
+    <File Path="YukariCore/DrawBatch.h" />
     <File Path="YukariCore/Etc.h" />
     <File Path="YukariCore/FineDerivatives.h" />
     <File Path="YukariCore/FragmentLoops.h" />

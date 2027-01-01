@@ -29,6 +29,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstring>
 #include <malloc.h>
 #include <memory>
 #include <mutex>
@@ -294,6 +295,79 @@ namespace Yukari
         }
     };
 
+    struct IndexProgram
+    {
+        ComPtr<IUnknown> Layout;
+        ComPtr<IUnknown> Vertex;
+        ComPtr<IUnknown> Stream;
+    };
+
+    // Entries own immutable snapshots, not application addresses. Replacing
+    // an entry never overwrites a buffer still in use by a draw.
+    template<
+        uint32_t Capacity,
+        uint32_t Slots>
+    class DrawUploads
+    {
+    private:
+        struct Entry
+        {
+            ComPtr<IUnknown> Object;
+            uint32_t Size = 0;
+            uint8_t Data[Capacity];
+        };
+
+        Entry m_Entries[Slots];
+        uint32_t m_Next = 0;
+
+    public:
+        IUnknown* Find(
+            void const* Data,
+            uint32_t Bytes) const
+        {
+            if (Bytes && Bytes <= Capacity)
+            {
+                auto Index = this->m_Next;
+                for (uint32_t I = 0; I < Slots; ++I)
+                {
+                    Index = Index ? Index - 1 : Slots - 1;
+                    auto const& Item = this->m_Entries[Index];
+                    if (!Item.Size)
+                    {
+                        break;
+                    }
+                    if (Item.Size == Bytes && !::memcmp(Item.Data, Data, Bytes))
+                    {
+                        return Item.Object.Get();
+                    }
+                }
+            }
+            return nullptr;
+        }
+
+        void Store(
+            void const* Data,
+            uint32_t Bytes,
+            ComPtr<IUnknown> const& Object)
+        {
+            if (Bytes && Bytes <= Capacity)
+            {
+                auto& Item = this->m_Entries[this->m_Next];
+                ::memcpy(Item.Data, Data, Bytes);
+                Item.Size = Bytes;
+                Item.Object = Object;
+                this->m_Next = (this->m_Next + 1) % Slots;
+            }
+        }
+    };
+
+    struct DrawCache
+    {
+        DrawUploads<PushBytes, 256> Small;
+        DrawUploads<2048, 8> Uniforms;
+        DrawUploads<2048, 8> Sampling;
+    };
+
     struct NativeDevice
     {
         DeviceOptions Options;
@@ -503,7 +577,10 @@ struct VkDevice_T
     Yukari::ComPtr<ID3DBlob> DepthStencilBlit[2];
     Yukari::ComPtr<ID3DBlob> DepthStencilResolve[2];
     Yukari::ComPtr<ID3DBlob> IndexVertex;
+    Yukari::IndexProgram WidenIndices;
     Yukari::ComPtr<ID3DBlob> ListVertex[3][2];
+    // Only the submission owner prepares native draw inputs.
+    std::unique_ptr<Yukari::DrawCache> Draws;
     bool Swapchain = false;
     bool MirrorClamp = false;
     bool Multiview = false;

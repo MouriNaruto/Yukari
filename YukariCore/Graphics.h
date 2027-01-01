@@ -740,9 +740,12 @@ namespace Yukari
         uint8_t FragmentPush[PushBytes] = {};
     };
 
+    struct DrawBatch;
+
     struct Draw
     {
         GraphicsState State;
+        DrawBatch* Batch = nullptr;
         VkRenderPass_T::Phase Phase;
         uint32_t Count = 0;
         uint32_t Instances = 0;
@@ -773,6 +776,7 @@ namespace Yukari
         uint32_t Offset = 0;
         IUnknown* Source = nullptr;
         IUnknown* Constants = nullptr;
+        IndexProgram* Program = nullptr;
     };
 
     VkResult StreamIndices(NativeDevice const& Native, IndexStream const& Plan,
@@ -817,19 +821,31 @@ namespace Yukari
         ComPtr<IUnknown> Views[FirstRead];
         ComPtr<IUnknown> Samplers[SamplerSlots];
         ComPtr<IUnknown> PointStates;
+        bool Direct = true;
 
-        template<typename Buffer, typename View, typename Sampler,
+        template<
+            typename Buffer,
+            typename View,
+            typename Sampler,
             typename Context>
-        void Bind(Context* Device, bool Vertex) const
+        void Bind(
+            Context* Device,
+            bool Vertex,
+            StageViews const* Previous) const
         {
             for (uint32_t I = 0; I < BindingCount; ++I)
             {
                 auto Data = static_cast<Buffer*>(this->Buffers[I].Get());
-                if (Data && Vertex)
+                auto Old = Previous ? Previous->Buffers[I].Get() : nullptr;
+                if (Data == Old)
+                {
+                    continue;
+                }
+                if (Vertex)
                 {
                     Device->VSSetConstantBuffers(I, 1, &Data);
                 }
-                else if (Data)
+                else
                 {
                     Device->PSSetConstantBuffers(I, 1, &Data);
                 }
@@ -840,11 +856,21 @@ namespace Yukari
                 auto Slot = Point ? PointSlot : I;
                 auto Data = static_cast<View*>(Point ? this->PointStates.Get() :
                     this->Views[I].Get());
-                if (Data && Vertex)
+                IUnknown* Old = nullptr;
+                if (Previous)
+                {
+                    Old = Point ? Previous->PointStates.Get() :
+                        Previous->Views[I].Get();
+                }
+                if (Data == Old)
+                {
+                    continue;
+                }
+                if (Vertex)
                 {
                     Device->VSSetShaderResources(Slot, 1, &Data);
                 }
-                else if (Data)
+                else
                 {
                     Device->PSSetShaderResources(Slot, 1, &Data);
                 }
@@ -852,11 +878,16 @@ namespace Yukari
             for (uint32_t I = 0; I < SamplerSlots; ++I)
             {
                 auto Data = static_cast<Sampler*>(this->Samplers[I].Get());
-                if (Data && Vertex)
+                auto Old = Previous ? Previous->Samplers[I].Get() : nullptr;
+                if (Data == Old)
+                {
+                    continue;
+                }
+                if (Vertex)
                 {
                     Device->VSSetSamplers(I, 1, &Data);
                 }
-                else if (Data)
+                else
                 {
                     Device->PSSetSamplers(I, 1, &Data);
                 }
@@ -868,6 +899,7 @@ namespace Yukari
     // through the draw and ClearState on both backends.
     struct DrawConstants
     {
+        DrawCache* Cache = nullptr;
         ComPtr<IUnknown> Buffers[PushSlot + 1];
         ComPtr<IUnknown> VertexPush;
         ComPtr<IUnknown> VertexBase;
@@ -949,8 +981,11 @@ namespace Yukari
         uint32_t Slice = UINT32_MAX);
     DXGI_FORMAT VertexFormat(VkFormat Format);
     uint32_t VertexBytes(VkFormat Format);
-    VkResult PrepareStage(NativeDevice const& Native,
-        GraphicsState const& State, StageMap const* Pipeline,
+    VkResult PrepareStage(
+        NativeDevice const& Native,
+        GraphicsState const& State,
+        StageMap const* Pipeline,
+        DrawCache* Cache,
         StageViews& Constants);
     DXGI_FORMAT NativeFormat(VkFormat Format);
 

@@ -8,6 +8,7 @@
 
 #include "Graphics.h"
 #include "AttachmentViews.h"
+#include "DrawBatch.h"
 #include "PrimitiveList.h"
 #include "Queries.h"
 #include <bit>
@@ -2340,8 +2341,27 @@ namespace
         return Status;
     }
 
-    VkResult RunDraw(VkDevice Device, RecordedCommand const& Item,
-        Invocation const* Call, Yukari::QueryState& Query)
+    bool ContinueDraws(RecordedCommand const& Item)
+    {
+        auto Next = Item.Next;
+        if (Item.Indirect || !Next || Next->Type != CommandType::Draw ||
+            Next->Indirect)
+        {
+            return false;
+        }
+        auto const& First = *reinterpret_cast<Yukari::Draw const*>(&Item + 1);
+        auto const& Second = *reinterpret_cast<Yukari::Draw const*>(Next + 1);
+        VkExtent2D Size = {};
+        return Yukari::DrawBatch::Compatible(First, Second) &&
+            !Yukari::AttachmentViews::Size(First, Size);
+    }
+
+    VkResult RunDraw(
+        VkDevice Device,
+        RecordedCommand const& Item,
+        Invocation const* Call,
+        Yukari::QueryState& Query,
+        Yukari::DrawBatch* Batch)
     {
         auto Execute = [&](Yukari::Draw& Draw)
         {
@@ -2405,6 +2425,7 @@ namespace
         if (!Buffer)
         {
             auto Draw = *reinterpret_cast<Yukari::Draw const*>(&Item + 1);
+            Draw.Batch = Batch;
             return Execute(Draw);
         }
         // Resolve both buffers after prior transfers and shader writes.
@@ -3664,9 +3685,31 @@ struct Yukari::QueueWork
                     Pending = false;
                     break;
                 case CommandType::Draw:
-                    Result = ::RunDraw(Device, *Item, Call, Query);
+                {
+                    DrawBatch Batch;
+                    DrawBatch* Run = nullptr;
+                    for (;;)
+                    {
+                        bool More = !Call && !Query.Active &&
+                            ::ContinueDraws(*Item);
+                        if (More)
+                        {
+                            Run = &Batch;
+                        }
+                        Result = ::RunDraw(Device, *Item, Call, Query, Run);
+                        if (Result != VK_SUCCESS || !More)
+                        {
+                            break;
+                        }
+                        Item = Item->Next;
+                    }
+                    if (Batch.Bound)
+                    {
+                        EndDrawBatch(Device->Native);
+                    }
                     Pending = true;
                     break;
+                }
                 case CommandType::Clear:
                 {
                     if (Item->Layout != VK_IMAGE_LAYOUT_UNDEFINED &&
